@@ -20,12 +20,13 @@
     return el('div', 'hero__top', el('h2', { class: 'hero__app', id: 'open-app', tabindex: '-1' }, icon(AD.app.SIGNS[app]), AD.copy.app[app]), extras);
   }
 
-  /** The big number: what is left of the limit that binds. */
+  /** The big number: what is left of the limit that binds. VoiceOver hears it in one piece, not in three. */
   function number(binding, ctx) {
     if (ctx.loading) return el('div', 'hero__number', el('span', 'soon'));
-    return el('p', 'hero__number num',
-      el('span', 'hero__digits', binding ? String(AD.model.shown(binding.left, ctx)) : '–'),
-      binding ? [el('span', 'hero__percent', '%'), el('span', 'hero__unit', unitOf(ctx))] : null);
+    const value = binding ? String(AD.model.shown(binding.left, ctx)) : '–';
+    const seen = (name, text) => el('span', { class: name, 'aria-hidden': 'true' }, text);
+    return el('p', 'hero__number num', el('span', 'visually-hidden', binding ? `${value}% ${unitOf(ctx)}` : AD.copy.hero.noReading),
+      seen('hero__digits', value), binding ? [seen('hero__percent', '%'), seen('hero__unit', unitOf(ctx))] : null);
   }
 
   /** The card's bars: first the limit the big number speaks for, then the two of the columns. */
@@ -166,7 +167,7 @@
     ring(value, { size: 44, width: 4, tone, icon: AD.app.SIGNS[app] }),
     el('span', 'app__who',
       el('span', 'app__name', AD.copy.app[app], item ? icon(item.level === 'bad' ? 'alert' : 'warning', { small: true, className: `tone-${item.level}` }) : null),
-      el('span', 'app__account', who)),
+      el('span', { class: 'app__account', title: who }, who)),
     binding ? el('span', 'app__left num',
       out ? el('span', 'app__out tone-bad', C.out) : el('span', { class: ['app__number', tone && `tone-${tone}`] }, String(value), el('span', 'app__percent', '%')),
       el('span', 'app__limit', under)) : null);

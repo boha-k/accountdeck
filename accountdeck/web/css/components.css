@@ -1828,3 +1828,15 @@ a.btn:hover { text-decoration: none; }
 /* The focus ring of a name stays clear of the line under it. */
 .row__name { margin-inline: -5px; padding-inline: 5px; }
 .row__name:focus-visible { outline-offset: -2px; }
+
+/* Very long names: the card keeps its width and the arrow its place, and a sentence may break inside a word. */
+.hero > * { min-width: 0; }
+.hero__none { grid-template-columns: minmax(0, 1fr); }
+.hero__foot--link { flex-wrap: nowrap; }
+.hero__next,
+.hero__lead,
+.list__note,
+.need__title,
+.need__detail { min-width: 0; overflow-wrap: anywhere; }
+.list__head:not(.list__head--plain) > .list__about { padding-block: 10px; }
+.hero__none .btn { max-width: 100%; height: auto; min-height: 34px; padding-block: 6px; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }

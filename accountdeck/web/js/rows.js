@@ -162,7 +162,8 @@
     const help = limit.state !== 'none' ? null : ctx.app === 'codex' ? AD.accounts.WORDS.row.noLimitHelpCodex : R.noLimitHelp;
     const under = silent ? null : AD.accounts.timing(limit, ctx, 'row');
     if (limit.left === null) {
-      return el('div', 'cell', el('span', { class: ['cell__number', limit.state === 'amount' && 'num'] }, el('span', 'visually-hidden', `${limit.label} `), limit.state === 'amount' ? limit.amount.toLocaleString('en-US') : '–'),
+      // Of an account that is signed out there is nothing to read out.
+      return el('div', { class: 'cell', 'aria-hidden': silent ? 'true' : null }, el('span', { class: ['cell__number', limit.state === 'amount' && 'num'] }, el('span', 'visually-hidden', `${limit.label} `), limit.state === 'amount' ? limit.amount.toLocaleString('en-US') : '–'),
         under || limit.state === 'amount' ? el('span', { class: 'cell__when', title: help }, under || AD.accounts.WORDS.row.amount) : null);
     }
     const tone = AD.model.tone(limit.left);
