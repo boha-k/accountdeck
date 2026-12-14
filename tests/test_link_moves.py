@@ -1583,6 +1583,93 @@ class WrongAccountTests(DeliverTestCase):
         rig.nothing_lost()
 
 
+class RetireTests(TwoMacsTestCase):
+    """§6.14 T1 to T4: a Linked Mac's own sign-in of an account that the Main Mac has with a working one is put away,
+    never sent and never deleted while it may be needed."""
+
+    def own(self, live=False):
+        """(rig, Main, Laptop, the Main Mac's Work, the Laptop's own sign-in of Work)."""
+        rig, main, laptop, work = self.two_macs()
+        mine = laptop.add("claude_cli", WORK, live=live)
+        laptop.tick()
+        rig.run()
+        return rig, main, laptop, work, mine
+
+    def test_an_own_sign_in_is_put_away(self):
+        for live in (False, True):
+            with self.subTest(live=live):
+                rig, main, laptop, work, mine = self.own(live)
+                answer = laptop.link.moves.retire("claude_cli", mine.identity)
+                self.assertIn("move", answer)
+                move = laptop.link.store.move(answer["move"])
+                link = laptop.link.store.account("claude_cli", mine.identity)
+                self.assertEqual((move["kind"], move["state"], link["holder"], link["status"]),
+                                 ("retire", "retired", None, "retired"))
+                self.assertEqual(laptop.account(mine)["owner"], "moved")
+                self.assertEqual([place.partition(":")[0] for place in rig.where(mine)["put away"]], ["Laptop"])
+                self.assertEqual((rig.where(mine)["on"], rig.where(work)["on"]), ([], ["Main"]))
+                if live:
+                    self.assertIsNone(laptop.live("claude_cli"))
+                    self.assertFalse(link["resume"])
+                rig.nothing_lost()
+
+    def test_a_retire_goes_whatever_is_left_over(self):
+        """§0A A28 point 4, N76: a `link-out` of the account that belongs to no open move holds back what sends or takes
+        a sign-in, never a retire: a copy that the rules want out of use goes out of use."""
+        rig, main, laptop, work, mine = self.own()
+        moves = laptop.link.moves
+        moves.vault.put("link-out-" + "e" * 32, {"provider": "claude_cli", "identity": mine.identity})
+        self.assertTrue(moves._left_out("claude_cli", mine.identity))
+        answer = moves.retire("claude_cli", mine.identity)
+        self.assertIn("move", answer)
+        self.assertEqual(laptop.link.store.move(answer["move"])["state"], "retired")
+        self.assertEqual([place.partition(":")[0] for place in rig.where(mine)["put away"]], ["Laptop"])
+        rig.nothing_lost()
+
+    def test_it_waits_while_a_session_uses_it_or_nobody_else_has_one(self):
+        """T1 and B2: a session on the live login, and a Main Mac whose own is dead, each keep it here."""
+        rig, main, laptop, work, mine = self.own(live=True)
+        session = laptop.session()
+        self.assertIn("waiting", laptop.link.moves.retire("claude_cli", mine.identity))
+        session.end()
+        main.link.store.set_account("claude_cli", work.identity, holder=None, status="signin")
+        main.link.send_soon()
+        rig.run()
+        self.assertEqual(laptop.link.moves.retire("claude_cli", mine.identity),
+                         {"waiting": "No other Mac has a working sign-in of this account right now."})
+        self.assertEqual(rig.where(mine)["on"], ["Laptop"])
+        rig.nothing_lost(work)                  # the Main Mac's link row was made to say so
+
+    def test_a_retire_cut_short(self):
+        """T1 to T4's crash column on the Laptop: the sign-in is put away or back in its row, never lost; a live one
+        goes back into Claude Code by `resume`."""
+        def make():
+            rig, *_ = self.own(live=True)
+            return rig
+
+        def act(rig):
+            mine = next(one for one in rig.authority.sign_ins if one.email == WORK and one.account and rig.where(one)[
+                "on"] == ["Laptop"])
+            rig["Laptop"].link.moves.retire("claude_cli", mine.identity)
+
+        def then(rig, last):
+            laptop = rig["Laptop"]
+            laptop.tick()
+            laptop.engine.runner.wait(30)
+            self.assertEqual([move["kind"] for move in laptop.tables().moves if move["closed"] is None], [])
+            for one in rig.authority.sign_ins:
+                self.assertLessEqual(len(rig.where(one)["on"]), 1)
+            mine = [one for one in rig.authority.sign_ins if one.email == WORK and "Laptop" in str(rig.where(one))]
+            retire = [move for move in laptop.tables().moves if move["kind"] == "retire"]
+            if retire:                          # retired: put away; undone: back in its row
+                where = rig.where(mine[0])
+                self.assertEqual(([place.partition(":")[0] for place in where["put away"]], where["on"]),
+                                 (["Laptop"], []) if retire[-1]["state"] == "retired" else ([], ["Laptop"]))
+            self.assertTrue(mine and not rig.where(mine[0])["lost"])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, act, then, on="Laptop", meanwhile=(False,)), 5)
+
+
 class RecallTests(TwoMacsTestCase):
     """§6.7: Ask for It Back sets `recall` in the Main Mac's link row; the Laptop copies it and gives the account back as
     soon as no session uses it, also when it is kept there. Nothing is taken by force."""

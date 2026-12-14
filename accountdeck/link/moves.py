@@ -40,6 +40,7 @@ from ..providers.claude_cli import merge
 from ..switch_cli import CLISwitch, CLITransaction, _undoing
 from ..switching import context
 from . import crypto, protocol
+from .store import TYPED
 
 CLAUDE, CODEX = "claude_cli", "codex"
 APPS = {CLAUDE: "Claude Code", CODEX: "Codex"}
@@ -89,6 +90,7 @@ SILENT = "Claude’s sign-in service isn’t answering. AccountDeck tries again 
 UNCONFIRMED = "AccountDeck can’t confirm this sign-in yet."
 SIGN_IN_FIRST = "It needs a new sign-in."
 BUSY = "{me} is busy with another sign-in. Try again in a minute."
+NOT_ELSEWHERE = "No other Mac has a working sign-in of this account right now."
 FAILED = "This sign-in could not be moved, so it stays where it was."
 WAY = "Cancelled: your terminals get another account now."
 # What the other Mac's answer means for the one who asked for a lend.
@@ -437,9 +439,11 @@ class Moves:
                                 storage_write=store.storage_lock)
 
     # ---- what stands in the way ----
-    def _may_move(self, provider, identity, *, peer, move=None):
+    def _may_move(self, provider, identity, *, peer, move=None, sends=True):
         """The "never" conditions of §6.1, for both sides: raises _Wait, with the reason, while no move of this account
-        may start or be taken here. `peer` is the other Mac, `move` the id of the move that is asked about."""
+        may start or be taken here. `peer` is the other Mac, `move` the id of the move that is asked about. `sends`:
+        the move sends or takes a sign-in, so a `link-out` left over holds it back (§0A A26 point 1); a `retire` doesn't
+        wait for one (A28 point 4)."""
         engine, row = self.engine, self.rows.find(provider, identity)
 
         def wait(text, mac=None, **how):
@@ -471,7 +475,7 @@ class Moves:
         if not self.service.fresh(peer):
             wait(UNHEARD, peer)
         other = self.store.open_move(provider, identity)
-        if other is not None and other["id"] != move or self._left_out(provider, identity):
+        if other is not None and other["id"] != move or sends and self._left_out(provider, identity):
             raise _Wait(ON_THE_MOVE, later=True)
         for mac, listed in list(self._listed.items()):      # put back now, this Mac would answer that move anew (A12)
             if any(who == (provider, identity) and name != move for name, who in listed.items()):
@@ -576,23 +580,24 @@ class Moves:
         return max(0.0, min(pause, tries[0]["closed"] + pause - self.engine.clock()))       # whatever the clock says
 
     # ---- a give: what lend and give back share (§6.3, §6.4) ----
-    def _begin(self, kind, row, receiver, *, swap_for=None, main_id=None):
-        """G1, B2: the move is on record, and the account is nobody else's to touch (CLIAccounts.moving)."""
+    def _begin(self, kind, row, receiver, *, swap_for=None, main_id=None, epoch=None):
+        """G1, B2, T2: the move is on record, and the account is nobody else's to touch (CLIAccounts.moving). `epoch`:
+        the move's, else next_epoch()."""
         provider, identity, key = row["provider"], row["identity"], row["id"]
         me, link = self.store.meta("mac"), self.store.account(provider, identity)
         fp = _fingerprint(provider, self.vault.get(key))
-        epoch = 0
+        held = 0
         if link is None and self._in_item(provider, identity) is not None:
             # At 0 an older copy of this folder would count as today's (§3.4).
-            epoch = self.store.next_epoch()
-            self.set_epoch(row, epoch)
+            held = self.store.next_epoch()
+            self.set_epoch(row, held)
         with self.store.transaction():
             if link is None:
-                self.store.set_account(provider, identity, main_id=main_id, holder=me, status="held", epoch=epoch)
+                self.store.set_account(provider, identity, main_id=main_id, holder=me, status="held", epoch=held)
             move = os.urandom(16).hex()
             self.store.add_move(move, kind=kind, provider=provider, identity=identity, giver=me, receiver=receiver,
-                                epoch=self.store.next_epoch(), side="giver", state="freezing", main_id=main_id,
-                                fingerprint=fp, spent=self._older(provider, key, fp), swap_for=swap_for)
+                                epoch=self.store.next_epoch() if epoch is None else epoch, side="giver", state="freezing",
+                                main_id=main_id, fingerprint=fp, spent=self._older(provider, key, fp), swap_for=swap_for)
         self.engine.bump()
         return self.store.move(move)
 
@@ -646,8 +651,12 @@ class Moves:
         self.vault.put(key, out["record"], generation=False)
 
     def _undo(self, move, reason=None, why=None, *, locks=None):
-        """The only way back from `freezing` (§6.3, §6.4): nothing was sent, so nothing else can have the sign-in. What
-        can't be done now leaves the move `freezing`, and `_pass` tries again."""
+        """The only way back from `freezing` (§6.3, §6.4, §6.14 T3): nothing was sent, so nothing else can have the
+        sign-in. What can't be done now leaves the move `freezing`, and `_pass` tries again. A retire's copy is in its
+        `link-retired`: after T3 it comes back from there, and with no row it stays there, put away."""
+        if move["kind"] == "retire":
+            self._unretire(move, reason, locks=locks)
+            return
         provider, identity, out = move["provider"], move["identity"], self._record(OUT + move["id"])
         row = self.rows.find(provider, identity)
         if row is not None:
@@ -676,9 +685,10 @@ class Moves:
         self._undo(move, reason, str(exc) if isinstance(exc, DeckError) else FAILED)
 
     # ---- the live login of an account that goes back (§6.4 B3 to B5) ----
-    def _clear(self, move, check):
+    def _clear(self, move, check, *, sessions=True):
         """Takes the login of the move's account out of its app. The caller holds its locks and has looked that no
-        session runs; when one shows up, or anything fails, the login goes back at once."""
+        session runs; when one shows up, or anything fails, the login goes back at once. Without `sessions` a running
+        one goes on with the access token it has (§6.11)."""
         provider = move["provider"]
         if provider == CLAUDE:
             tx = CLITransaction(self.cli)
@@ -694,7 +704,7 @@ class Moves:
                 check()
             else:
                 tx.write(self.engine.providers[CODEX].codex_home / "auth.json", None)
-            if used := self._in_use(provider):
+            if sessions and (used := self._in_use(provider)):
                 raise _Wait(used)
             tx.commit()
         except Exception:
@@ -1640,12 +1650,12 @@ class Moves:
         self.try_again(move["giver"], provider)
         self._changed()
 
-    def _put_away(self, name, provider, identity, record, *, copied=None, declined=False):
+    def _put_away(self, name, provider, identity, record, *, copied=None, declined=False, seen=None):
         """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
         about it from here. `copied`: the mark of a copied Mac. `declined`: no other Mac has a copy of it, as the move
         it went in was declined or never sent (§0A A27 point 1)."""
         self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
-                                        "record": record, "at": self.engine.clock(), "seen": None, "copied": copied,
+                                        "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied,
                                         **({"declined": True} if declined else {})})
         diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
@@ -2094,7 +2104,8 @@ class Moves:
         if not linked:
             return
         for move in self.store.moves(open_only=True):
-            if (move["side"], move["state"]) == ("giver", "freezing") and move["kind"] in ("lend", "return"):
+            if (move["side"], move["state"]) == ("giver", "freezing") and (move["kind"] in ("lend", "return") or (
+                    move["kind"] == "retire" and move["reason"] != TYPED)):
                 self._try(self._undo, move)     # only one that was cut short is still there
             elif move["state"] == "taking":
                 self._try(self._take, move)
@@ -2137,7 +2148,8 @@ class Moves:
         return that was cut short in `freezing` is undone. What needs the provider, or can take long, is left for the
         first pass, as nothing here can use those sign-ins before. A locked keychain is raised, and the start waits."""
         for move in self.store.moves(open_only=True):
-            if (move["side"], move["state"]) == ("giver", "freezing") and move["kind"] in ("lend", "return"):
+            if (move["side"], move["state"]) == ("giver", "freezing") and (move["kind"] in ("lend", "return") or (
+                    move["kind"] == "retire" and move["reason"] != TYPED)):
                 try:
                     self._undo(move, locks=START_LOCKS)
                 except KeychainError:
@@ -2508,8 +2520,136 @@ class Moves:
 
     def retire(self, provider: str, identity: str) -> dict:
         """Puts a Linked Mac's own sign-in away without sending it, for RETIRED_DAYS (§6.14): {"move": <id>}, a move of
-        protocol.LOCAL_KINDS, or {"waiting": <text>} while a session uses it. The provider is never told."""
-        raise NotImplementedError("Moves.retire: P3")
+        protocol.LOCAL_KINDS, {"waiting": <text>} while it can't go now (a session uses it, say), or {"refused": <text>}.
+        The provider is never told."""
+        answer = self.queue.ask(lambda tell: self._retire(provider, identity, tell), None)
+        return {"waiting": self._say(BUSY)} if answer is None else answer
+
+    def _retire(self, provider, identity, tell, *, epoch=None, checks=True, receiver=None):
+        """T1 to T4 of §6.14: B1 to B5 of §6.4 with a move of kind `retire`, whose giver is this Mac, then the sign-in is
+        put away and the account is nobody's here. `checks`: T1, and the sessions of B2 and B4; a copy that a higher
+        epoch elsewhere outdated goes without them, a running session going on with the access token it has, and a
+        Codex one is not kept: it may be the very sign-in the other Mac has (§6.11). `epoch`: the move's, else the
+        account's own. `receiver`: on the Main Mac the Mac whose claim it believes (§6.11); else this Mac."""
+        me = self.store.meta("mac")
+        row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+        if row is None or is_frozen(row) or link is not None and link["holder"] not in (None, me):
+            tell({"refused": NOT_HERE})
+            return
+        key, move = row["id"], None
+        own = link["epoch"] if link is not None else 0
+        try:
+            with self._account(key):
+                if checks:
+                    self._may_retire(row)
+                with self._record_lock(provider, key, look=True):
+                    live, fp = self._live(provider)
+                    live = live == identity
+                    if live and provider == CODEX and checks:
+                        fp = self._save_codex(key)
+                    row = self.rows.account(key)
+                    if checks:
+                        self._may_retire(row)
+                    record = self._record(key)
+                    if checks and not live and fp is not None and fp == _fingerprint(provider, record):
+                        raise _Wait(CHANGED)            # in use under another account's name
+                    clear = live and (provider == CLAUDE or checks)
+                    with self._claude_locks() if clear and provider == CLAUDE else nullcontext(lambda: None) as check:
+                        if checks and (live or provider == CODEX):
+                            self._unused(provider, record, live)
+                        move = self._begin("retire", row, receiver or me, epoch=max(own, epoch or 0),
+                                           main_id=link and link["main_id"])
+                        tell({"move": move["id"]})
+                        if clear:
+                            self._clear(move, check, sessions=checks)
+                    self._put_aside(move, key, keep=checks or provider == CLAUDE)
+                    self._retired(move, receiver)
+                if clear and provider == CLAUDE:
+                    self.engine.bump()
+        except Exception as exc:
+            if move is not None:
+                self._failed(move, exc)
+            elif isinstance(exc, DeckError):
+                tell({"waiting": str(exc)})
+            if not isinstance(exc, DeckError):
+                raise
+
+    def _may_retire(self, row):
+        """T1: no "never" of §6.1 and no quiet time after a switch, and the reason still holds: the current deck shows a
+        healthy sign-in of this account on another Mac. A dead one here goes too: T3 keeps nothing of it."""
+        provider, identity = row["provider"], row["identity"]
+        self._may_move(provider, identity, peer=self.store.meta("main"), sends=False)
+        if provider == CLAUDE and self.cli.clock() < self.cli.quiet["until"]:
+            raise _Wait(SILENT)
+        if not self._healthy_elsewhere(provider, identity):
+            raise _Wait(NOT_ELSEWHERE)
+
+    def _healthy_elsewhere(self, provider, identity):
+        """The current deck (`deck_is_current`, §6.11) shows a healthy sign-in of this account on another Mac."""
+        current = getattr(self.service, "deck_is_current", None)
+        if current is None or not current():
+            return False
+        entry = self._in_deck(provider, identity) or {}
+        link = entry.get("link") or {}
+        return link.get("holder") not in (None, self.store.meta("mac")) and not link.get("dead") and (
+            entry.get("health", "ok") == "ok") and link.get("status") not in ("signin", "conflict", "moving")
+
+    def _in_deck(self, provider, identity):
+        """The account's entry in the last deck, or None."""
+        ref = protocol.account_ref(provider, identity)
+        return next((one for one in (self.service.deck or {}).get("accounts") or ()
+                     if (one.get("link") or {}).get("ref") == ref), None)
+
+    def _put_aside(self, move, key, *, keep=True):
+        """T3: the record as `link-retired-<move>`, then owner `moved`, then the record and its stash go. `seen`: when
+        the access token of the working sign-in elsewhere ends, as the deck says (T5 asks whether it was renewed since),
+        or null. A sign-in that is itself dead is not kept, nor one that `keep` says not to keep."""
+        provider, row, record = move["provider"], self.rows.account(key), self._record(key)
+        dead = row["credential_state"] == "reauth_required" if provider == CODEX else (
+            (record or {}).get("health") == "needs_signin")
+        if keep and record is not None and not dead:
+            ends = ((self._in_deck(provider, move["identity"]) or {}).get("credential") or {}).get("expires_at")
+            self._put_away(move["id"], provider, move["identity"], record,
+                           seen=ends if isinstance(ends, (int, float)) and not isinstance(ends, bool) else None)
+        self.rows.update(key, owner="moved")
+        for spare in (key, STASH[provider] + key, EPOCH + key):
+            self.vault.remove(spare)
+
+    def _retired(self, move, receiver=None):
+        """T4: one transaction: the move `retired`, the link row nobody's (`retired`) at the move's epoch, or `receiver`'s
+        for a claim; the ledger's next number. Then the ledger item."""
+        provider, identity = move["provider"], move["identity"]
+        with self._step():
+            self.store.set_move(move["id"], "retired")
+            self.store.set_account(provider, identity, holder=receiver, status="lent" if receiver else "retired",
+                                   epoch=move["epoch"], **NEW_HOLDING)
+        diagnostics.log("link.retired", provider=provider, move=protocol.short_ref("mv", move["id"]))
+        self._changed()
+
+    def _unretire(self, move, reason=None, *, locks=None):
+        """A retire cut short before T4 (§6.14, T3's crash column): the record comes back from `link-retired`, owner
+        `v2`, then `link-retired` goes, `aborted`, and `resume` as B3 set it. With no row it stays put away; after a
+        dead one, of which nothing was kept, the retire goes on to T4."""
+        provider, identity, name = move["provider"], move["identity"], RETIRED + move["id"]
+        kept, row = self._record(name), self.rows.find(provider, identity)
+        if row is None:
+            with self._step():
+                self.store.set_move(move["id"], "aborted", reason=reason)
+            return
+        key = row["id"]
+        with self._account(key), self._record_lock(provider, key):
+            self._settle_clear(move, locks)
+            if kept is None and not self.vault.path(key).exists():
+                self._retired(move, None if move["receiver"] == move["giver"] else move["receiver"])
+                return
+            if kept is not None and not self.vault.path(key).exists():
+                self.vault.put(key, kept["record"], generation=False)
+            with self.store.transaction():
+                self.store.update_account(key, owner="v2")
+                self.store.set_move(move["id"], "aborted", reason=reason)
+        self.vault.remove(name)
+        diagnostics.log("link.aborted", kind="retire", move=protocol.short_ref("mv", move["id"]), reason=reason)
+        self._changed()
 
     def adopt(self, provider: str, record: dict) -> None:
         """A login made by hand for an account whose row is frozen here (§7.4): the record is stored while the row is
