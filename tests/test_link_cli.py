@@ -312,40 +312,56 @@ class PlanTests(LinkCommandCase):
 
 class AcceptTests(LinkCommandCase):
     def test_nothing_waits_on_a_main_mac_and_a_linked_mac_accepts_nothing(self):
-        self.serve("link-main")
-        self.assertEqual(self.cli("--link-accept"), (0, "No account that another Mac added waits here.\n", ""))
+        for scenario in ("link-main", "typical"):              # a waiting account outlives the link (SPEC §0A A21)
+            with self.subTest(scenario):
+                self.serve(scenario)
+                self.assertEqual(self.cli("--link-accept"), (0, "No account that another Mac added waits here.\n", ""))
         self.serve("link-linked")
         self.assertEqual(self.cli("--link-accept")[::2], (1, "Do this on Mac Studio.\n"))
 
-    def test_each_account_is_asked_about_by_its_email_and_accepted_by_its_own_button(self):
-        """`link-accept` {"provider", "ids"} (SPEC §0A A18 point 1 d) with Needs you's item `added`, which names each
-        account by its e-mail. The service's action comes with its own engineer's commit: until then this stands in."""
-        def added(key, email):
-            return {"kind": "added", "provider": "claude_cli", "account": key,
-                    "args": {"mac": "MacBook Pro", "email": email, "label": "Work", "main": "Mac Studio", "at": 1.0},
-                    "actions": [{"id": "accept", "type": "action", "name": "link-accept", "where": "there",
-                                 "args": {"provider": "claude_cli", "ids": [key]}, "primary": False},
-                                {"id": "remove", "type": "sheet", "name": "remove", "where": "there",
-                                 "args": {"provider": "claude_cli", "id": key}, "primary": False}]}
+    def test_each_account_is_asked_about_by_its_email_never_its_label_and_accepted_alone(self):
+        """`link-accept` {"provider", "ids"} (SPEC §0A A18 point 1 d) from Needs you's item `added`: an account is named
+        by the e-mail its provider gave, else "an account", never by its label, which a Linked Mac can change (A21)."""
+        self.serve("link-added")
+
+        def waiting():
+            return [(item["provider"], item["args"]["email"]) for item in self.engine.snapshot()["needs"]["items"]
+                    if item["kind"] == "added"]
+        self.assertEqual(waiting(), [("claude_cli", "lambda@example.test"), ("codex", None)])
+        labels = [row["label"] for row in self.engine.snapshot()["accounts"] if row["label"] in ("Lambda", "Codex laptop")]
+        self.assertEqual(len(labels), 2)
+        code, out, err = self.cli("--link-accept", typed="y\nn\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines(), [
+            "MacBook Pro added lambda@example.test (Claude Code). This Mac doesn’t use it until you accept it here.",
+            "lambda@example.test is an account like any other here now.",
+            "MacBook Pro added an account (Codex). This Mac doesn’t use it until you accept it here."])
+        self.assertEqual(err, "Use lambda@example.test here? [y/N] Use it here? [y/N] It still waits. If you don’t "
+                              "know it, remove MacBook Pro: run.py --link-remove \"MacBook Pro\".\n")
+        for label in labels:
+            self.assertNotIn(label, out + err)
+        self.assertEqual(waiting(), [("codex", None)])
+
+    def test_with_no_mac_left_to_remove_it_says_to_remove_the_account(self):
+        """A stand-in state: the Mac that added the account is no longer known, as after Stop Linking (A21 point 4)."""
+        item = {"kind": "added", "provider": "codex", "account": "k1",
+                "args": {"mac": None, "email": None, "label": "Work", "main": "Mac Studio", "at": 1.0},
+                "actions": [{"id": "accept", "type": "action", "name": "link-accept", "where": "there",
+                             "args": {"provider": "codex", "ids": ["k1"]}, "primary": False}]}
 
         class Client:
-            sent = []
-
             def request(self, path):
-                return {"link": {"role": "main"}, "needs": {"items": [added("k1", "one@example.test"),
-                                                                       added("k2", "two@example.test")]}}
+                return {"link": {"role": "standalone"}, "needs": {"items": [item]}}
 
             def action(self, name, body=None):
-                self.sent.append((name, body))
-                return {}
+                raise AssertionError("nothing is sent without a yes")
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO("y\nn\n")), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(err):
+        with mock.patch("sys.stdin", io.StringIO("\n")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(run._link_accept(Client(), None), 0)
-        self.assertEqual(Client.sent, [("link-accept", {"provider": "claude_cli", "ids": ["k1"]})])
-        self.assertIn("MacBook Pro added one@example.test (Claude Code), saved as Work.", out.getvalue())
-        self.assertIn("two@example.test still waits. If you don’t know it, remove MacBook Pro: run.py --link-remove "
-                      "\"MacBook Pro\".", err.getvalue())
+        self.assertEqual(out.getvalue(), "Another Mac added an account (Codex). This Mac doesn’t use it until you accept "
+                                         "it here.\n")
+        self.assertTrue(err.getvalue().endswith("It still waits. If you don’t know it, remove it in AccountDeck.\n"))
+        self.assertNotIn("Work", out.getvalue() + err.getvalue())
 
 
 class RefusalTests(unittest.TestCase):

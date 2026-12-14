@@ -18,7 +18,7 @@ Linked Macs, through the running service (a secret comes from stdin, never from 
     run.py --link-confirm           on the Main Mac: the code the new Mac shows
     run.py --link-remove NAME       on the Main Mac: remove that Linked Mac, after its plan
     run.py --link-stop              on the Main Mac: stop linking, after its plan
-    run.py --link-accept            on the Main Mac: use the accounts another Mac added, asked one by one
+    run.py --link-accept            on the Main Mac, also after Stop Linking: use the accounts another Mac added
     run.py --link-join [--folder DIR]   link this Mac to a Main Mac (the invite from stdin): shows the code to type
                                     there, then what linking does here, and asks
     run.py --link-merge             on a Linked Mac: that review again, when the terminal of --link-join was closed
@@ -74,7 +74,7 @@ def parse_args(argv=None):
     mode.add_argument("--link-remove", metavar="NAME", help="on the Main Mac: remove that Linked Mac, after its plan")
     mode.add_argument("--link-stop", action="store_true", help="on the Main Mac: stop linking, after its plan")
     mode.add_argument("--link-accept", action="store_true",
-                      help="on the Main Mac: use the accounts another Mac added, asked one by one")
+                      help="on the Main Mac, also after Stop Linking: use the accounts another Mac added, one by one")
     mode.add_argument("--link-join", action="store_true",
                       help="link this Mac to a Main Mac: the invite from stdin, then the code to type there")
     mode.add_argument("--link-merge", action="store_true", help="on a Linked Mac: review what linking does here")
@@ -578,22 +578,25 @@ def _link_stop(client, args):
 
 def _link_accept(client, args):
     state = client.request("/api/state")
-    _main_only(state["link"])
+    if state["link"]["role"] == "linked":       # it waits on the Mac that keeps it, also once the link has ended (A21)
+        _main_only(state["link"])
     added = [item for item in state["needs"]["items"] if item["kind"] == "added"]
     if not added:
         print("No account that another Mac added waits here.")
         return 0
     for item in added:
         about, accept = item["args"], next(button for button in item["actions"] if button["id"] == "accept")
-        mac, who = about.get("mac") or "Another Mac", about.get("email") or about["label"]
-        print(f"{mac} added {who} ({LINK_APPS.get(item['provider'], item['provider'])}), saved as {about['label']}. "
+        # By the e-mail the provider gave, else "an account", as the window says: never by its label, which a Linked
+        # Mac can change (SPEC §0A A21).
+        mac, email = about.get("mac"), about.get("email")
+        print(f"{mac or 'Another Mac'} added {email or 'an account'} ({LINK_APPS.get(item['provider'], item['provider'])}). "
               "This Mac doesn’t use it until you accept it here.", flush=True)
-        if _yes(f"Use {who} here?"):
+        if _yes(f"Use {email or 'it'} here?"):
             client.action("link-accept", accept["args"])
-            print(f"{who} is an account like any other here now.")
+            print(f"{email or 'It'} is an account like any other here now.")
         else:
-            print(f"{who} still waits. If you don’t know it, remove {mac}: run.py --link-remove \"{mac}\".",
-                  file=sys.stderr)
+            gone = f"remove {mac}: run.py --link-remove \"{mac}\"" if mac else "remove it in AccountDeck"
+            print(f"{email or 'It'} still waits. If you don’t know it, {gone}.", file=sys.stderr)
     return 0
 
 
