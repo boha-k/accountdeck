@@ -1913,9 +1913,11 @@ a.btn:hover { text-decoration: none; }
 .picker__popup { max-width: 100%; }
 .menu__label { overflow: hidden; text-overflow: ellipsis; }
 
-/* In a narrow window the word after a Mac's name gives way first, with an ellipsis; the name only once the word is gone, and
-   a name that would be cut turns the picker into the pop-up (macs.js fit; review M5). */
-.picker__mac--word { flex-shrink: 1000; }       /* a Mac without a word would have its name cut first */
+/* In a narrow window the word after a Mac's name gives way, with an ellipsis; a name is never cut. Where it no longer fits
+   once the word is gone, the picker is the pop-up (macs.js fit; review M5). A name that shrank by a hundredth of a pixel
+   would end in an ellipsis: it doesn't shrink at all. */
+.picker__mac--word { flex-shrink: 1000; }       /* the Mac with a word gives way before one without */
+.picker__mac > .name { flex-shrink: 0; }
 .picker__mac > .picker__word { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .picker--narrow .picker__macs { display: none; }
 .picker--narrow .picker__popup { display: inline-flex; }

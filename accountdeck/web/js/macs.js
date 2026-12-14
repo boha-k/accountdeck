@@ -68,10 +68,17 @@
       macs.length < 3 && !narrow ? null : popup(ctx));
   }
 
-  // A Mac's name is the last thing the picker cuts: the word after it gives way first (components.css), and where a name
-  // would still be cut the picker is the pop-up, as for four Macs (review M5). `squeezed` is {names, width} of when that
-  // was so; wider, or with other names and words, the segments are tried again.
+  // A Mac's name is never cut in the picker: the word after it gives way (components.css; a name doesn't shrink there),
+  // and where a segment's name and count no longer fit once its word is gone the picker is the pop-up, as for four Macs
+  // (review M5). `squeezed` is {names, width} of when that was so; wider, or with other names and words, the segments are
+  // tried again.
   let squeezed = null;
+
+  // What a segment holds runs into its padding: its word is gone and the rest doesn't shrink. Half a pixel is no overflow.
+  function crowded(mac) {
+    const last = mac.lastElementChild;
+    return !!last && last.getBoundingClientRect().right > mac.getBoundingClientRect().right - parseFloat(window.getComputedStyle(mac).paddingRight) + 0.5;
+  }
 
   function fit(ctx) {
     if (!ctx.macs.length || ctx.macs.length > 3) return;
@@ -82,8 +89,8 @@
       AD.app.draw();
       return;
     }
-    const cut = Array.from(document.querySelectorAll('.picker__mac > .name')).some((name) => name.scrollWidth > name.clientWidth + 1);
-    if (!cut) return;
+    const shown = Array.from(document.querySelectorAll('.picker__mac')).filter((mac) => mac.offsetParent);   // not with three Macs in a narrow window
+    if (!shown.some(crowded)) return;
     squeezed = { names, width: window.innerWidth };
     AD.app.draw();
   }
