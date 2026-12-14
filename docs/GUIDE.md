@@ -2,8 +2,8 @@
 
 How AccountDeck behaves once it is installed: what the menu bar item and the dashboard do, how switching
 works for Claude Code in terminals, Claude Desktop, Codex and Antigravity, how auto-switch works for the
-terminals, what the alerts mean and how AccountDeck looks after itself. For installing, the first run and
-updating, see the [README](../README.md); for problems, [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+terminals, what the alerts mean, how several Macs share one deck and how AccountDeck looks after itself. For
+installing, the first run and updating, see the [README](../README.md); for problems, [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 AccountDeck manages four apps: **Claude Code** in terminals (the `Claude Code-credentials` Keychain
 login), **Claude Desktop**, **Codex** (`~/.codex/auth.json`) and **Antigravity**'s command-line tool
@@ -35,6 +35,16 @@ every saved sign-in in an encrypted vault whose key lives in your login keychain
   - [What you see](#what-you-see)
   - [Using one](#using-one)
   - [What AccountDeck never does with them](#what-accountdeck-never-does-with-them)
+- [Linked Macs](#linked-macs)
+  - [Linking a Mac](#linking-a-mac)
+  - [Working from a Linked Mac](#working-from-a-linked-mac)
+  - [An account added on a Linked Mac](#an-account-added-on-a-linked-mac)
+  - [Notifications and quiet hours](#notifications-and-quiet-hours)
+  - [Removing a Mac, unlinking, stopping](#removing-a-mac-unlinking-stopping)
+  - [If a Mac is lost](#if-a-mac-is-lost)
+  - [A Mac set up from another one](#a-mac-set-up-from-another-one)
+  - [What the relay costs](#what-the-relay-costs)
+  - [Known limits](#known-limits)
 - [Reliability](#reliability)
 - [Updates](#updates)
 - [Command line](#command-line)
@@ -117,13 +127,13 @@ burn rate would pass the threshold before the next check; the burn rate counts o
 terminals came to that account and since the Mac last woke. When no account qualifies, every account is
 used up to 99 %: the active one stays until 99 %, then terminals move to an account with at least 2
 points left. An account that is out of a limit, needs sign-in or has under an hour of login left never
-waits: terminals move to the account with the most room by its last reading (up to a day old and at most
-97 % used), even one whose login ends within 12 hours if it has over 2 hours left. When the account in use
+waits: terminals move to the account with the most room by its last reading (up to a day old and with at
+least 3 % left), even one whose login ends within 12 hours if it has over 2 hours left. When the account in use
 works for no model at all (its weekly or 5-hour limit is spent, it is on hold or its login is gone) and every
 other account is out of a model's own limit only, the terminals move to the one whose week has the most
 room: other models still work there. An account that is only out of Fable is never left for another one
-that is out of Fable too; when that is all that is low, the alert says "All terminal accounts are low on
-their Fable weekly limit; other models still have room." A 5-hour refill within
+that is out of Fable too; when that is all that is low, the alert says "Every Claude Code account is out of
+its Fable weekly limit" and "Other models still work." A 5-hour refill within
 10 minutes and an expired idle terminal token hold only a threshold switch; a Claude outage holds nothing.
 
 Another action in progress holds auto-switch until it finishes, except a Claude Desktop, Codex or
@@ -141,7 +151,7 @@ terminals on that account for 2 hours even when it is past your threshold, until
 rate says 99 %. A limit reached, a lock or a login that ends still moves them at once.
 
 With **Use a limit reset when every terminal account is out** on (off by default), AccountDeck uses one
-limit reset by itself once every account is at 97 % or more, instead of using each up to 99 %, and
+limit reset by itself once every account has 3 % or less left, instead of using each up to 99 %, and
 auto-switch waits up to 2 minutes for the reading that shows the room.
 [Using one automatically](#using-one-automatically) has the rules.
 
@@ -382,8 +392,13 @@ never shown as zero. A usage answer without the weekly limit counts as a failed 
 is kept and the account shows the error. A limit Claude has locked reads **Locked by Claude** and counts
 as out until a reading clears it; a lock has no known end, so that account shows no reset countdown or
 refill. Alerts (low, limit reached, reset confirmed, switch result) respect quiet hours and use macOS
-notifications through the menu bar item; critical alerts come through quiet hours (turning alerts or
-notifications off still silences them). An alert is raised once per limit cycle.
+notifications through the menu bar item. An alert is raised once per limit cycle. Five come through quiet hours:
+every Claude Code account is out; a switch failed; usage credits are being spent, from half the monthly limit on;
+the terminals go on with paid credits because no account can take over; and, with [linked Macs](#linked-macs), a
+swap that can't be made, once more when the borrowed account starts on paid credits. An alert about a sign-in that
+ends or is gone, the run-out, limits that can't be read, a new kind of limit, an account that is out, or a Mac that
+was copied from another one waits for the end of quiet hours and is told then if it still holds. The rest is not
+sent later; what needs you stands under Needs you. Turning alerts or notifications off still silences them all.
 
 The total counts terminal accounts only: weekly over all counted accounts, 5-hour only over accounts
 that have that limit (nothing about 5-hour shows when none has). Left-out, needs-sign-in, on-hold and
@@ -391,14 +406,14 @@ unread accounts are excluded and named.
 
 AccountDeck forecasts when the terminal accounts run dry at the pace of the last 6 hours, simulated up to
 7 days ahead to 99 %, each account's room returning at its weekly reset. A confident forecast under 24
-hours, with over an hour's wait for a refill, raises one warning, and once more as critical under 3
-hours. Usage credits are real money: when the amount spent rises, AccountDeck alerts at once (at most
+hours, with over an hour's wait for a refill, raises one warning, and once more under 3 hours; both wait
+for the end of quiet hours. Usage credits are real money: when the amount spent rises, AccountDeck alerts at once (at most
 hourly per account, critical from half the monthly limit), and when the terminals' account is out with
 credits still able to pay and nobody can take over, one critical alert says so. Credits never gate a
 switch.
 
-If Claude's usage report stops giving the weekly limit, AccountDeck raises one critical alert
-("AccountDeck can't read Claude's limits") and clears it when readings return; terminals that hit a
+If Claude's usage report stops giving the weekly limit, AccountDeck raises one alert ("AccountDeck can't
+read Claude's limits"), which waits for the end of quiet hours, and clears it when readings return; terminals that hit a
 limit still move, and sign-ins and manual switches still work. Changes in the report's shape are logged
 by name.
 
@@ -477,9 +492,9 @@ Claude Code limit reset without asking. It is off unless you turn it on, and it 
 auto-switch and **Read Claude limit resets** are on. A reset that is used cannot be had back, so the rules
 are narrow:
 
-- **When.** Every terminal account your terminals could run on must be out: at 97 % or more of its weekly
-  limit or its Fable weekly limit, by a reading under 15 minutes old, with that limit's own reset still
-  ahead. For the account in use it is your switch point, if you set that higher than 97 %: auto-switch
+- **When.** Every terminal account your terminals could run on must be out: with 3 % or less left of its
+  weekly limit or its Fable weekly limit, by a reading under 15 minutes old, with that limit's own reset still
+  ahead. For the account in use it is your switch point, if you set that below 3 % left: auto-switch
   looks for another account only from there. The accounts that count are the one in use and
   those auto-switch may move to. Accounts you left out of auto-switch, accounts still signed in on the PC,
   and accounts that need sign-in, are on hold, are locked by Claude or are about to lose their login do
@@ -504,9 +519,10 @@ are narrow:
   out, AccountDeck uses no more limit resets by itself and raises the alert **Automatic limit
   resets stopped**. Turn the setting off and on to start again. A reset used before you turned the setting
   off is still checked by the account's next readings, so turning it on later starts afresh.
-- **Telling you.** Each automatic use shows as a report in the dashboard, a line in Recent activity and a
-  notification: "AccountDeck used one Fable reset on work by itself: every terminal account was at 97% or
-  more." A try that used nothing is reported once, with the reason.
+- **Telling you.** Each automatic use shows as a report in the dashboard and a line in Recent activity:
+  "AccountDeck used one Fable reset on work by itself: every terminal account had 3% left or less." Its
+  notification says "Used a limit reset on work" and "It refilled the Fable weekly limit. 1 left on this
+  account." A try that used nothing is reported once, with the reason.
 
 A reset that works only once a limit is reached becomes usable after Claude's next resets read (hourly).
 
@@ -519,6 +535,186 @@ A reset that works only once a limit is reached becomes usable after Claude's ne
 - Its requests carry AccountDeck's own name, except the two about a Claude account's limit resets (the
   read and the use), which go out under Claude Code's name; Codex's are made by Codex itself.
 - It keeps no reset's id, no organisation id and no request key in the dashboard's data or in its log.
+
+## Linked Macs
+
+AccountDeck can show one deck on several Macs. One Mac, the **Main Mac**, keeps the list of accounts and every Claude
+Code and Codex sign-in, the shared settings, the readings, the alerts and the limit-reset decisions, and it runs
+auto-switch for its own terminals. Every other Mac is a **Linked Mac**: it shows the Main Mac's deck and acts on it,
+and holds a Claude Code or Codex sign-in only while it uses one. At any moment at most one Mac holds a usable copy of a
+sign-in. Claude Desktop and Antigravity stay each Mac's own. Linking is off until you turn it on.
+
+The Macs talk only through sealed notes, which a carrier passes on and can neither read nor change: **your relay**, a
+small Cloudflare Worker that you deploy yourself from this repository
+([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how), or **a shared folder**
+that both Macs can open. AccountDeck still listens on 127.0.0.1 only and makes outgoing HTTPS requests only.
+
+### Linking a Mac
+
+On the Mac that is to keep the sign-ins, open **Settings → Macs** and choose **Keep the sign-ins on this Mac**: it
+becomes the Main Mac. Under **Link through** choose **Your relay** (its address, such as
+`https://relay.example.workers.dev`, and the setup token you made when you deployed it, which is used once and never
+stored; updates arrive within seconds) or **A shared folder** (its full path on this Mac; updates can take a few
+minutes). Then **Add a Mac…** makes an invite. It works once, for the next 15 minutes, and it is a secret: paste it
+only on your own Mac. There, open **Settings → Macs** and choose **Link to a Main Mac…** under **Use another Mac's deck
+here**, and paste it; for a shared folder that Mac asks where the folder is on it. It then shows a code of 8
+characters, such as `ABCD-EFGH`: type it on the Main Mac. A slip of the finger costs one of five tries and changes
+nothing; after five wrong codes the invite is burned, and you make a new one (if you typed the code as it was shown,
+the invite was changed on its way). If the invite was swapped on its way, or the code is typed on another Mac than the
+one that made the invite, the new Mac says that the invite didn't come from that Mac: nothing was sent.
+
+Before you type the code, the Main Mac says what the new Mac may do: it shows this deck and can act on it as you can
+at the Main Mac (switch the Main Mac's terminals, Claude Desktop and Codex, quit Claude Desktop or end a Codex session
+there for such a switch, use limit resets, rename, reorder and remove accounts, change the shared settings), and it can
+use one Claude Code and one Codex account of the deck at a time. Each change that a Linked Mac makes leaves a line with
+that Mac's name in the Main Mac's history.
+
+Nothing changes on the new Mac until you have reviewed there what linking does with its own Claude Code and Codex
+sign-ins. One for an account that the Main Mac already has is put away (unlink within 7 days and it comes back); one
+for an account only that Mac has goes to the Main Mac ("Lambda is only on this Mac. Its sign-in goes to Mac Studio.");
+one that works nowhere asks for a sign-in. A sign-in in use waits until its session ends, so nothing is interrupted.
+Confirm with **Link to Mac Studio**. Linking can't, by itself, cost a Mac a sign-in it had: a put-away one stays at
+least 7 days, and as long as no other Mac is known to have a working one. One that went to the Main Mac stays there,
+though, and a data folder put back from a copy loses the way back too.
+
+Over SSH, without a window: `run.py --link-invite` on the Main Mac, `run.py --link-join` on the new Mac (it reads the
+invite from the terminal, shows the code, then the review), then `run.py --link-confirm` on the Main Mac (see
+[Command line](#command-line)).
+
+### Working from a Linked Mac
+
+The dashboard shows one Mac at a time; the picker at the top right chooses which. On a Linked Mac it opens on the Main
+Mac: its whole deck with all four apps, and every button acts there, with the Main Mac's own plans and confirmations.
+While the Main Mac can't be reached its buttons are off, and the deck says when it was last heard from. A click that
+the Main Mac hasn't confirmed within 60 seconds (10 minutes over a shared folder) says so; it may still have run, and
+the next deck shows it.
+
+In the Linked Mac's own view, **Switch** on a Claude Code or Codex account of the deck brings that sign-in here; the
+Main Mac's copy goes out of use before the sign-in leaves it. The account goes back after 30 minutes without a session
+here, counted in awake time from the last session, on **Give Back**, or when another account replaces it. **Keep It
+Here** keeps it until you give it back, and **Settings → Macs → Accounts come back after** sets the time, from 10
+minutes to 4 hours. The Main Mac can **Ask for It Back**: it goes back once no session uses it here. A Claude Code
+session that was running while its account moved can go on with the access token it has, for up to about 8 hours.
+When a borrowed account runs out, the Main Mac picks the next one and swaps them; nobody on a Linked Mac leaves a
+borrowed account by themselves, and Codex has no automatic switch. The Main Mac never lends the account its own
+terminals use, nor the one its Codex is signed in with. A Codex account goes back once Codex is closed on the Linked
+Mac.
+
+With **Take an account when Claude Code starts here** (Settings → Macs on the Linked Mac, off by default), a Claude
+Code that starts without an account takes the one with the most room that the Main Mac isn't using, and a
+notification says which. Codex is never borrowed by itself.
+
+### An account added on a Linked Mac
+
+**Add** on a Linked Mac signs in there and sends the new sign-in to the Main Mac, which keeps it. A new sign-in for an
+account that the Main Mac already has (**Sign In Again**) needs nothing more: the provider's answer shows whose sign-in
+it is. A new account waits at the Main Mac until you accept it there. Until then the Main Mac never switches to it,
+and lends it only to the Mac that added it. Needs you on the Main Mac lists each such account by its e-mail ("MacBook
+Pro added work@example.com") with **Use It Here**; `run.py --link-accept` on the Main Mac asks about each in the same
+way. With the Main Mac's own setting **Ask me here before this Mac uses an account that another Mac added** off
+(Settings → Macs there; it is on by default), such an account is used at once: turn it off only if nobody else can get
+at your other Macs. If an account shows up that you don't know, remove the Mac that added it (below): the accounts it
+added that you didn't accept go with it.
+
+### Notifications and quiet hours
+
+With linked Macs you get each alert once, on one Mac. What the Main Mac has to say, about itself and about every account
+in its list, shows on the Mac you used last. What a Linked Mac has to say about itself shows on that Mac while it is the
+one you used last, or while the Main Mac can't be reached. Its critical alerts always show there, also in quiet hours: a
+swap that can't be made, a switch that failed, and usage credits being spent as described above.
+
+What another Mac did that needs your eye (it says it has an account, it added one, it sent a sign-in of another
+account, or it removed one) is also told on the Main Mac itself, whichever Mac you use, and can't be put away from
+another Mac. Quiet hours are each Mac's own (see [Usage and alerts](#usage-and-alerts) for what comes through them).
+
+### Removing a Mac, unlinking, stopping
+
+**Remove…** beside a Linked Mac in Settings → Macs on the Main Mac shows its plan first. What that Mac has can't come
+back by itself and shows Sign In Again here; an account it only said it had comes back; the accounts it added that you
+didn't accept go with it. A removed Mac keeps what it holds. Its relay token works for up to 30 days and does nothing
+but tell it that it was removed. A Linked Mac that holds an account and hasn't been heard from for 3 days raises an
+alert, and Remove is offered.
+
+**Unlink…** on a Linked Mac gives what it holds back to the Main Mac first; then the Mac works on its own again, and the
+sign-ins put away when you linked come back. When the Main Mac can't be reached, **Unlink Anyway…** keeps what this Mac
+holds as its own accounts, still the only sign-ins, and the Main Mac shows them as Sign In Again. After an Unlink the
+last deck can stay in that Mac's backups.
+
+**Stop Linking…** on the Main Mac, once no Linked Mac is left, deletes the link from the relay or the folder; every
+account stays. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac: choose
+**Set Up the Relay Again**. If the link was deleted there for good, Stop Linking works with Linked Macs left too, and
+its plan says which accounts they have.
+
+A move that isn't confirmed after 2 minutes says so, and neither Mac uses the sign-in meanwhile. After 24 hours the Mac
+that gave the account away offers **Forget This Move…**: the account then shows Sign In Again there, and if the other
+Mac has it, it keeps working there until you remove that Mac.
+
+### If a Mac is lost
+
+AccountDeck ends no sign-in at a provider, and doesn't try to. What the providers' own pages offer:
+
+- **Claude Code.** On claude.ai, **Settings → Account** lists your Claude Code sign-ins under **Where you're logged
+  in**, after your other sessions; the three-dot menu beside one has **Log out**. If they aren't listed there,
+  **Settings → Claude Code** has a trash can icon for each. **Log out of all devices** (also under Settings → Account)
+  ends every session, Claude Code's included, but not API keys; it isn't in the mobile apps. Logging out a device
+  listed among your active sessions logs it out of your Claude account, but not out of Claude Code.
+- **Codex.** ChatGPT can't end just that sign-in. Logging out of all devices in your ChatGPT account settings is the
+  closest, and OpenAI doesn't say whether that reaches Codex. Its list of active sessions (Settings → Security and
+  login, or Security) doesn't show or manage Codex sign-ins; **Log out all**, confirmed with **Log out of all
+  devices**, can take up to 30 minutes. `codex logout` removes the sign-in saved on the Mac where you run it.
+  OpenAI's pages don't say whether it ends anything elsewhere, so change accounts in AccountDeck, not with
+  `codex logout`.
+
+These are taken from the providers' own pages, read on December 14, 2026: the Claude Help Center's "How do I log out
+of all active sessions?" and "Manage your active sessions"; the OpenAI Help Center's "Managing active sessions in
+ChatGPT" and "How do I log out of all of my devices?"; and OpenAI's Codex documentation, "Developer commands" and
+"Authentication". Their menus may have changed since.
+
+### A Mac set up from another one
+
+When a Mac is set up from another one with its keychain (Migration Assistant, a cloned disk) or gets a new logic board,
+AccountDeck there says "This AccountDeck was copied from MacBook Pro". A sign-in works on one Mac at a time, so nothing
+of the link runs there, every Claude Code and Codex sign-in that came along is off, and both apps are signed out (Codex
+once it is closed). Nothing is deleted. AccountDeck tells you once, two minutes after it first starts on the copy, or
+when the quiet hours end. Then choose in Settings → Macs:
+
+- **If MacBook Pro still runs AccountDeck: Link to a Main Mac…** links this Mac to your Main Mac. The copied sign-ins
+  keep working on MacBook Pro and stay off here; sign-ins made on this Mac since the copy are its own and go through
+  the review like any other. Before anything is sent it says: "The sign-ins that came with the copy stay off on this
+  Mac. They keep working on MacBook Pro. If MacBook Pro is gone, cancel and choose Use Them Here." While Codex still
+  runs with a sign-in that came along, quit Codex first.
+- **If MacBook Pro is gone: Use Them Here…** keeps the copied sign-ins on this Mac, without a link. Choose it only if
+  MacBook Pro no longer runs AccountDeck: a sign-in that moved between Macs after the copy was made may then work on two
+  Macs, until this Mac is linked again. Macs that were linked to a copied Main Mac have to be linked again.
+
+### What the relay costs
+
+On Cloudflare's free plan (its numbers as of December 2026), one Main Mac and one Linked Mac make about 4,000 to 12,000
+requests a day, against 100,000 a day for Workers and 100,000 for Durable Objects; each further Linked Mac in use adds
+about 2,500. Each Mac counts its own requests, and above 20,000 in a day (UTC) it asks slowly: "Updates from Mac Studio
+are slower until … The relay is near its daily limit. Actions still go through." The free plan's daily limits belong
+to the whole Cloudflare account, so put the relay on an account that runs nothing else that matters, or on a paid
+plan.
+
+### Known limits
+
+- The Main Mac has to be awake for 11 minutes in a row to tell whether another Mac is silent. Until then a new sign-in
+  for an account that another Mac has waits, sealed, on the Mac where it was made.
+- A clock that jumps forward can delete a put-away sign-in before its 7 days are over, though only while another Mac
+  is known to have a working one.
+- A Mac removed while the relay was set up again never hears of it: choose Unlink there, then Unlink Anyway.
+- Over a shared folder a click can still run 10 minutes later.
+- Quiet hours are each Mac's own, but an alert that waits for their end goes by the Main Mac's. One raised outside
+  them and meant for a MacBook inside its own quiet hours isn't shown there; the list has it.
+- Alert texts are made on the Main Mac, with its clock and time zone: "Back at 3:40 PM" is wrong on a Mac in another
+  time zone. The reasons beside each account in the Main Mac's view follow that Mac's **Show usage as**.
+- A tool that moves the mouse to keep a Mac awake makes it the Mac in use, and so the one that shows notifications.
+- An alert raised while the MacBook sleeps shows on the Mac Studio only; one raised within a minute before a MacBook
+  is closed may show on both.
+- Some copies can't be told apart from the Mac they came from: a Mac put back whole from an image of its own disk,
+  keychain included; a copy before AccountDeck first started on it; a copy of a Mac that was never linked or only ran
+  2.3.0; a copy under another user name. [UPGRADING.md](UPGRADING.md#restoring-a-mac-that-is-or-was-linked) says what
+  each means.
 
 ## Reliability
 
@@ -534,7 +730,8 @@ by its attributes only), each terminal account by label, auto-switch, Antigravit
 installed, its sign-in by the Keychain item's attributes only, the saved accounts), notifications, disk
 and the last hour's log warnings. It only reads, and exits 0 when healthy, 1 when not. The dashboard gets
 the report every 5 minutes, using the remembered Antigravity sign-in state and `agy` version. A Claude
-Code update is a log line; only a format that no longer matches raises one critical alert.
+Code update is a log line; only a format that no longer matches raises one alert, which at night only stands
+under Needs you.
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-health-report) has the full command line.
 
 ## Updates
@@ -570,6 +767,18 @@ AD="$HOME/Library/Application Support/AccountDeck2"
 **Open at login** does. `--serve` runs the service without the menu bar item and `--demo [SCENARIO]`
 serves synthetic accounts from a temporary folder; both are for development (see
 [CONTRIBUTING.md](../CONTRIBUTING.md)).
+
+The `--link-*` commands do what Settings → Macs does, through the running AccountDeck, for a Mac you reach over SSH
+([Linked Macs](#linked-macs)). A secret (the relay's setup token, an invite, a code) is read from the terminal, never
+from the command line. On the Main Mac: `--link-setup --relay URL` or `--link-setup --folder DIR` makes this Mac the
+Main Mac; `--link-invite` prints an invite, on this terminal only; `--link-confirm` takes the code the new Mac shows;
+`--link-remove NAME` and `--link-stop` show their plan and ask; `--link-accept` asks about each account another Mac
+added. On the Mac that joins: `--link-join [--folder DIR]` reads the invite, shows the code to type on the Main Mac,
+waits, then shows the review and asks; when the join fails it says why and ends with exit code 1. `--link-merge` shows
+that review again if the terminal was closed, and `--link-unlink` unlinks, after saying what it does. `--link-status`
+prints the link as JSON: the role, this Mac's name, each Mac with its state and the accounts it holds, the number of
+open moves and the connection, nothing secret. Each command exits 0 when it is done, 1 when it was refused or not
+confirmed.
 
 ## Accounts from the PC (optional)
 
