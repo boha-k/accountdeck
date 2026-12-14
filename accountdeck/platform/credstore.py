@@ -142,6 +142,13 @@ class FileCredStore:
         """Writes `value` as the live login, with its before-state in `tx` (a CLITransaction) first."""
         tx.write(self.paths.claude_cli_credentials, json_bytes(value))
 
+    def clear(self, tx) -> None:
+        """Takes the live login out, with its before-state in `tx` first, as `write` does (SPEC §6.4 B3: a sign-in that
+        leaves this Mac). What Claude Code keeps beside it stays: the sign-ins to MCP servers and plugins."""
+        rest = _without_login(FileCredStore.read(self, missing=True))
+        if rest is not None:
+            tx.write(self.paths.claude_cli_credentials, json_bytes(rest))
+
     def rollback(self, tx, restore=None) -> bool:
         """Restores what `write` changed outside files (FileTransaction restores files); True on a conflict.
         `restore` maps a before-value (a credentials object) to the one to put back instead."""
@@ -196,6 +203,18 @@ class KeychainCredStore(FileCredStore):
         if item is None:
             super().write(tx, value)          # Claude Code reads the file while the keychain holds no item
             return
+        self._replace(tx, item, value)
+
+    def clear(self, tx) -> None:
+        """The item stays, without a login: deleted, the next login would be written to the plaintext file, and the MCP
+        sign-ins would be gone. The file beside it may name a login too, which Claude Code would go on with."""
+        item = self._find((SERVICE,))
+        rest = None if item is None else _without_login(decode(item[2]))
+        if rest is not None:
+            self._replace(tx, item, rest)
+        super().clear(tx)
+
+    def _replace(self, tx, item, value):
         service, account, before = item
         text = encode(value)
         if len(text) > keychain.MAX_VALUE:
@@ -267,6 +286,12 @@ class KeychainCredStore(FileCredStore):
                     keychain.delete(service, account, keychain=self.keychain)
                 except keychain.KeychainError as exc:
                     raise _unavailable(exc) from None
+
+
+def _without_login(value):
+    """What stays of a credentials object when its login goes, or None when it holds none."""
+    from ..providers.claude_cli import shared          # which takes its store from here
+    return shared(value) if "claudeAiOauth" in value else None
 
 
 def _put_back(before: str, restore) -> str:

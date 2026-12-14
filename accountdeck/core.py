@@ -89,6 +89,19 @@ def atomic_write(path, data):
         Path(name).unlink(missing_ok=True)
 
 
+def full_sync(folder):
+    """Makes the disk keep all it was given before this call, so that a power cut can't take it back. A commit of the
+    database has only reached the drive's own cache by then, and a note about it must not be out in the world first
+    (SPEC §6.1). It is done on a small file of its own, `link-sync`: closing a second handle on the database's file
+    would drop SQLite's locks on it."""
+    fd = os.open(Path(folder) / "link-sync", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        os.pwrite(fd, b"\n", 0)                 # something to write, so that no filesystem skips the flush
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    finally:
+        os.close(fd)
+
+
 def vault_cipher(data_dir, *, keychain=None):
     """The Vault's `protect` cipher (docs/mac/PLAN.md D4, §1.5): AES-256-GCM under a per-data-folder key
     in the keychain (`keychain=None` is the login keychain, which safe mode refuses)."""

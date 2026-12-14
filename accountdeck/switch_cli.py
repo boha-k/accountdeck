@@ -52,7 +52,9 @@ class CLITransaction(FileTransaction):
 
     @property
     def wrote(self):
-        return bool(self.doc["changes"] or self.doc.get("keychain_changes"))
+        """Something of Claude Code's may have changed. `clear_account` comes before the login, so its note counts."""
+        change = self.doc.get("oauth_change")
+        return bool(self.doc["changes"] or self.doc.get("keychain_changes") or change and change["after"] is None)
 
     @property
     def repairs(self):
@@ -67,7 +69,9 @@ class CLITransaction(FileTransaction):
         the vault holds a newer login of the pre-switch account (the account whose oauthAccount the switch
         replaced) confirmed as its own, that login with `before`'s shared entries. A refresh token is single
         use: once the vault's login was renewed from `before`, `before` is spent and must never reach Claude
-        Code again. Claude Code still holds what the switch wrote whenever this is asked."""
+        Code again. Claude Code still holds what the switch wrote whenever this is asked. The record says first
+        that Claude Code gets that login (`CLIAccounts.touch`), for which the caller has the account's key lock:
+        none is waited for under Claude Code's locks (`returning`)."""
         service = self.service
         identity = ((self.doc.get("oauth_change") or {}).get("before") or {}).get("accountUuid")
         row = service.store.find("claude_cli", identity) if isinstance(identity, str) and identity else None
@@ -82,8 +86,16 @@ class CLITransaction(FileTransaction):
             return before
         if not newer:
             return before
+        service.touch(row["id"], saved["fingerprint"])
         diagnostics.log("cli.rollback_renewed", acct=diagnostics.account_ref(row["id"]))
         return merge(saved["credentials"], before)
+
+    @property
+    def returning(self):
+        """The id of the account whose login a rollback puts back, or None."""
+        identity = ((self.doc.get("oauth_change") or {}).get("before") or {}).get("accountUuid")
+        row = self.service.store.find("claude_cli", identity) if isinstance(identity, str) and identity else None
+        return row["id"] if row else None
 
     def restore_bytes(self, path, before):
         """The credentials file gets `restore_login`'s login; every other file its own bytes."""
@@ -105,6 +117,21 @@ class CLITransaction(FileTransaction):
                                         "before": current.get("oauthAccount"), "after": copy.deepcopy(target)}
             self.save()
             current["oauthAccount"] = target
+            check()
+            atomic_write(service.paths.claude_user_config, json_bytes(current))
+
+    def clear_account(self):
+        """Takes the account's name out of `.claude.json`, for a login that leaves this Mac (SPEC §6.4 B3), noted as
+        `write_account` notes it: any build's rollback puts it back. It goes before the login does: the other order,
+        cut in half, would leave a name without a login, which says that the account needs a sign-in (`mirror`)."""
+        service = self.service
+        with config_lock(service.paths, timeout=service.lock_timeout) as check:
+            current = object_file(service.paths.claude_user_config, missing=True)
+            if "oauthAccount" not in current:
+                return
+            self.doc["oauth_change"] = {"present": True, "file_present": True, "before": current.pop("oauthAccount"),
+                                        "after": None}
+            self.save()
             check()
             atomic_write(service.paths.claude_user_config, json_bytes(current))
 
@@ -295,8 +322,8 @@ def perform(service, key):
                 known = service.store.find("claude_cli", account_uuid) if account_uuid else None
                 if (known["id"] if known else None) != held:
                     raise DeckError(CHANGED, "busy")     # that account's key lock cannot be taken under these locks
-                if absent and account_uuid is None:
-                    previous = None
+                if account_uuid is None and (absent or not credentials.get("claudeAiOauth")):
+                    previous = None         # nobody is signed in: never was, or the login left for another Mac
                 else:
                     try:
                         outgoing = profile(credentials, config.get("oauthAccount"), service.clock())
@@ -386,6 +413,7 @@ def repair(service, key):
                 tx.doc["oauth_change"] = {"present": True, "file_present": True, "before": copy.deepcopy(account),
                                           "after": copy.deepcopy(account)}
                 tx.save()     # encrypted recovery exists before the live write
+                service.touch(key, target["fingerprint"])
                 check()
                 tx.write_login(merge(target["credentials"], credentials))
                 check()
@@ -471,7 +499,7 @@ class CLISwitch(Operation):
                     if self.auto_kind == "early":
                         history["early_at"] = now
             self.report.update(verified="verified", summary=f"Terminals now use {self.label}. Open terminals switch on their next message; the first reply may be slower.")
-            self.engine.notice(self.report["summary"], "good")
+            self.engine.notice(self.report["summary"], "good", sticky=False)      # the list says it live
             diagnostics.log("cli.switched", acct=diagnostics.account_ref(self.account), kind=self.auto_kind)
             manifest.set("verification.result", "verified").set("kind", self.auto_kind).finish()
 
@@ -558,8 +586,12 @@ def recover(engine, *, automatic=False):
                     tx.rollback()        # puts nothing back
                     repaired = True
             if undo:
-                with credential_locks(service.paths, timeout=min(RETRY_LOCKS, service.lock_timeout) if automatic else service.lock_timeout,
-                                      storage_write=service.adapter.store.storage_lock):
+                with ExitStack() as locks:
+                    for key in {tx.returning for tx in undo} - {None}:
+                        locks.enter_context(service.key_lock(key))
+                    locks.enter_context(credential_locks(
+                        service.paths, timeout=min(RETRY_LOCKS, service.lock_timeout) if automatic else service.lock_timeout,
+                        storage_write=service.adapter.store.storage_lock))
                     for tx in undo:
                         try:
                             tx.rollback()
@@ -632,7 +664,7 @@ def auto_recover(engine, *, ending=False):
             wait["told"] = True
             if engine.prefs.get("alerts_enabled"):
                 title, message = engine.recovery_words()
-                engine.store.add_alert({"kind": "switch_result", "level": "critical", "account": None, "window": None,
+                engine.store.add_alert({"kind": "switch_result", "level": "critical", "account": None, "window": "claude_cli",
                                         "title": title, "message": message, "at": now})
         engine.bump()
         return None
