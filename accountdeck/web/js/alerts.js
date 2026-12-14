@@ -147,11 +147,20 @@
     return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
   }
 
+  /** With linked Macs one Mac shows an alert: the one in use when it was raised (as notify.py's Router has it). A Linked Mac
+   * without fresh word from the Main Mac can't know which that is, and shows its own. */
+  function shownHere({ link }) {
+    const used = ((link || {}).macs || []).find((mac) => mac.in_use);
+    return !used || used.this || (link.role === 'linked' && !link.remote_actions);
+  }
+
+  // One notification for all that is due. A critical one leads, else the newest; the others are counted.
   function show(alerts) {
-    const [newest, ...more] = [...alerts].sort((a, b) => b.at - a.at);
+    const urgent = (alert) => Number(alert.level === 'critical');
+    const [first, ...more] = [...alerts].sort((a, b) => urgent(b) - urgent(a) || b.at - a.at);
     const plain = (text) => String(text || '').replace(EMAIL, '$1');
-    const body = more.length ? t(AD.copy.tab.more, { message: newest.message, n: more.length }) : newest.message;
-    const note = new window.Notification(plain(newest.title), { body: plain(body), tag: [newest.kind, newest.account, newest.window].join('|'), icon: '/icon.svg' });
+    const body = more.length ? t(AD.copy.tab.more, { message: first.message, n: more.length }) : first.message;
+    const note = new window.Notification(plain(first.title), { body: plain(body), tag: [first.kind, first.account, first.window].join('|'), icon: '/icon.svg' });
     note.onclick = () => {
       window.focus();
       const { away, me } = AD.app.context;
@@ -165,7 +174,7 @@
     const alerts = ctx.mine.alerts || [];
     const { alerts_enabled: wanted, quiet_hours: hours } = ctx.mine.settings || {};
     const now = ctx.now / 1000;
-    const news = listed ? alerts.filter((alert) => !listed.has(alert.id)) : [];
+    const news = listed && shownHere(ctx.mine) ? alerts.filter((alert) => !listed.has(alert.id)) : [];
     listed = new Set(alerts.map((alert) => alert.id));
     const worth = (alert) => listed.has(alert.id) && !alert.dismissed && !(alert.snoozed_until > now) && now - alert.at <= EXPIRE
       && choice.kinds[alert.kind] && (alert.level === 'critical' || !quiet(hours, ctx.now));

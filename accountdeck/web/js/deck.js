@@ -85,9 +85,11 @@
       return foot(t(H.autoHold, { reason: maskEmail(goingOn(hold, ['AccountDeck', 'Claude', 'Codex', ...all.map((account) => account.label)])) }));
     }
     const next = (auto.next_up || []).find((row) => !row.skip);
+    // Nothing can take its place: all are out, or on a Linked Mac the Main Mac has none to send (`hold` is null then).
+    const stuck = ctx.needs.items.some(({ kind, provider }) => kind === 'all_out' || (kind === 'keeping' && provider !== 'codex'));
     const at = ctx.display === 'used' ? auto.threshold : 100 - auto.threshold;
     const text = !auto.enabled ? H.autoOff
-      : ctx.needs.items.some((item) => item.kind === 'all_out') ? H.autoNone
+      : stuck ? H.autoNone
         : next ? t(H.auto, { next: maskEmail(next.label), at, unit: unitOf(ctx) }) : t(H.autoAlone, { at, unit: unitOf(ctx) });
     if (ctx.old) return foot(text);
     return el('button', { type: 'button', class: 'hero__foot hero__foot--link', on: { click: () => AD.app.run('settings', 'autoswitch') } },
