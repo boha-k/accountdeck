@@ -89,14 +89,31 @@ def atomic_write(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def full_sync(folder):
+_STAMPING = threading.Lock()    # full_sync: two barriers at once must not mix their writes to `link-sync`
+
+
+def full_sync(folder, ledger=None):
     """Makes the disk keep all it was given before this call, so that a power cut can't take it back. A commit of the
     database has only reached the drive's own cache by then, and a note about it must not be out in the world first
     (SPEC §6.1). It is done on a small file of its own, `link-sync`: closing a second handle on the database's file
-    would drop SQLite's locks on it."""
-    fd = os.open(Path(folder) / "link-sync", os.O_WRONLY | os.O_CREAT, 0o600)
+    would drop SQLite's locks on it. For the same reason it never opens that file to read the database's `ledger`: the
+    caller, who has just committed it, gives it.
+
+    Given that number, `link-sync` holds it whole afterwards, as ASCII digits and a newline, and nothing else: the stamp
+    that link.keyring.stamp reads (§3.3, §0A A27). The file is cut to that length, so that no digit of a longer number
+    stays behind. Given none, the file's content stays as it is: its first byte is written again, as something to
+    write, so that no filesystem skips the flush (a new or empty file gets a newline, which holds no number either)."""
+    if ledger is not None and (type(ledger) is not int or ledger < 0):
+        raise ValueError("A stamp is a whole number, 0 or more.")
+    fd = os.open(Path(folder) / "link-sync", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.pwrite(fd, b"\n", 0)                 # something to write, so that no filesystem skips the flush
+        with _STAMPING:                         # else a barrier with no number could write back a digit just replaced
+            if ledger is None:
+                os.pwrite(fd, os.pread(fd, 1, 0) or b"\n", 0)
+            else:
+                data = b"%d\n" % ledger
+                os.pwrite(fd, data, 0)
+                os.ftruncate(fd, len(data))
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
     finally:
         os.close(fd)

@@ -11,12 +11,16 @@ which can fail at any step and shows what the relay would know; CarrierTests use
 import base64
 import ctypes
 from dataclasses import replace
+import errno
+import fcntl
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -26,9 +30,9 @@ import uuid
 from tests.helpers import SyntheticTestCase
 from tests.test_antigravity_store import FakeSecurity
 
-from accountdeck import contract, diagnostics, procs
+from accountdeck import contract, core, diagnostics, procs
 from accountdeck.config import Settings
-from accountdeck.core import RESTORED as DB_RESTORED, DeckError, Store, Vault, is_frozen
+from accountdeck.core import DB_FILE, RESTORED as DB_RESTORED, DeckError, Store, Vault, is_frozen
 from accountdeck.link import crypto, keyring, pairing, protocol
 from accountdeck.link.carrier import Carrier, CarrierError, FolderCarrier, InboxItem, MemoryCarrier, MemoryHub
 from accountdeck.link.fake_relay import FakeRelay
@@ -190,6 +194,18 @@ class Mac:
         self.open()
         return self.keyring.check(self.store, self.epoch_of)
 
+    def put_back_database(self, copy):
+        """AccountDeck's own restore while it is closed: that copy's database alone, beside today's folder with its
+        vault and its `link-sync`. Answers what the next start finds."""
+        self.connect(None)
+        self.deck.close()
+        for name in (DB_FILE, DB_FILE + "-wal", DB_FILE + "-shm"):
+            (self.folder / name).unlink(missing_ok=True)
+            if (copy / name).exists():
+                shutil.copyfile(copy / name, self.folder / name)
+        self.open()
+        return self.keyring.check(self.store, self.epoch_of)
+
     def first_start(self):
         """F1 and F2 of §6.11, where the first start of a copied Mac has found these rows; neither app is signed out yet."""
         rows, name = self.keyring.check(self.store, self.epoch_of).rows, self.store.meta("name")
@@ -301,8 +317,7 @@ class Mac:
         if self.keyring.settled(self.store):
             self.store.bump_ledger()
         self.keyring.record(self.store)
-        # The last thing before a note, as core.full_sync does it (§3.3): the number the item has now.
-        (self.folder / keyring.STAMP).write_text(f"{self.store.ledger()}\n")
+        core.full_sync(self.folder, self.store.ledger())       # the barrier, last before a note, as LinkService's (A27)
 
     def send_soon(self):
         assert self.keyring.settled(self.store), "Nothing leaves this Mac before the ledger item knows of it (§3.4)."
@@ -2293,6 +2308,7 @@ class KeyringTests(LinkTestCase):
                 standing = self.ring(mac).check(mac.store)
                 self.assertEqual((standing.keys, standing.data, standing.ledger.ledger), (keys, data, steps))
                 self.assertEqual(mac.store.meta("status"), "leaving" if keys == "ok" else None)
+                self.assertEqual(self.ring(mac).stamped(), owner is None)       # its last step is the barrier (A27)
                 # What a new link would go on from, should the keys be gone by now: the old one's end, done or not.
                 self.assertEqual(self.ring(mac).ended(mac.store).ledger, 3)
         self.assertEqual([key[1] for key in self.security.items], [keyring.LEDGER_SERVICE])
@@ -2304,6 +2320,87 @@ class KeyringTests(LinkTestCase):
         self.ring(mac).forget(mac.store)
         ledger = self.ring(mac).load_ledger()
         self.assertEqual((ledger.ledger, ledger.out), (5, {account_ref("codex", "lent"): OutMark(None, 7, None)}))
+
+    def test_the_end_of_a_link_ends_with_the_barrier(self):
+        """`forget` ends with core.full_sync, given the number that the ledger item and the database then share, after
+        its commit and never inside a transaction (§0A A27 points 2 and 3); where they share none, the stamp stays. A
+        barrier that fails leaves the stamp behind, which is too careful, never wrong: it is logged, the link has ended
+        all the same, and `forget` again writes it."""
+        mac, seen = self.linked(self.pro, role="linked"), []
+
+        def barrier(folder, ledger=None):
+            seen.append((Path(folder), ledger, mac.deck.db.in_transaction, mac.store.ledger()))
+            raise OSError(errno.EIO, "the disk")
+        with mock.patch.object(core, "full_sync", barrier), mock.patch.object(diagnostics, "log_exception") as log:
+            mac.keyring.forget(mac.store)
+        number = self.ring(mac).load_ledger().ledger
+        self.assertEqual(seen, [(mac.folder, number, False, number)])
+        self.assertEqual([call.args[0] for call in log.call_args_list], ["link.barrier_failed"])
+        self.assertEqual((mac.store.role(), self.ring(mac).load(), self.ring(mac).stamped()), ("standalone", None, False))
+        mac.keyring.forget(mac.store)
+        self.assertEqual((keyring.stamp(mac.folder), self.ring(mac).stamped()), (number, True))
+        mac.store.set_meta(ledger=number + 3)               # a set-up cut short after its database's write, say
+        mac.keyring.forget(mac.store)
+        self.assertEqual(keyring.stamp(mac.folder), number)
+
+    def test_the_barrier_writes_the_number_whole(self):
+        """core.full_sync, given the database's `ledger`, leaves it in `link-sync` whole, as ASCII digits and a newline: a
+        shorter number written over a longer one reads as the shorter one (§0A A27). It is given the number, and opens
+        no file but that one: closing a second handle on the database's file would drop SQLite's locks on it."""
+        folder = self.paths.temp_root / "a data folder"
+        folder.mkdir()
+        path = folder / keyring.STAMP
+        for number in (123456789, 42, 1000, 999, 7, 0, 10 ** 40, 12):
+            with mock.patch.object(os, "open", wraps=os.open) as opened:
+                core.full_sync(folder, number)
+            self.assertEqual((path.read_bytes(), keyring.stamp(folder)), (b"%d\n" % number, number))
+            self.assertEqual([Path(call.args[0]) for call in opened.call_args_list], [path])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        for odd in (-1, True, 1.0, "12", b"12"):
+            with self.subTest(odd=odd), self.assertRaises(ValueError):
+                core.full_sync(folder, odd)
+        self.assertEqual(path.read_bytes(), b"12\n")
+
+    def test_a_barrier_given_no_number_keeps_the_stamp(self):
+        """Given no number, core.full_sync leaves `link-sync` as it is, and still writes before the disk's flush, so that
+        no filesystem skips it: the file's first byte again, or a newline into a file that has none, which holds no
+        number either (§0A A27)."""
+        folder = self.paths.temp_root / "a data folder"
+        folder.mkdir()
+        path, real = folder / keyring.STAMP, fcntl.fcntl
+        for before, after in ((None, b"\n"), (b"4321\n", b"4321\n"), (b"", b"\n"), (b"7", b"7"), (b" 12\r\n", b" 12\r\n"),
+                              (b"x" * 80, b"x" * 80)):
+            with self.subTest(before=before):
+                path.unlink(missing_ok=True)
+                if before is not None:
+                    path.write_bytes(before)
+                with (mock.patch.object(os, "pwrite", wraps=os.pwrite) as wrote,
+                      mock.patch.object(fcntl, "fcntl", wraps=real) as flushed):
+                    core.full_sync(folder)
+                self.assertEqual(path.read_bytes(), after)
+                self.assertEqual([call.args[1:] for call in wrote.call_args_list], [(after[:1], 0)])
+                self.assertEqual([call.args[1] for call in flushed.call_args_list], [fcntl.F_FULLFSYNC])
+        core.full_sync(folder, 4321)
+        core.full_sync(folder)
+        self.assertEqual(keyring.stamp(folder), 4321)
+
+    def test_two_barriers_at_once(self):
+        """One with no number writes back the first byte it has just read, and one with a number may come in between:
+        they take turns, or a digit of the older number would be written into the newer one."""
+        folder = self.paths.temp_root / "a data folder"
+        folder.mkdir()
+        core.full_sync(folder, 1000)
+        real, other = os.pread, threading.Thread(target=core.full_sync, args=(folder, 99))
+
+        def pread(fd, size, offset):
+            data = real(fd, size, offset)
+            other.start()
+            other.join(0.5)                     # in vain while this one has its turn
+            return data
+        with mock.patch.object(os, "pread", pread):
+            core.full_sync(folder)
+        other.join()
+        self.assertEqual(keyring.stamp(folder), 99)
 
     def test_what_the_item_says_once_a_link_is_over(self):
         """Who has what, with no Mac named (§3.4): so an older copy never brings back what is elsewhere."""
@@ -2594,6 +2691,7 @@ class RestoreTests(LinkTestCase):
         self.moved("Work", self.pro, self.main)
         self.save(self.pro, "Later")            # signed in by hand, and the link ends before it has a link row
         last, leaving = self.copies(), self.part("Kept")
+        self.assertEqual([self.ring(mac).stamped() for mac in (self.main, self.pro)], [True, True])    # forget's barrier
         ended, items, kept = self.copies(), dict(self.security.items), account_ref("codex", "Kept")
         self.assertEqual([self.main.deck.find("codex", name)["owner"] for name in ("Work", "Kept", "Own")], ["v2"] * 3)
 
@@ -2619,11 +2717,15 @@ class RestoreTests(LinkTestCase):
             self.assertEqual((mac.put_back(ended[n]).data, self.security.items), ("none", items))
 
         # AccountDeck put the database back itself: the vault beside it is today's, and so is each sign-in in it. Only
-        # `link-sync` with the item's number says so (N62): with the copy's own, the whole folder was put back by hand.
+        # `link-sync` with the item's number says so (N62), which the end of a link writes as well (A27): a whole folder
+        # put back by hand has the copy's own.
         self.main.put_back(lent[0])
         self.main.deck.set_setting(DB_RESTORED, {"at": 1})
         self.assertEqual(self.rows(self.main, self.main.keyring.check(self.main.store)), away)
-        (self.main.folder / keyring.STAMP).write_text(f"{self.main.keyring.load_ledger().ledger}\n")
+        self.main.keyring.forget(self.main.store)                                   # the last step of putting it right
+        self.assertTrue(self.ring(self.main).stamped())
+        self.assertEqual(self.rows(self.main, self.main.put_back_database(lent[0])), away)        # the mark isn't in it
+        self.main.deck.set_setting(DB_RESTORED, {"at": 1})
         self.assertEqual(self.rows(self.main, self.main.keyring.check(self.main.store)), dict.fromkeys(away, "here"))
 
     def test_the_next_link_knows_what_the_last_one_gave_away(self):

@@ -28,8 +28,9 @@ before the account existed, must not make it an accepted one. An item written be
 says that nothing waits. What the item says of an account stays until a link row says something else: an account that
 was removed, or that an older copy doesn't know, may be back with the next copy.
 
-`link-sync` in the data folder holds the database's `ledger` as core.full_sync last wrote it (`stamp`). When that is the
-item's number, the data folder beside the database is today's, whatever put the database back (`stamped`).
+`link-sync` in the data folder holds the database's `ledger` as the barrier after the last write of the item wrote it
+(core.full_sync, `stamp`): the one in LinkService.raise_ledger, or the one `forget` ends with (§0A A27). When that is
+the item's number, the data folder beside the database is today's, whatever put the database back (`stamped`).
 
 It outlives the link (§0A A9). A data folder from before the link's end, put back later, would otherwise bring back what
 another Mac still has. So the end of a link rewrites it, without `main` and peers (`forget`), and nothing ever deletes
@@ -41,10 +42,10 @@ in the link it came with, and uses none of these sign-ins before its owner has d
 puts this Mac's own `hw` in, but for one: `reserve` leaves the ledger item's as it is. A join takes note numbers long
 before it is done, and if it comes to nothing this Mac is still a copy.
 
-Write order (§0A A2). Linking: secrets, database, ledger item. A step of a move: database, then ledger item, and nothing
-is sent before that. The note counter's block: ledger item first. Ending a link: ledger item, database, secrets
-(`forget`). So the ledger item is ahead of the database only when the database is an older one put back, or when
-`forget` was cut short after its first write; `check` tells the two apart at start.
+Write order (§0A A2). Linking: secrets, database, ledger item. A step of a move: database, ledger item, `link-sync`, and
+nothing is sent before that. The note counter's block: ledger item first. Ending a link: ledger item, database, secrets,
+`link-sync` (`forget`). So the ledger item is ahead of the database only when the database is an older one put back, or
+when `forget` was cut short after its first write; `check` tells the two apart at start.
 
 An item that makes no sense counts as none and is logged, by its name alone. One that a newer build wrote raises
 NewerItem and is never written over, so a later format must stay JSON with a higher `v` (the ledger item: zlib over it).
@@ -64,7 +65,7 @@ import zlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from .. import diagnostics
+from .. import core, diagnostics
 from ..core import RESTORED as DB_RESTORED, DeckError, is_frozen
 from ..platform import hwid, keychain as _keychain
 from ..platform.keychain import KeychainError
@@ -255,7 +256,11 @@ class Keyring:
         transaction.
 
         A copied Mac, whose link_meta has `copied` until its tables go, gets its own `hw` into the item here. That is
-        what ends the copy, so the item is written also when there is no link to end (§6.11, C4)."""
+        what ends the copy, so the item is written also when there is no link to end (§6.11, C4).
+
+        It ends with the barrier, given the number that the item and the database then share, so that `stamped` is True
+        again and AccountDeck's own restore of its database is believed on this Mac (§0A A27). Cut short before it, the
+        stamp is behind, which makes a start too careful, never wrong, and calling `forget` again writes it."""
         with self._lock:
             known, _doc = self.load_ledger(), self.load()       # both, so that a NewerItem stops it before it begins
             copied = "copied" in store.all_meta()
@@ -274,6 +279,16 @@ class Keyring:
                         store.raise_epoch_floor(known.epoch_floor)
                         store.set_meta(ledger=known.ledger)
             self.delete()
+            if known is not None and store.ledger() == known.ledger:
+                self._barrier(known.ledger)             # after the commit: the stamp names a number the database has
+
+    def _barrier(self, ledger: int) -> None:
+        """The barrier after a write of the ledger item that no note follows (§0A A27 point 2). If it fails, the stamp
+        stays behind, which is too careful, never wrong: that is logged, and the end of the link stands."""
+        try:
+            core.full_sync(self.data_dir, ledger)
+        except OSError as error:
+            diagnostics.log_exception("link.barrier_failed", error)
 
     # ---- the ledger ----
     def load_ledger(self) -> LedgerDoc | None:
@@ -292,7 +307,8 @@ class Keyring:
 
     def record(self, store) -> LedgerDoc:
         """Brings the ledger item in line with the database, after the commit of a step (LinkService.raise_ledger) and
-        at start when `check` says "ahead". Writes nothing when nothing changed. Refused when the item is ahead of the
+        at start when `check` says "ahead"; its caller follows it with the barrier, core.full_sync given the database's
+        `ledger` (§0A A27 point 2). Writes nothing when nothing changed. Refused when the item is ahead of the
         database: then the data folder was put back, and recovery comes first. On a copied Mac there is nothing to
         record, and the item written as this Mac's would hide that it is one."""
         with self._lock:
@@ -417,9 +433,9 @@ def _put_back(ledger, store):
 
 
 def stamp(data_dir) -> int | None:
-    """The number in the data folder's `link-sync`: the database's `ledger` when core.full_sync last ran, which writes
-    it as ASCII digits and a newline, and nothing else (§3.3). None when the file is missing, empty or unreadable, or
-    holds anything but such a number."""
+    """The number in the data folder's `link-sync`: the database's `ledger` as the last barrier given one wrote it
+    (core.full_sync: ASCII digits and a newline, and nothing else; §3.3, §0A A27). A barrier given none leaves it as it
+    is. None when the file is missing, empty or unreadable, or holds anything but such a number."""
     try:
         with open(Path(data_dir) / STAMP, "rb") as file:
             data = file.read(_STAMP_MAX)

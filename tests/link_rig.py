@@ -1339,13 +1339,9 @@ class RigLink(LinkService):
         self.barrier()
 
     def barrier(self):
-        """The disk has everything before a note tells of it (§6.1). By core.full_sync, once P3 has made it."""
-        folder = self.engine.paths.data_dir
-        if hasattr(core, "full_sync"):
-            core.full_sync(folder)
-        else:
-            with open(folder / BARRIER, "wb") as stream:
-                fcntl.fcntl(stream.fileno(), fcntl.F_FULLFSYNC)
+        """The disk has everything before a note tells of it (§6.1), and `link-sync` the database's `ledger`, as the
+        service's barrier writes it once it passes that number (core.full_sync; §0A A27)."""
+        core.full_sync(self.engine.paths.data_dir, self.store.ledger())
 
     def send_soon(self):
         self.unsent = True
@@ -1441,8 +1437,8 @@ class RigLink(LinkService):
         if self.role == "standalone":
             return False
         if not self.keyring.settled(self.store):        # the keychain was locked, say: tried until it works, and
-            self.keyring.record(self.store)             # nothing leaves this Mac before (§3.4)
-            self.unsent = True
+            self.raise_ledger()                         # nothing leaves this Mac before, nor before the barrier (§3.4,
+            self.unsent = True                          # §0A A27): unsettled, it records and flushes, and bumps nothing
         if self.role == "main" and not self.unsent and now - self.looked >= protocol.DECK_GAP:
             self.looked = now                           # a deck that says something new goes out by itself (§5.1)
             self.unsent = any(self.decks.get(peer["mac"], ("",))[0] != json.dumps(self._deck(peer))
