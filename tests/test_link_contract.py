@@ -48,7 +48,8 @@ class LinkStateTests(SyntheticTestCase):
         engine = self.make_engine()
         self.save_terminal(engine, *terminal_login(new_uuid(), "work@example.test"))
         state = engine.snapshot()                            # safe mode: an invalid state raises AssertionError
-        self.assertEqual(state["link"], standalone_state("Test Mac", return_minutes=30, auto_borrow=False))
+        self.assertEqual(state["link"], standalone_state("Test Mac", return_minutes=30, auto_borrow=False,
+                                                         accept_new=True))
         self.assertEqual({key: state["accounts"][0][key] for key in ACCOUNT_DEFAULTS}, ACCOUNT_DEFAULTS)
         self.assertFalse([b for b in state["banners"] if b["kind"].startswith("link_")])
         self.assertEqual(state["link"]["view"], {"ref": None, "name": "Test Mac", "this": True, "role": "standalone"})
@@ -110,8 +111,7 @@ class LinkStateTests(SyntheticTestCase):
              lambda s: account(s, "Codex laptop", "codex").update(recommended=True)),
             ("link-brought", "lent only to the Mac that brought it",
              lambda s: account(s, "Lambda")["brought"].update(mac=fixtures.mac_ref(fixtures.AIR))),
-            ("link-brought", "has delivered for each account", lambda s: s["link"].update(
-                notice=[n for n in s["link"]["notice"] if n["account"] != account(s, "Lambda")["id"]])),
+            ("link-added", "must be settings.link_accept_new", lambda s: s["link"].update(accept_new=False)),
             ("link-added", "no other Mac brings one", lambda s: account(s, "Alpha", "claude").update(
                 brought={"mac": fixtures.mac_ref(fixtures.PRO), "at": None, "accepted": True})),
             ("link-added", "brought.mac", lambda s: account(s, "Lambda")["brought"].update(mac="MacBook Pro")),

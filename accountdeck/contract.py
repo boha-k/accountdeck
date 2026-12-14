@@ -127,7 +127,6 @@ LINK_NOTICES = {
     "unusable": (("warn",), ("main", "linked"), ("from", "to", "label"), ("lend_again",)),
     "keeping": (("warn",), ("linked",), ("main", "label", "why", "reachable", "leave", "pays"), ()),
     "deliver": (("wait",), ("linked",), ("main", "label"), ()),
-    "delivered": (("info",), ("linked",), ("main", "label"), ()),
     "recall": (("info",), ("linked",), ("main", "label"), ("give_back",)),
     "by_hand": (("info",), ("linked",), ("main", "label", "outcome"), ()),
     "swap": (("info",), ("linked",), ("main", "old", "new"), ("dismiss",)),
@@ -148,7 +147,7 @@ MAC_REF = re.compile(r"mac_[0-9a-f]{6}")
 MOVE_REF = re.compile(r"mv_[0-9a-f]{6}")
 _LINK_KEYS = ("role", "view", "this_mac", "main", "connection", "deck", "remote_actions", "poll_ms", "macs", "moves",
               "requests", "setup", "invite", "join", "merge", "lend", "notice", "return_minutes", "auto_borrow",
-              "slowed_until")
+              "accept_new", "slowed_until")
 _LINK_ACCOUNT_DEFAULTS = {"place": None, "in_use_on": None, "place_text": None, "remote": False, "returns_at": None,
                           "returns_text": None, "kept": False, "recalled": False, "link_actions": [],
                           "lend_block": None}
@@ -339,9 +338,10 @@ _ACCOUNT_KEYS = ("id", "provider", "label", "email", "plan", "active", "switchab
                  "state", "headline", "credential", "checked", "last_good_at", "stale", "age_tier", "refreshing", "error",
                  "next_check", "paused_until", "score", "recommended", "rank", "sort_order", "windows", "other_windows",
                  "raw_windows", "credits", "tokens", "trend", "temporary_limit") + _LINK_ACCOUNT_KEYS + ("brought",)
-# `brought` (§0A A18 point 1, A21): null, or {"mac": the ref of the Mac that brought the account, "at": when, "accepted"}.
-# It is the row's own mark: it outlives the link, and every Mac that shows the account shows it. Anything but accepted
-# true waits for the owner at the Mac that keeps the account, also after the link has ended.
+# `brought` (§0A A18 point 1, A21, A23): null, or {"mac": the ref of the Mac that brought the account, null when nothing
+# names it any more ("another Mac": after a restore), "at": when, "accepted"}. It is the row's own mark: it outlives the
+# link, and every Mac that shows the account shows it. Anything but accepted true waits for the owner at the Mac that
+# keeps the account, also after the link has ended.
 _WINDOW_KEYS = ("id", "kind", "label", "short", "model", "minutes", "used", "left", "known", "started", "reset",
                 "reset_state", "state", "severity", "binding", "pace", "blocked", "primary", "refilled")
 _CREDENTIAL_KEYS = ("state", "expires_in", "last_outcome", "dormant_days", "session_expires_in_days", "revoked_hint")
@@ -632,8 +632,8 @@ def _check_account_link(a, path, r):
     if brought is not None and r.obj(brought, ("mac", "at", "accepted"), f"{path}.brought"):
         if set(brought) != {"mac", "at", "accepted"}:
             r.add(f"{path}.brought", "holds mac, at and accepted, nothing else")
-        if not _is_ref(brought["mac"]):
-            r.add(f"{path}.brought.mac", "must be mac_<6 hex>: the Mac that brought the account")
+        if brought["mac"] is not None and not _is_ref(brought["mac"]):
+            r.add(f"{path}.brought.mac", "must be mac_<6 hex>, the Mac that brought the account, or null")
         r.num(brought["at"], f"{path}.brought.at")
         r.flag(brought["accepted"], f"{path}.brought.accepted")
     if not r.seq(a["link_actions"], f"{path}.link_actions"):
@@ -719,7 +719,10 @@ def _check_link(block, state, r):
     if r.int(block["return_minutes"], "link.return_minutes") and not low <= block["return_minutes"] <= high:
         r.add("link.return_minutes", f"must be between {low} and {high}")
     r.flag(block["auto_borrow"], "link.auto_borrow")
-    for key, setting in (("return_minutes", "link_return_minutes"), ("auto_borrow", "link_auto_borrow")):
+    r.flag(block["accept_new"], "link.accept_new")
+    # `accept_new` is the Main Mac's own setting: on a Linked Mac the deck's (§8.1, §0A A18 point 1 h).
+    shared = (("accept_new", "link_accept_new"),) if role != "linked" else ()
+    for key, setting in (("return_minutes", "link_return_minutes"), ("auto_borrow", "link_auto_borrow"), *shared):
         if setting in settings and block[key] != settings[setting]:
             r.add(f"link.{key}", f"must be settings.{setting}")
     r.num(block["slowed_until"], "link.slowed_until")
@@ -992,7 +995,7 @@ def _check_link_notices(block, role, connection, r):
             r.add(path, f"{kind} occurs only on a {' or '.join(roles)} Mac")
         r.text(notice["text"], f"{path}.text")
         r.text(notice["account"], f"{path}.account", nullable=True)
-        about = kind in ("unusable", "keeping", "deliver", "delivered", "recall", "by_hand", "swap")   # ... an app's
+        about = kind in ("unusable", "keeping", "deliver", "recall", "by_hand", "swap")   # ... an app's
         r.enum(notice["provider"], LINK_PROVIDERS, f"{path}.provider", nullable=not about)
         if not r.obj(args, names, f"{path}.args"):
             continue
@@ -1007,8 +1010,6 @@ def _check_link_notices(block, role, connection, r):
             r.add(f"{path}.args.pays", "only an account that is out goes on with paid credits")
         elif kind == "recall" and notice["account"] is None:
             r.add(f"{path}.account", "names the account to give back")
-        elif kind == "delivered" and notice["account"] is None:
-            r.add(f"{path}.account", "names the account that waits on the Main Mac")
         if r.enum(notice["level"], allowed, f"{path}.level"):
             levels.append(notice["level"])
         if r.seq(notice["actions"], f"{path}.actions"):
@@ -1112,14 +1113,6 @@ def _check_link_accounts(accounts, block, theirs, connection, r):
                 r.add(f"{path}.link_actions", "no use_here while the Main Mac can't be asked")
         if a["place"] == "main" and (theirs or role == "main"):
             r.add(f"{path}.place", "main is only for a Linked Mac's own state; there the Main Mac is here")
-    # On the Mac that brought an account, the notice `delivered` says so for as long as it waits (§0A A18 point 1 f).
-    if role == "linked" and not theirs and isinstance(block["notice"], list):
-        brought = {a.get("id") for a in accounts if isinstance(a, dict) and _waits(a) and a["brought"].get("mac") == me}
-        told = [notice.get("account") for notice in block["notice"]
-                if isinstance(notice, dict) and notice.get("kind") == "delivered"]
-        if set(told) != brought:
-            r.add("link.notice", "has delivered for each account this Mac brought that waits on the Main Mac, and only "
-                                 "for those")
 
 
 def _waits(account):
@@ -2347,29 +2340,26 @@ def _check_link_plan(action, plan, path, r):
         if key in plan:
             accounts(key, plan[key], f"{path}.{key}")
 
-    def brought(rows, where):
-        """The accounts a Mac brought: those not accepted go with it, accepted ones stay (§0A A18 point 1 g)."""
-        if r.seq(rows, where):
-            for index, row in enumerate(rows):
-                at = f"{where}[{index}]"
-                if r.obj(row, ("account", "label", "provider", "email", "accepted"), at):
-                    r.text(row["account"], f"{at}.account", nullable=True)
-                    r.text(row["label"], f"{at}.label")
-                    r.enum(row["provider"], LINK_PROVIDERS, f"{at}.provider")
-                    r.text(row["email"], f"{at}.email", nullable=True)
-                    r.flag(row["accepted"], f"{at}.accepted")
-
-    if "brought" in plan:
-        brought(plan["brought"], f"{path}.brought")
-    # What goes on waiting after Stop Linking, on this Mac on its own: no account is deleted (§0A A21 point 3).
+    # The accounts a Mac brought: those not accepted go with it, accepted ones stay (§0A A18 point 1 g).
+    if "brought" in plan and r.seq(plan["brought"], f"{path}.brought"):
+        for index, row in enumerate(plan["brought"]):
+            at = f"{path}.brought[{index}]"
+            if r.obj(row, ("account", "label", "provider", "accepted"), at):
+                r.text(row["account"], f"{at}.account", nullable=True)
+                r.text(row["label"], f"{at}.label")
+                r.enum(row["provider"], LINK_PROVIDERS, f"{at}.provider")
+                r.flag(row["accepted"], f"{at}.accepted")
+    # What goes on waiting after Stop Linking, on this Mac on its own: no account is deleted (§0A A21 point 3). `mac`:
+    # the Mac that brought it, or null when nothing names it any more.
     if "waiting" in plan and r.seq(plan["waiting"], f"{path}.waiting"):
         for index, row in enumerate(plan["waiting"]):
             at = f"{path}.waiting[{index}]"
-            if r.obj(row, ("account", "label", "provider", "email"), at):
+            if r.obj(row, ("account", "label", "provider", "mac"), at):
                 r.text(row["account"], f"{at}.account")
                 r.text(row["label"], f"{at}.label")
                 r.enum(row["provider"], LINK_PROVIDERS, f"{at}.provider")
-                r.text(row["email"], f"{at}.email", nullable=True)
+                if row["mac"] is not None and not _is_ref(row["mac"]):
+                    r.add(f"{at}.mac", "must be mac_<6 hex> or null")
     if "lately" in plan:
         accounts("lately", plan["lately"], f"{path}.lately", ("until",))
     if action == "link-copy-use-plan":

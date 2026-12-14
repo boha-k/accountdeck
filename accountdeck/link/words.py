@@ -168,7 +168,6 @@ def lend_block(key, provider, main, label=None):
 
 
 # ---- accounts another Mac brought (§0A A18 point 1, A21) ----
-NOT_BROUGHT = "Only an account that another Mac added waits to be accepted."
 ANOTHER_MAC = "Another Mac"
 
 
@@ -182,9 +181,10 @@ def added(mac, email):
     return f"{mac or ANOTHER_MAC} added {email}." if email else f"{mac or ANOTHER_MAC} added an account."
 
 
-def accepted(name, mac):
-    """The history line when the owner accepts it: `name` is its e-mail, else its label."""
-    return f"Accepted {name}, which {mac} added." if mac else f"Accepted {name}, which another Mac added."
+def accepted(email, mac):
+    """The history line when the owner accepts it (§4.9): by the e-mail the provider showed, else "an account", never by
+    its label, which another Mac may have chosen (A21 point 2)."""
+    return f"Accepted {email or 'an account'}, which {mac or 'another Mac'} added."
 
 
 # ---- the merge plan (§7.4) ----
@@ -240,8 +240,6 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
         text = _told("unusable", now, giver=args["from"], mac=args["to"], label=label, **said)
     elif kind == "keeping":
         level, text = "warn", _told("swap_blocked", now, **said, **args)
-    elif kind == "delivered":
-        text = f"{main} uses {label} once you accept it there."
     elif kind == "deliver":
         level = "wait"
         text = (f"{label}’s new sign-in is waiting for {main}. It stays sealed on {me} and goes to {main} when it’s back. "

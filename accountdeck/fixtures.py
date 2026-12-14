@@ -1285,7 +1285,7 @@ def _on_main(world, now):
               if seat.get("in_use") and seat["holder"] != MAIN_MAC] + [
         words.added(mark["mac"], named[label]) for label, mark in waiting(world).items()] + [
         line for label, mark in world["brought"].items() if mark["accepted"]
-        for line in (words.accepted(named[label] or label, mark["mac"]), words.added(mark["mac"], named[label]))] + [
+        for line in (words.accepted(named[label], mark["mac"]), words.added(mark["mac"], named[label]))] + [
         f"Linked {mac}." for mac in world["macs"]]
     return {"accounts": rows, "link": block, "antigravity": _design_agy(now), "version": world["version"],
             "steady": True, "settings": {"cli_order": "most_room"}, "events": _link_events(events, now),
@@ -1361,7 +1361,7 @@ def linked_scene(world, now, ids, theirs, held):
                   "switching": theirs["providers"][app]["switching"]} for app in LINK_PROVIDERS}},
         requests=[{**request, "since": now + request["since"]} for request in world["requests"]],
         lend={app: _offer(_stop(world, app), app, theirs, held, now) for app in LINK_PROVIDERS},
-        notice=_link_notices(world["notices"] + _delivered(world, PRO), block, ids, now),
+        notice=_link_notices(world["notices"], block, ids, now),
         slowed_until=_at(now, world["slowed_until"]))
     if world["join"] is not None:
         block["join"] = _join(world["join"])
@@ -1378,16 +1378,11 @@ def linked_scene(world, now, ids, theirs, held):
     return block, banners
 
 
-def _delivered(world, me):
-    """The notices `delivered` of the Mac `me`: one for each account it added that waits on the Main Mac."""
-    return [("delivered", mark["provider"], {"main": MAIN_MAC, "label": label})
-            for label, mark in waiting(world).items() if mark["mac"] == me]
-
-
 def unlinked_scene(world, now):
     """The link block of a Mac that isn't linked."""
     me, state = world["at"], world["connection"]
-    block = standalone_state(me, return_minutes=None, auto_borrow=None, kind=_KINDS[me], join=_join(world["join"]),
+    block = standalone_state(me, return_minutes=None, auto_borrow=None, accept_new=None, kind=_KINDS[me],
+                             join=_join(world["join"]),
                              ref=None if state == "copied" or state == "off" and not world["join"] else mac_ref(me))
     if state != "off":
         block["connection"].update(
@@ -1436,7 +1431,8 @@ def _tell(block, world, state, now, *, heard=None, macs=None):
 def _link_block(world, now, me, ids):
     """What the link block of both kinds of Mac has in common. `ids`: {(app, label): id} of the state it stands in."""
     role = "main" if me == MAIN_MAC else "linked"
-    block = standalone_state(me, return_minutes=None, auto_borrow=None, ref=mac_ref(me), kind=_KINDS[me])
+    block = standalone_state(me, return_minutes=None, auto_borrow=None, accept_new=None, ref=mac_ref(me),
+                             kind=_KINDS[me])
     block.update(role=role, poll_ms=POLL_MS_LINKED if role == "linked" else POLL_MS,
                  setup={"state": "unlinking" if world["unlinking"] and role == "linked" else role, "carrier": world["carrier"],
                         "carrier_text": words.CARRIER[world["carrier"]], "address": world["address"]})
@@ -1648,8 +1644,12 @@ def _state(scenario, now):
                     "db": {"quick_check": {"result": "ok", "at": now - 3600, "ms": 26},
                            "last_backup": {"at": now - 3600, "bytes": 7_100_000}, "backups": 7, "restored_from": None}},
         "update": update_block(scenario, version, now, mode=spec.get("mode", "live"), latest=spec.get("update_to")),
-        "link": {**(spec.get("link") or standalone_state(MAIN_MAC, return_minutes=None, auto_borrow=None, kind="desktop")),
-                 "return_minutes": settings["link_return_minutes"], "auto_borrow": settings["link_auto_borrow"]},
+        "link": {**(spec.get("link") or standalone_state(MAIN_MAC, return_minutes=None, auto_borrow=None,
+                                                          accept_new=None, kind="desktop")),
+                 "return_minutes": settings["link_return_minutes"], "auto_borrow": settings["link_auto_borrow"],
+                 # the Main Mac's own; on a Linked Mac the deck's, which in these worlds is the default as well
+                 "accept_new": DEFAULT_SETTINGS["link_accept_new"] if (spec.get("link") or {}).get("role") == "linked"
+                 else settings["link_accept_new"]},
     }
     state["needs"] = {"count": 0, "items": []} if spec.get("silent") else needs.build(state, now=now)
     for mac in state["link"]["macs"]:

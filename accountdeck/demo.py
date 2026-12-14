@@ -584,7 +584,10 @@ class _DemoLink(LinkService):
         else:
             scene = fixtures.unlinked_scene(seen.world, now), []
         block, seen.banners = seen.said(scene)
-        return {**block, "return_minutes": prefs.get("link_return_minutes"), "auto_borrow": prefs.get("link_auto_borrow")}
+        # `accept_new` is the Main Mac's own setting: on a Linked Mac the deck's (§8.1).
+        main = self.theirs.prefs if self.role == "linked" and self.theirs is not None else prefs
+        return {**block, "return_minutes": prefs.get("link_return_minutes"), "auto_borrow": prefs.get("link_auto_borrow"),
+                "accept_new": main.get("link_accept_new")}
 
     def banners(self, now, *, main=False):
         return self.seen.banners
@@ -885,11 +888,9 @@ class _DemoLink(LinkService):
         return mac
 
     def _added(self, labels):
-        """What a Linked Mac added, as a plan names it: by the e-mail the provider showed, and whether it was accepted."""
+        """What a Linked Mac added, as Remove This Mac's plan names it: and whether it was accepted (§8.3)."""
         ids, world = self.ids(), self.shared.world
-        rows = {row["id"]: row for row in self.engine.store.accounts()}
-        return [{**one, "email": rows[one["account"]]["email"] if one["account"] in rows else None,
-                 "accepted": world["brought"][one["label"]]["accepted"]} for one in self._told(labels)
+        return [{**one, "accepted": world["brought"][one["label"]]["accepted"]} for one in self._told(labels)
                 if one["account"] in ids.values()]
 
     def _link_remove_plan(self, body):
@@ -941,14 +942,15 @@ class _DemoLink(LinkService):
             holds, with_it = self._with(mac)
             macs.append({"mac": fixtures.mac_ref(mac), "holds": self._told(holds)})
             moves += with_it
-        # What waits for the owner goes on waiting on this Mac on its own (§0A A21 point 3).
-        waiting = [{key: one[key] for key in ("account", "label", "provider", "email")}
-                   for one in self._added(list(fixtures.waiting(world)))]
+        # What waits for the owner goes on waiting on this Mac on its own (§0A A21 point 3), by the Mac that added it.
+        waits = fixtures.waiting(world)
+        waiting = [{**one, "mac": fixtures.mac_ref(waits[one["label"]]["mac"])}
+                   for one in self._added(list(waits))]
         return self._plan("link-stop-plan", macs=macs, moves=moves, waiting=waiting)
 
     def _link_stop(self, body):
         macs = list(self.shared.world["macs"])
-        if macs:
+        if macs or fixtures.waiting(self.shared.world):     # with accounts that wait, the plan names them (§8.3)
             if body.get("plan_id") is None:
                 self._link_stop_plan({})        # says what no plan can help with
             self._confirmed("link-stop-plan", body)
@@ -964,7 +966,8 @@ class _DemoLink(LinkService):
             join=None, merge=None, unlinking=False, deliveries=[]))
 
     def _link_accept(self, body):
-        """Use It Here on what a Linked Mac added: from now on it is an account like any other; its mark stays."""
+        """Use It Here on what a Linked Mac added: from now on it is an account like any other; its mark stays. One
+        that doesn't wait is no error."""
         provider, ids = body.get("provider"), body.get("ids")
         if provider not in protocol.LINK_PROVIDERS or not isinstance(ids, list) or not ids or not all(
                 isinstance(key, str) for key in ids):
@@ -975,15 +978,12 @@ class _DemoLink(LinkService):
             label = next((one for (app, one), identifier in mine.items() if identifier == key and app == provider), None)
             if label is None:
                 raise DeckError("That account no longer exists.", "not_found")
-            if label not in world["brought"]:
-                raise DeckError(words.NOT_BROUGHT, "invalid")
             labels.append(label)
-        fresh = [label for label in dict.fromkeys(labels) if not world["brought"][label]["accepted"]]
+        fresh = [label for label in dict.fromkeys(labels) if label in fixtures.waiting(world)]
         self.shared.change(lambda world: [world["brought"][label].update(accepted=True) for label in fresh])
         for label in fresh:
             row = self.engine.store.account(mine[(provider, label)])
-            self.engine.store.event("link", seen_said(self, words.accepted(row["email"] or row["label"],
-                                                                          world["brought"][label]["mac"])))
+            self.engine.store.event("link", seen_said(self, words.accepted(row["email"], world["brought"][label]["mac"])))
         return {}
 
     def _link_forget_plan(self, body):
