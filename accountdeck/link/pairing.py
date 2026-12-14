@@ -20,6 +20,10 @@ only the new Mac's screen shows, protects the new Mac. Each is only 20 bits, whi
 - Until the new Mac has seen the proof it is not linked. It has sent its two join notes and nothing else, its database
   holds no link, and `service.role` is "standalone": the service then sends nothing and acts on nothing it is sent.
 
+A Mac whose data folder came from another Mac (a copied Mac, §6.11, `Keyring.copied`) can't set up a link or speak as
+the Main Mac it was copied from, but it can join one, under a new id like any other. The sign-ins that came along are
+put away as it is linked; one that comes to nothing leaves it the copy it was.
+
 Threads: the actions (`setup`, `invite`, `cancel_invite`, `join`, `confirm`, `relay_again`) run on the server's threads,
 one at a time; they wait for the carrier and the keychain. `receive`, `on_note`, `tick` and `carrier_failed` are the
 link thread's, which never waits for an action (an action may be waiting for that thread to end, in
@@ -30,6 +34,7 @@ Answers are the `link-*` actions' (contract.ACTIONS); refusals are DeckErrors wh
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import hmac
 import os
@@ -38,11 +43,12 @@ import sqlite3
 import threading
 
 from .. import __version__, diagnostics
+from ..alerts import APP_NAMES
 from ..config import LOCAL_SETTINGS
 from ..core import DeckError, is_frozen
 from . import crypto, protocol
 from .carrier import CarrierError
-from .keyring import RESTORED, KeyringDoc, LedgerDoc
+from .keyring import RESTORED, KeyringDoc, LedgerDoc, came_along
 
 INVITE_GRACE = 120.0        # the relay keeps the invite's member this much longer than the invite: a code typed in the
 #                             last second still gets its welcome to the new Mac
@@ -56,6 +62,11 @@ IS_MAIN = "This Mac is the Main Mac. Paste the invite on the Mac you want to lin
 IS_LINKED = "This Mac is already linked. Unlink it first."
 JOINING = "This Mac is joining another Mac. Cancel that first."
 KEYS_GONE = "This Mac's link keys are missing. Set up linking again."
+MOVING = "AccountDeck is still finishing a move. Try again in a minute."
+IS_A_COPY = "This AccountDeck was copied from {mac}. Choose Use Them Here first, or link this Mac to your Main Mac."
+QUIT_CODEX = "Quit Codex first. It still uses a sign-in that came from {mac}."
+SIGNING_OUT = "AccountDeck is still signing {app} out. Try again in a minute."
+ANOTHER_MAC = "another Mac"                     # the one a copied Mac came from, when nothing here knows its name
 TOO_MANY = f"A Main Mac can have {protocol.MAX_LINKED} Linked Macs. Remove one first."
 BAD_CARRIER = "Choose your relay or a shared folder."
 BAD_RELAY = "That isn't a relay address. It looks like https://relay.example.workers.dev, without anything after it."
@@ -94,6 +105,8 @@ INVITE_TEXTS = {"waiting": NO_CODE_YET, "code_needed": None, "expired": EXPIRED,
 WAITING = "Waiting for {main}…"
 ENTER_CODE = "Enter this code on {main}"
 DONE = "Linked. This Mac now shows {main}'s deck."
+LINKED_ANEW = "{name} was linked anew. Its earlier entry was removed."
+PUT_AWAY = "The sign-ins that came from {mac} were put away."
 
 
 class _Joiner:
@@ -152,6 +165,9 @@ class _Joining:
         self.proof = None           # what the answer must carry: from the code on, until one answer was looked at
         self.owed = None            # the join payload not delivered yet
         self.welcome = None         # welcome step 2: the Main Mac added this one, what is left is ours (P7)
+        self.copied_from = None     # on a copied Mac: the name of the Mac it came from
+        self.put_away = False       # ... and whether the link put any of its sign-ins away
+        self.stale = []             # accounts whose old sign-in has to go, once the link is written
         self.state, self.text, self.ended = "waiting", None, None
 
     def note(self, seq, payload):
@@ -185,16 +201,15 @@ class Pairing:
         service, store = self.service, self.service.store
         with self._acting:
             self._may_link(joining=False)
+            self._no_join()
             with self._lock:
-                if self._joining is not None and self._joining.ended is None:
-                    raise DeckError(JOINING, "busy")
                 self._joining = None
             settings, setup_token = _chosen_carrier(carrier), str(setup_token or "").strip()
             if settings["kind"] == "relay" and not setup_token:
                 raise DeckError(NO_TOKEN)
             identity, group = crypto.new_identity(), os.urandom(16).hex()
             token = os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None
-            before, undo = service.keyring.ended(store), [service.keyring.delete]
+            undo = [service.keyring.delete]
             try:
                 # The secrets first, then the database, then the ledger item: a crash in between never looks like a
                 # data folder put back from a copy (keyring.py).
@@ -204,12 +219,14 @@ class Pairing:
                 undo.append(link.close)
                 link.create_group(setup_token)
                 undo.append(link.delete_group)
+                before, epochs = self._before_link()
                 with store.transaction():
-                    self._start_link(before, group=group, role="main", identity=identity, main=identity.mac,
-                                     carrier=settings)
+                    stale = self._start_link(before, epochs, group=group, role="main", identity=identity,
+                                             main=identity.mac, carrier=settings)
                 # `forget` runs first and does it all, unless the keychain is locked.
                 undo += [store.forget_link, lambda: service.keyring.forget(store)]
                 service.raise_ledger()
+                self._clear(stale)
             except BaseException as error:
                 for step in reversed(undo):
                     _try(step, "link.setup_undo")
@@ -322,7 +339,7 @@ class Pairing:
         earlier = [peer["mac"] for peer in store.peers()
                    if peer["name"] == joiner.name and peer["mac"] != joiner.mac and "ctl" not in peer["seq_in"]]
         try:
-            carrier.add_member(joiner.mac, joiner.token_sha256, invite=False, ttl=None)
+            self._let_in(joiner, carrier)
         except CarrierError as error:
             raise _refusal(error, carrier.kind) from None
         gone = {mac for mac in earlier if _try(lambda mac=mac: carrier.remove_member(mac), "link.pair_earlier")}
@@ -336,6 +353,8 @@ class Pairing:
                            pv_min=joiner.pv[0], pv_max=joiner.pv[1], app=joiner.app)
             self._note(joiner.mac, token_sha256=joiner.token_sha256, since=since)
             store.accept_seq(joiner.mac, "join", joiner.seq)
+        if earlier:                     # now: should the next step fail, the next try finds no earlier entry any more
+            service.engine.store.event("link", LINKED_ANEW.format(name=joiner.name))
         service.raise_ledger()
         service.send_soon()             # so that the others answer
         with self._lock:
@@ -346,6 +365,24 @@ class Pairing:
                 self._drop_member(one)
         self._deliver(invited)
         service.engine.store.event("link", f"Linked {joiner.name}.")
+
+    def _let_in(self, joiner, carrier):
+        """The new Mac's relay member. The relay has room for a full link and no more, and a removed Mac keeps its
+        place until it has heard that it was removed (§6.9 M4). When there is no place left, the one that was removed
+        longest ago gives its up, as it has had the most time to hear it."""
+        store = self.service.store
+        removed = sorted((peer["removed"], peer["mac"]) for peer in store.peers(removed=True)
+                         if peer["removed"] is not None and "gone" not in peer["info"])
+        while True:
+            try:
+                carrier.add_member(joiner.mac, joiner.token_sha256, invite=False, ttl=None)
+                return
+            except CarrierError as error:
+                if error.status != 409 or not removed:
+                    raise
+            _when, mac = removed.pop(0)
+            carrier.remove_member(mac)
+            self._note(mac, gone=self.service.engine.clock())
 
     def relay_again(self, setup_token: str) -> dict:
         """link-relay-again (§0A A4): makes the same link again at a relay that lost it, from what the keychain holds:
@@ -410,6 +447,7 @@ class Pairing:
             identity = crypto.new_identity()
             joining = _Joining(invite, identity, self._base(identity, invite.pv), settings=settings,
                                relay_token=os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None)
+            joining.copied_from = self._copied_from()
             with self._lock:
                 old, self._joining = self._joining, None
             if old is not None and old.ended is None:
@@ -436,6 +474,19 @@ class Pairing:
         _log("join1", identity.mac)
         service.engine.bump()
         return {"state": "waiting"}
+
+    @contextmanager
+    def no_join(self):
+        """`with pairing.no_join():` around Use Them Here on a copied Mac (§6.11): refused while this Mac is joining
+        another one, and no join begins meanwhile."""
+        with self._acting:
+            self._no_join()
+            yield
+
+    def _no_join(self):
+        with self._lock:
+            if self._joining is not None and self._joining.ended is None:
+                raise DeckError(JOINING, "busy")
 
     # ---- the state ----
     def view(self, now: float) -> dict:
@@ -647,7 +698,9 @@ class Pairing:
         """P7: this Mac is linked. The Main Mac has added it, so this must end well: what fails now (a locked keychain,
         a full disk) shows its reason and is tried again by `tick`. The order is one that a crash never makes look like
         a data folder put back (keyring.py): the secrets, the database, the ledger item. The database's step runs once:
-        a second time it would take the new link for an earlier one."""
+        a second time it would take the new link for an earlier one. On a copied Mac what came along goes into
+        `link-retired` records before the database says so, and out of the accounts after the ledger item does (§6.11,
+        J1 to J3); a start does the last step if it was cut short."""
         if not self._acting.acquire(blocking=False):
             return                          # an action runs: the next tick
         service, store, invite, identity = self.service, self.service.store, joining.invite, joining.identity
@@ -660,17 +713,24 @@ class Pairing:
             try:
                 service.keyring.save(KeyringDoc.of(identity, relay_token=joining.relay_token, group=invite.group,
                                                    role="linked", carrier=joining.settings))
+                copied = joining.copied_from is not None
                 if not self._written(joining):
-                    before = service.keyring.ended(store)
+                    joining.put_away = copied and any(map(came_along, service.engine.store.accounts()))
+                    before, epochs = self._before_link(copied=copied)
+                    away = service.moves.copy_away() if copied else None
                     with store.transaction():
-                        self._start_link(before, group=invite.group, role="linked", identity=identity,
-                                         main=invite.main_mac, carrier=joining.settings)
+                        joining.stale = self._start_link(before, epochs, away, group=invite.group, role="linked",
+                                                         identity=identity, main=invite.main_mac,
+                                                         carrier=joining.settings)
                         store.add_peer(invite.main_mac, name=name, role="main", app=clean_name(main["app"], "?"),
                                        x25519=invite.main_x25519, ed25519=invite.main_ed25519,
                                        pv_min=main["pv_range"][0], pv_max=main["pv_range"][1])
                         store.update_peer(invite.main_mac, otk=joining.welcome["otk"], heard=service.engine.clock())
                         store.accept_seq(invite.main_mac, "welcome", joining.seq)
                 service.raise_ledger()
+                self._clear(joining.stale)
+                if copied:
+                    service.moves.copy_gone()
                 carrier = service.open_carrier(joining.settings, group=invite.group, member=identity.mac,
                                                token=joining.relay_token)
             except (DeckError, CarrierError, OSError, sqlite3.Error) as error:
@@ -687,6 +747,8 @@ class Pairing:
             self._acting.release()
         service.send_soon()                 # the first ctl, which ends the invite's relay member (P8)
         service.engine.store.event("link", f"Linked to {name}.")
+        if joining.put_away:
+            service.engine.store.event("link", PUT_AWAY.format(mac=joining.copied_from))
         _log("done", identity.mac)
         service.engine.bump()
 
@@ -695,42 +757,88 @@ class Pairing:
         store = self.service.store
         return (store.meta("group"), store.meta("mac")) == (joining.invite.group, joining.identity.mac)
 
-    def _start_link(self, before, *, group, role, identity, main, carrier):
-        """Writes this link's meta rows and its first link rows, inside the caller's transaction. `before`: what this
-        Mac remembers of its links (Keyring.ended), asked before the transaction. A link still in the database is one
-        whose keys are gone: it ends here, as Unlink or Stop Linking would leave the accounts.
+    def _before_link(self, *, copied=False):
+        """What `_start_link` needs and can't do inside its transaction, because it writes into the vault: what this Mac
+        remembers of its links (Keyring.ended), and {account id: its epoch in the new link} for each account of an
+        earlier one that is usable here. The epoch stands beside the sign-in before the database has it (§6.1), so that
+        in a folder put back later this sign-in is told from an older one. On a copied Mac everything came from a link,
+        or may be in one by now. And a new sign-in that waited to be sent to the old Main Mac is saved here first."""
+        service, store = self.service, self.service.store
+        if not copied and any(move["kind"] == "deliver" and move["state"] == "freezing"
+                              for move in store.moves(open_only=True)):
+            service.moves.keep_deliveries()
+        before, epochs = service.keyring.ended(store) or LedgerDoc(""), {}
+        store.raise_epoch_floor(before.epoch_floor)
+        known = {**before.out, **before.held}
+        for row in service.engine.store.accounts():
+            if row["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row) and (
+                    copied or protocol.account_ref(row["provider"], row["identity"]) in known):
+                epochs[row["id"]] = store.next_epoch()
+                service.moves.set_epoch(row, epochs[row["id"]])
+        return before, epochs
+
+    def _start_link(self, before, epochs, away=None, *, group, role, identity, main, carrier):
+        """Writes this link's meta rows and its first link rows, inside the caller's transaction. `before` and `epochs`
+        are `_before_link`'s. A link still in the database is one whose keys are gone: it ends here, as Unlink or Stop
+        Linking would leave the accounts. Or it is the one that a copied Mac came with. Then `away` is what
+        Moves.copy_away has put away: known from now on as such, should a session write it back, and the accounts that
+        came along are nobody's here. Answers the accounts whose old sign-in has to go afterwards (`_clear`).
 
         Nothing starts at 0 again, so that a data folder put back later never has a number this link uses (§6.11). The
-        counters go on from the higher one of the item and the database (the item's `seq_block` is never the lower one),
-        and `ledger` one further, so that the item is behind until it is written. An account `before` names has its row
-        from the start: at a new epoch when it is usable here, else as nobody's, at the epoch it had."""
-        service, store, before = self.service, self.service.store, before or LedgerDoc(identity.mac)
+        counters go on from the higher one of the item and the database (the item's `seq_block` is never the lower one,
+        and `_before_link` has raised the floor), and `ledger` one further, so that the item is behind until it is
+        written. An account `before` names has its row from the start: at a new epoch when it is usable here, else as
+        nobody's, at the epoch it had."""
+        service, store = self.service, self.service.store
         names = {protocol.account_ref(row["provider"], row["identity"]): row for row in store.accounts()}
+        if away is None:
+            self._check_moves(every=True)
         if store.role() != "standalone":
-            service.moves.end_rows()
+            service.moves.end_rows(copied=away is not None)
         store.forget_link()
-        store.raise_epoch_floor(before.epoch_floor)
         store.set_meta(group=group, role=role, mac=identity.mac, name=service.name(), main=main, carrier=carrier,
                        status="active", created=service.engine.clock(), seq_block=before.seq_block or None,
                        ledger=max(before.ledger, store.ledger()) + 1)
-        marks = {**before.out, **before.held}
+        marks, retired, stale = {**before.out, **before.held}, {}, []
+        for item in away or ():
+            account = item["provider"], item["identity"]
+            retired[account] = store.next_epoch()
+            store.add_move(item["move"], kind="retire", provider=account[0], identity=account[1], giver=identity.mac,
+                           receiver=identity.mac, epoch=retired[account], side="giver", state="freezing",
+                           fingerprint=item["fingerprint"], spent=item["spent"])
+            store.set_move(item["move"], "retired")
         for row in service.engine.store.accounts():
-            if row["provider"] not in protocol.LINK_PROVIDERS:
-                continue
-            ref = protocol.account_ref(row["provider"], row["identity"])
-            names[ref] = row
-            if is_frozen(row):
-                continue
-            known = marks.pop(ref, None) is not None
-            if role == "main" and known:
-                store.set_account(row["provider"], row["identity"], main_id=row["id"], holder=identity.mac,
-                                  status="held", epoch=store.next_epoch())
-            elif role == "linked":              # each one of its own is in the merge plan (§7.4)
-                store.set_account(row["provider"], row["identity"], holder=identity.mac, status="unmerged",
-                                  epoch=store.next_epoch() if known else 0)
+            if row["provider"] not in protocol.LINK_PROVIDERS or row["owner"] == "on_pc":
+                continue                        # on a PC: no business of the link, its sign-in may be on its way here
+            account = row["provider"], row["identity"]
+            mark = marks.pop(protocol.account_ref(*account), None)
+            if came_along(row):
+                store.set_account(*account, status="retired", epoch=retired.get(account) or store.next_epoch())
+            elif is_frozen(row):                # without a link row it would stay so for good
+                store.set_account(*account, status="signin", epoch=mark and mark.epoch or store.next_epoch())
+                stale.append(row)
+            else:
+                epoch = epochs.get(row["id"])
+                if epoch is None and (mark is not None or away is not None):
+                    # Usable only since `_before_link`. Nothing is written beside its sign-in, which then goes by this
+                    # row: whoever has that account's lock just now may be waiting for the database.
+                    epoch = store.next_epoch()
+                if role == "linked":            # each one of its own is in the merge plan (§7.4)
+                    store.set_account(*account, holder=identity.mac, status="unmerged", epoch=epoch or 0)
+                elif epoch is not None:
+                    store.set_account(*account, main_id=row["id"], holder=identity.mac, status="held", epoch=epoch)
         for ref, mark in marks.items():
-            if ref in names and mark.epoch:     # 0: no link ever took it
+            if ref in names:                    # removed here while the old link was still there
                 store.set_account(names[ref]["provider"], names[ref]["identity"], status="signin", epoch=mark.epoch)
+        return stale
+
+    def _clear(self, rows):
+        """Deletes what the vault still has of accounts that ask for a new sign-in: an old one, which another Mac may
+        have. Nothing uses it while the account is frozen, so a failure here is no reason to stop."""
+        for row in rows:
+            stash = ("cli-stash-" if row["provider"] == "claude_cli" else "codex-stash-") + row["id"]
+            for key in (row["id"], stash, "link-epoch-" + row["id"]):
+                _try(lambda key=key: self.service.engine.vault.remove(key), "link.pair_clear")
 
     def _note(self, mac, **info):
         """Adds to what is kept about peer `mac` (link_peers.info)."""
@@ -751,9 +859,22 @@ class Pairing:
     # ---- helpers ----
     def _may_link(self, *, joining):
         """Refuses when this Mac is linked. A link whose keys are gone can't be used again, so its Mac may start over: a
-        Linked Mac either way, a Main Mac only by setting linking up again."""
+        Linked Mac either way, a Main Mac only by setting linking up again. A copied Mac may join, whatever link it came
+        with and however old its folder is, once Claude Code and Codex are signed out there (Moves; §6.11). Later
+        nobody would take the copied login out of them, and two Macs would use it."""
         if not self.service.engine.owns_login:
             raise DeckError(OTHER_OWNER, "read_only")
+        copied_from = self._copied_from()
+        if copied_from is not None:
+            if not joining:
+                raise DeckError(IS_A_COPY.format(mac=copied_from))
+            state, procs = self.service.store.meta("copied") or {}, self.service.engine.procs
+            for app in protocol.LINK_PROVIDERS:
+                if state.get("hw") != self.service.keyring.hw or app not in state["live"]:      # still signed in there
+                    runs = app == "codex" and (procs.codex_consumers() or procs.codex_daemon())
+                    raise DeckError((QUIT_CODEX if runs else SIGNING_OUT).format(mac=copied_from, app=APP_NAMES[app]),
+                                    "busy")
+            return
         role = self.service.store.role()
         if role == "main" and joining:
             raise DeckError(IS_MAIN)
@@ -761,6 +882,23 @@ class Pairing:
             raise DeckError(IS_SET_UP if role == "main" else IS_LINKED)
         if self.service.keyring.check(self.service.store).data == "restored":
             raise DeckError(RESTORED, "recovery")       # the keychain knows of a link: its keys are not written over
+        self._check_moves()
+
+    def _check_moves(self, *, every=False):
+        """Refuses a new link while a move of the old one, whose keys are gone, is between two steps here: its sign-in
+        is in no account just then, and would go with the old link. A start finishes such a move without a link (§6.11).
+        A delivery that waits is saved here before the new link is written; `every`: it should have been by now."""
+        vault = self.service.engine.vault
+        for move in self.service.store.moves(open_only=True):
+            if move["state"] == "freezing" and (every or move["kind"] != "deliver") or (
+                    move["state"] == "taking" and vault.path("link-in-" + move["id"]).exists()):
+                raise DeckError(MOVING, "busy")
+
+    def _copied_from(self):
+        """The name of the Mac this one was copied from, while its owner has not decided (§6.11); None on any other."""
+        if not self.service.keyring.copied(self.service.store):
+            return None
+        return (self.service.store.meta("copied") or {}).get("mac") or ANOTHER_MAC
 
     def _identity(self):
         """The identity this Mac's link was made with, or None when its keys are gone (a join since then may have made
@@ -772,8 +910,8 @@ class Pairing:
         """(identity, carrier) of this Main Mac, or why it can't link another."""
         if not self.service.engine.owns_login:
             raise DeckError(OTHER_OWNER, "read_only")
-        if self.service.store.role() != "main":
-            raise DeckError(NOT_MAIN)
+        if self.service.store.role() != "main" or self.service.keyring.copied(self.service.store):
+            raise DeckError(NOT_MAIN)                   # a copy of the Main Mac has its keys, and must not use them
         identity, carrier = self._identity(), self.service.carrier
         if identity is None:
             raise DeckError(KEYS_GONE, "vault")
