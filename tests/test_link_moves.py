@@ -2909,3 +2909,58 @@ class TypedAwayTests(EpochTestCase):
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].use(HOME, "claude_cli"), then,
                                             meanwhile=(False,)), 5)
 
+
+class ShownTests(EpochTestCase):
+    """§7.4 on the Main Mac: a Linked Mac's own sign-in (`adopted`) counts only where nobody else has the account; then
+    a frozen row shows it there, at most ADOPTED_ROWS_MAX for one Mac, and it is brought when it comes."""
+
+    def own(self, rig, main, laptop, email=LAMBDA):
+        mine = laptop.add("claude_cli", email)
+        laptop.tick()
+        self.settle(rig, main, laptop)
+        return mine
+
+    def test_a_linked_mac_s_own_shows_on_the_main_mac(self):
+        """A frozen row with the holding's label and no e-mail, marked `shows`; when the sign-in comes, R5 takes the mark
+        off, gives the row the provider's e-mail and marks it brought."""
+        rig, main, laptop, work = self.two_macs()
+        lam = self.own(rig, main, laptop)
+        link = self.link_of(main, lam)
+        row = next(one for one in main.engine.store.accounts() if one["identity"] == lam.identity)
+        self.assertTrue(is_frozen(row))
+        self.assertEqual((row["flags"].get("shows"), row["email"], row["label"]),
+                         (laptop.id, "", laptop.account(lam)["label"]))
+        self.assertEqual((link["holder"], link["status"], link["epoch"]),
+                         (laptop.id, "adopted", self.link_of(laptop, lam)["epoch"]))
+        rig.give_back(lam, reason="own")
+        self.settle(rig, main, laptop)
+        row = main.account(lam)
+        self.assertFalse(is_frozen(row))
+        self.assertNotIn("shows", row["flags"])
+        self.assertEqual((row["email"], row["flags"]["brought"]["mac"]), (LAMBDA, laptop.id))
+        rig.nothing_lost()
+
+    def test_where_somebody_has_it_it_doesn_t_count(self):
+        """The Main Mac holds Work: the Laptop's own Work changes nothing here."""
+        rig, main, laptop, work = self.two_macs()
+        before = (main.account(work), self.link_of(main, work))
+        self.own(rig, main, laptop, WORK)
+        self.assertEqual((main.account(work), self.link_of(main, work)), before)
+
+    def test_at_most_adopted_rows_max_for_one_mac(self):
+        rig, main, laptop, work = self.two_macs()
+        with mock.patch.object(protocol, "ADOPTED_ROWS_MAX", 1):
+            self.own(rig, main, laptop)
+            self.own(rig, main, laptop, "kappa@example.test")
+        shown = [one for one in main.engine.store.accounts() if one["flags"].get("shows") == laptop.id]
+        self.assertEqual(len(shown), 1)
+
+    def test_one_that_goes_there_takes_its_row_along(self):
+        """Removed on the Laptop, it is no longer named: the row that only showed it goes, as it never held a sign-in."""
+        rig, main, laptop, work = self.two_macs()
+        lam = self.own(rig, main, laptop)
+        laptop.engine.store.remove(laptop.account(lam)["id"])
+        self.settle(rig, main, laptop)
+        self.assertEqual([one for one in main.engine.store.accounts() if one["identity"] == lam.identity], [])
+        self.assertIsNone(self.link_of(main, lam))
+

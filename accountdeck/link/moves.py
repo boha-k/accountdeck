@@ -2217,8 +2217,9 @@ class Moves:
     def _holders(self):
         """The Main Mac, by each Linked Mac's newest fresh ctl. An account that Mac holds is nobody's (`signin`) when it
         lists it neither in `holdings` nor in `moves`, or says its sign-in is dead: a holder without a working sign-in
-        does not hold. A `refused` one still holds (§0A A29 point 1). Then each of its holdings (`_holding`). An open
-        move of the account comes first. A claim's notice goes once that Mac no longer names the account."""
+        does not hold. A `refused` one still holds (§0A A29 point 1). Then each of its holdings (`_holding`), and each
+        sign-in of its own (`adopted`, `_shown`); one that it no longer names goes (`_unshown`). An open move of the
+        account comes first. A claim's notice goes once that Mac no longer names the account."""
         for peer, held in list(self._held_there.items()):
             known = self.store.peer(peer)
             if known is None or known["removed"] is not None:
@@ -2226,9 +2227,14 @@ class Moves:
             listed = set(self._listed.get(peer, {}).values())
             for link in self.store.accounts():
                 key = (link["provider"], link["identity"])
-                if link["holder"] != peer or link["status"] != "lent" or self.store.open_move(*key) is not None:
+                if link["holder"] != peer or link["status"] not in ("lent", "adopted") or self.store.open_move(
+                        *key) is not None:
                     continue
                 one = held.get(key)
+                if link["status"] == "adopted":
+                    if one is None and key not in listed:
+                        self._unshown(peer, link)
+                    continue
                 if one is None and key not in listed or one is not None and one["status"] == "held" and (
                         one["health"] == "needs_signin"):
                     with self._step():
@@ -2236,8 +2242,12 @@ class Moves:
                     diagnostics.log("link.nobodys", provider=key[0], mac=protocol.short_ref("mac", peer))
                     self._changed()
             for one in held.values():
-                if one["status"] == "held" and self.store.open_move(one["provider"], one["identity"]) is None:
+                if self.store.open_move(one["provider"], one["identity"]) is not None:
+                    continue
+                if one["status"] == "held":
                     self._holding(peer, one)
+                elif one["status"] == "adopted":
+                    self._shown(peer, one)
             claimed = known["info"].get("claimed") or {}
             refs = {protocol.account_ref(*key) for key in held}
             ended = {ref: self.engine.clock() for ref, gone in claimed.items() if gone is None and ref not in refs}
@@ -2272,6 +2282,54 @@ class Moves:
             self._now_there(None, row, self.store.next_epoch(), status="conflict")
         elif works and (holder is None or holder == me and not mine):
             self._now_there(peer, row, epoch if epoch == link["epoch"] else self.store.next_epoch(), status="lent")
+
+    def _shown(self, peer, one):
+        """§7.4 on the Main Mac: Linked Mac `peer`'s own sign-in (`adopted`) counts only where nobody else has the
+        account. Without a row here a frozen one is made that only shows it (`flags.shows`), from the holding's `label`,
+        `plan` and `org`, never its e-mail, which is that Mac's word: R5 gives the row the provider's once the sign-in
+        comes (§0A A21, A23 point 3); at most ADOPTED_ROWS_MAX of them for one Mac (§0A A11). A frozen row whose link row
+        names nobody shows it too. A row this Mac holds, one another Mac holds or that is in `conflict`, and one that 2.3
+        froze, without a link row, stay as they are; a holding whose sign-in is dead holds nothing."""
+        provider, identity = one["provider"], one["identity"]
+        row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+        if one["health"] == "needs_signin" or row is not None and (not is_frozen(row) or link is None) or (
+                link is not None and (link["holder"] not in (None, peer) or link["status"] == "conflict")):
+            return
+        if link is not None and (link["holder"], link["status"]) == (peer, "adopted") and link["epoch"] >= one["epoch"]:
+            return
+        if row is None:
+            if sum(other["flags"].get(SHOWS) == peer for other in self.rows.accounts()
+                   if is_frozen(other)) >= protocol.ADOPTED_ROWS_MAX:
+                return
+            label = one.get("label") if isinstance(one.get("label"), str) and one["label"].strip() else APPS[provider]
+            key = self.rows.save_account(provider, identity, label[:64], plan=one.get("plan") or "",
+                                         org=one.get("org") or "", owner="moved")
+            self.rows.update(key, flags={**self.rows.account(key)["flags"], SHOWS: peer})
+        else:
+            key = row["id"]
+        with self._step():
+            self.store.set_account(provider, identity, main_id=key, holder=peer, status="adopted", epoch=one["epoch"],
+                                   **NEW_HOLDING)
+        diagnostics.log("link.shown", provider=provider, acct=diagnostics.account_ref(key),
+                        mac=protocol.short_ref("mac", peer))
+        self._changed()
+
+    def _unshown(self, peer, link):
+        """Linked Mac `peer` names its own sign-in no more (it is removed there, or put away): a row that only showed it,
+        which never held a sign-in here, goes with its link row; any other row's account is nobody's (`signin`)."""
+        provider, identity = link["provider"], link["identity"]
+        row = self.rows.find(provider, identity)
+        only_shows = row is not None and is_frozen(row) and row["flags"].get(SHOWS) == peer and not (
+            self.vault.path(row["id"]).exists())
+        with self._step():
+            if only_shows:
+                self.store.drop_account(provider, identity)
+            else:
+                self.store.set_account(provider, identity, holder=None, status="signin")
+        if only_shows:
+            self.rows.remove(row["id"])
+        diagnostics.log("link.unshown", provider=provider, mac=protocol.short_ref("mac", peer), removed=only_shows)
+        self._changed()
 
     def _now_there(self, holder, row, epoch, *, status, claim=False):
         """The Main Mac writes who has the account now. Its own usable copy is put away first, in the same retire (T3,
