@@ -255,7 +255,8 @@ class LinkService:
         then a folder put back, a start that finishes leaving, a ledger item behind the database; the open moves last."""
         if standing.keys == "copied":           # F1 and F2: then a Mac without a link
             self._moves_step("freeze_copy", standing)
-            self.copied, self.role = True, "standalone"
+            self.copied = True
+            self._still_a_copy()                # a start that finds Use Them Here decided has finished it there
             return
         if standing.data == "restored":        # whatever its `status` says: a folder put back is put right first
             self.told = self._moves_step("restore", standing)
@@ -1752,10 +1753,25 @@ class LinkService:
             return self._plan("link-copy-use-plan", None, **self.moves.copy_plan())
 
     def _link_copy_use(self, body):
+        """Use Them Here. Then the state says what this Mac is (reports/P3-copied.md ask 9)."""
         with self.pairing.no_join():
             self._confirmed("link-copy-use-plan", body)
-            self.moves.copy_use()
+            try:
+                self.moves.copy_use()
+            finally:
+                self._still_a_copy()
+                self.engine.bump()
         return {}
+
+    def _still_a_copy(self):
+        """Whether this Mac is a copy, read again after a step that may have decided it (reports/P3-copied.md, ask 9):
+        `freeze_copy` finishes a Use Them Here that a start finds decided, and `copy_use` finishes it at once. A
+        keychain that can't be read leaves it a copy, as `connect` does."""
+        try:
+            self.copied = self.keyring.copied(self.store)
+        except KeychainError:
+            pass
+        self.role = "standalone" if self.copied else self.store.role()
 
     # ---- any Mac ----
     def _link_rename_mac(self, body):

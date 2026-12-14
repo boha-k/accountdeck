@@ -430,6 +430,10 @@ class Ring:
     def __init__(self, standing=None, error=None):
         self.standing, self.error, self.writes = standing or Standing("none", "none"), error, []
         self.keychain, self.account = None, "test"
+        self.copy = self.standing.keys == "copied"      # until Use Them Here is through
+
+    def copied(self, store):
+        return self.copy
 
     def check(self, store, epoch_of=None):
         if self.error is not None:
@@ -532,6 +536,56 @@ class StartTests(SyntheticTestCase):
         freeze.assert_called_once_with(standing)
         self.assertTrue(engine.started and engine.link.copied)
         self.assertEqual(engine.link.role, "standalone")
+
+    COPY_META = {"mac": "MacBook Pro", "at": 0, "hw": "hw", "cleaned": True, "decided": False,
+                 "live": {app: {"state": "none", "account": None} for app in protocol.LINK_PROVIDERS}}
+
+    def a_copy(self):
+        """A copy of a Linked Mac, started: Moves.freeze_copy writes what C1 to C3 would have (a stand-in), and the
+        Ring says `copied` until Use Them Here is through."""
+        ring = Ring(Standing("copied", "none"))
+
+        def freeze(their, _standing):
+            their.store.set_meta(copied=self.COPY_META)
+        with mock.patch.object(moves.Moves, "freeze_copy", freeze, create=True):
+            engine = self.start(ring)
+        return engine, ring
+
+    def copy_shown(self, engine):
+        state = engine.snapshot()
+        self.assertEqual(contract.validate_state(state), [])
+        return (engine.link.copied, state["link"]["connection"]["state"],
+                [notice["kind"] for notice in state["link"]["notice"]])
+
+    def use_them_here(self, engine, **copy_use):
+        """Use Them Here as the page asks it: its plan (a stand-in without accounts), then the action, with Moves.copy_use
+        patched by `copy_use`."""
+        plan = {"mac": "MacBook Pro", "was_main": False, "keeps": [], "signin": []}
+        with mock.patch.object(moves.Moves, "copy_plan", create=True, return_value=plan):
+            planned = engine.action("link-copy-use-plan", {})["plan"]
+        with mock.patch.object(moves.Moves, "copy_use", create=True, **copy_use):
+            return engine.action("link-copy-use", {"plan_id": planned["plan_id"]})
+
+    def test_after_use_them_here_the_mac_says_it_is_on_its_own_at_once(self):
+        """reports/P3-copied.md ask 9: Use Them Here, and a start that finds it decided and finishes it in `freeze_copy`,
+        leave no copy: the state says so without a restart."""
+        engine, ring = self.a_copy()
+        self.assertEqual(self.copy_shown(engine), (True, "copied", ["copied"]))
+
+        def use(their):
+            ring.copy = False
+            their.store.set_meta(copied={**self.COPY_META, "decided": True})
+        self.assertEqual(self.use_them_here(engine, new=use), {})
+        self.assertEqual(self.copy_shown(engine), (False, "off", []))
+        engine.stop()
+        ring = Ring(Standing("copied", "none"))     # a start after a crash between C4's two writes: freeze_copy finishes it
+
+        def finish(_moves, _standing):
+            ring.copy = False
+        with mock.patch.object(moves.Moves, "freeze_copy", finish, create=True):
+            engine = self.start(ring)
+        self.assertEqual((engine.started, engine.link.role, self.copy_shown(engine)),
+                         (True, "standalone", (False, "off", [])))
 
     def test_what_a_restore_put_away_is_said_until_the_owner_puts_it_away(self):
         """§6.11 step 7: Moves.restore writes the history line and raises the alert; the notice `restored` is the
