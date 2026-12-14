@@ -139,14 +139,17 @@ def pays(engine, provider, leave):
 
 def _apart(engine, identities):
     """identity -> (why auto-switch can't go to that account, its kind in cli_policy.WHY) for the accounts that are the
-    link's to move. On a Linked Mac: what it has from the Main Mac, what is about to leave, and everything else while
-    the terminals use an account from there. On the Main Mac: what another Mac has. On both: what nobody has, and what
-    is on its way to another Mac."""
+    link's to move, or the owner's to accept. On a Linked Mac: what it has from the Main Mac, what is about to leave, and
+    everything else while the terminals use an account from there. On the Main Mac: what another Mac has. On both: what
+    nobody has, and what is on its way to another Mac. On the Mac that keeps them, linked or on its own since: what
+    another Mac added and the owner hasn't accepted yet, left out as the owner's to decide (§0A A18 point 1 a, A21
+    point 3)."""
+    found = dict.fromkeys(engine.link.waiting("claude_cli"), ("not accepted yet", "left"))
     store, role = engine.link.store, engine.link.role
     if role == "standalone":
-        return {}
+        return found
     me, names = store.meta("mac"), {peer["mac"]: peer["name"] for peer in store.peers()}
-    main, found = names.get(store.meta("main"), "the Main Mac"), {}
+    main = names.get(store.meta("main"), "the Main Mac")
     for link in store.accounts():
         if link["provider"] != "claude_cli":
             continue

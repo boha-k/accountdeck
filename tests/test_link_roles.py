@@ -35,6 +35,7 @@ class Link:
 
     def __init__(self, engine, role):
         self.role, self.store, self.asked, self.refs = role, engine.link.store, [], set()
+        self.waiting = engine.link.waiting               # the real one: it reads the rows' marks (`flags.brought`)
         me, other = (STUDIO, BOOK) if role == "main" else (BOOK, STUDIO)
         self.store.set_meta(role=role, mac=me, main=STUDIO)
         self.store.add_peer(other, name=NAMES[other], role="linked" if role == "main" else "main",
@@ -85,6 +86,29 @@ class RoleTestCase(SyntheticTestCase):
 
 
 class SwapTests(RoleTestCase):
+    def test_auto_switch_never_goes_to_an_account_that_waits_for_the_owner(self):
+        """SPEC §0A A18 point 1 a: an account that another Mac added is no target until the owner accepts it, on the
+        Main Mac and on one that is on its own since (A21 point 3). Once accepted it is an account like any other."""
+        self.week("Work", 96)
+        self.week("Home", 10)                                     # the only account with room
+        home = self.keys["Home"]
+
+        def mark(accepted):
+            flags = self.engine.store.account(home)["flags"]
+            self.engine.store.update(home, flags={**flags, "brought": {"mac": BOOK, "name": "MacBook Pro",
+                                                                       "at": self.clock[0], "accepted": accepted}})
+
+        def decided():
+            decision = cli_auto.decision(self.engine)
+            return decision["target"], {row["label"]: row["skip"] for row in decision["next_up"]}["Home"]
+        self.assertEqual(decided(), (home, None))                  # before anything marked it
+        mark(None)
+        self.assertEqual(decided(), (None, "not accepted yet"))    # on a Mac on its own: Stop Linking left it waiting
+        self.link("main")
+        self.assertEqual(decided(), (None, "not accepted yet"))
+        mark(self.clock[0])                                        # accepted here
+        self.assertEqual(decided(), (home, None))
+
     def test_a_linked_mac_asks_for_another_account_instead_of_switching_by_itself(self):
         self.week("Work", 96)
         self.week("Home", 10)
@@ -238,17 +262,51 @@ class LimitResetTests(RoleTestCase):
         self.assertEqual([grant for _, grant, _ in self.ledger.uses], ["a_weekly"])
 
 
-class LendingTests(unittest.TestCase):
-    def test_the_main_mac_lends_the_one_with_the_most_room_that_it_can_spare(self):
-        def saved(key, left, **fields):
-            window = {"kind": "weekly", "used": 100 - left, "left": left, "reset": NOW + DAY,
-                      "state": "out" if left <= 0 else "ok"}
-            return {"id": key, "label": key, "provider": "claude_cli", "owner": "v2", "active": False, "excluded": False,
-                    "health": "ok", "switchable": True, "credential": {"state": "fresh"}, "login_ends_at": None,
-                    "windows": [window], **fields}
+def saved(key, left, **fields):
+    """An enriched Claude Code account of the Main Mac with `left` % of its week."""
+    window = {"kind": "weekly", "used": 100 - left, "left": left, "reset": NOW + DAY, "state": "out" if left <= 0 else "ok"}
+    return {"id": key, "label": key, "provider": "claude_cli", "owner": "v2", "active": False, "excluded": False,
+            "health": "ok", "switchable": True, "credential": {"state": "fresh"}, "login_ends_at": None,
+            "windows": [window], **fields}
 
-        def pick(*rows, **asked):
-            return cli_policy.lend_pick("claude_cli", rows, {"pinned_model": ""}, NOW, **asked)
+
+def pick(*rows, **asked):
+    return cli_policy.lend_pick("claude_cli", rows, {"pinned_model": ""}, NOW, **asked)
+
+
+def added(key, left, mac="mac_b00b00", **fields):
+    """An account that the Mac `mac` brought and the owner hasn't accepted yet: not switchable for that alone, as the
+    engine's state has it (SPEC §0A A18 point 1, A21 point 1)."""
+    return saved(key, left, switchable=False, brought={"mac": mac, "at": NOW - HOUR, "accepted": False}, **fields)
+
+
+class LendingTests(unittest.TestCase):
+    def test_one_that_waits_for_the_owner_reads_as_no_lost_sign_in(self):
+        """SPEC §0A A18 point 1 c: an account that waits is read, renewed and shown like any other, so `switchable` false
+        for that alone says nothing of its sign-in. One whose sign-in is lost says so as before."""
+        self.assertIsNone(cli_policy.lend_block(added("Lambda", 90), NOW))
+        self.assertEqual([cli_policy.lend_block(row, NOW) for row in (
+            added("Lambda", 90, health="needs_signin"), added("Lambda", 90, credential={"state": "reauth_required"}),
+            added("Lambda", 90, provider="codex", credential={"state": "reauth_required"}),
+            saved("Work", 90, switchable=False))], ["signin"] * 4)
+        self.assertEqual(cli_policy.lend_block(added("Lambda", 90, login_ends_at=NOW + HOUR), NOW), "ending")
+
+    def test_one_that_waits_for_the_owner_is_lent_only_to_the_mac_that_brought_it(self):
+        """SPEC §0A A18 point 1 b: to the Mac its mark names now (A24 point 4: a later move may name another one). Every
+        other Mac, and a caller that doesn't say which Mac asks, passes it over as an account that Mac has."""
+        lam, some = added("Lambda", 90), saved("Some", 30)
+        self.assertEqual(pick(lam, some, to="mac_b00b00"), ("Lambda", None))
+        self.assertEqual([pick(lam, some, to="mac_a1a1a1"), pick(lam, some)], [("Some", None)] * 2)
+        self.assertEqual(pick(lam, to="mac_a1a1a1"), (None, "none"))
+        moved = added("Lambda", 90, mac="mac_a1a1a1")
+        self.assertEqual([pick(moved, some, to="mac_a1a1a1"), pick(moved, some, to="mac_b00b00")],
+                         [("Lambda", None), ("Some", None)])
+        unknown = added("Lambda", 90, mac=None)                   # the link no longer knows that Mac (§0A A23)
+        self.assertEqual(pick(unknown, some, to="mac_b00b00"), ("Some", None))
+        accepted = saved("Lambda", 90, brought={"mac": "mac_b00b00", "at": NOW - HOUR, "accepted": True})
+        self.assertEqual(pick(accepted, some, to="mac_a1a1a1"), ("Lambda", None))
+
+    def test_the_main_mac_lends_the_one_with_the_most_room_that_it_can_spare(self):
         spared = [saved("in use", 90, active=True), saved("lent", 90, owner="moved"),
                   saved("left out", 90, excluded=True), saved("on hold", 90, health="on_hold", switchable=False),
                   saved("ending", 90, login_ends_at=NOW + 12 * HOUR), saved("signed out", 90, health="needs_signin",
@@ -406,6 +464,30 @@ class AlertTests(RoleTestCase):
         self.assertEqual(told(alerts.AlertEngine(started=NOW - DAY), (NOW, [beta]), (NOW + 60, [beta]))[0], [[], []])
         self.assertEqual(set(latches["told"]), set())
 
+    def test_an_added_account_is_named_by_the_providers_email_and_never_by_its_label(self):
+        """SPEC §0A A21 point 2: the e-mail of an account another Mac added is only what the provider said, and until it
+        has said it the alert says "{mac} added an account", as the item and the history line do. The label may be the
+        other Mac's word, so it is never shown. A Mac the link no longer knows is "Another Mac" (§8.6)."""
+        link = {"role": "main", "this_mac": {"ref": "mac_57d10a", "name": "Mac Studio"},
+                "macs": [{"ref": "mac_57d10a", "name": "Mac Studio", "this": True, "heard_at": None},
+                         {"ref": "mac_b00b00", "name": "MacBook Pro", "this": False, "heard_at": NOW - 600}]}
+        lam = in_use(50, id="lambda", label="Pay me back", email=None,
+                     brought={"mac": "mac_b00b00", "at": NOW, "accepted": False})
+        accounts = [lam, {**lam, "id": "mu", "email": "mu@example.test"},
+                    {**lam, "id": "nu", "brought": {"mac": "mac_901e00", "at": NOW, "accepted": False}}]
+        engine, latches, new = alerts.AlertEngine(started=NOW - DAY), None, []
+        for at in (NOW, NOW + 180):
+            found, latches = engine.evaluate(None, {"accounts": accounts, "link": link, "settings": {}}, latches, at,
+                                             tz=dt.timezone.utc)
+            new += found
+        self.assertEqual(sorted((alert["account"], alert["title"], alert["message"]) for alert in new), [
+            ("lambda", "MacBook Pro added an account", "Mac Studio doesn’t use this Claude Code account until you accept "
+             "it. If you don’t know this account, remove MacBook Pro in Settings › Macs."),
+            ("mu", "MacBook Pro added mu@example.test", "Mac Studio doesn’t use this Claude Code account until you accept "
+             "it. If you don’t know this account, remove MacBook Pro in Settings › Macs."),
+            ("nu", "Another Mac added an account", "Mac Studio doesn’t use this Claude Code account until you accept it. "
+             "If you don’t know this account, remove it.")])
+
     def test_each_alert_of_the_link_has_its_level_and_only_five_alerts_pass_quiet_hours(self):
         words = WORDS
         link = {window: alerts.link_alert(window, NOW, **words) for window in alerts.LINK}
@@ -417,10 +499,10 @@ class AlertTests(RoleTestCase):
             "removed_afar": "warning"})
         self.assertEqual((link["added"]["title"], link["added"]["message"]), (
             "MacBook Pro added beta@example.test", "Mac Studio doesn’t use this Claude Code account until you accept it. "
-            "If it isn’t yours, remove MacBook Pro in Settings › Macs."))
+            "If you don’t know this account, remove MacBook Pro in Settings › Macs."))
         self.assertEqual(alerts.link_alert("added", NOW, **{**words, "accepted": True}, provider="codex")["message"],
-                         "Mac Studio uses it like any other Codex account. If it isn’t yours, remove MacBook Pro in "
-                         "Settings › Macs.")
+                         "Mac Studio uses it like any other Codex account. If you don’t know this account, remove "
+                         "MacBook Pro in Settings › Macs.")
         self.assertEqual((link["removed_afar"]["title"], link["removed_afar"]["message"]), (
             "MacBook Pro removed Work", "The Claude Code account is gone from AccountDeck, with its sign-in. If that wasn’t "
             "you, remove MacBook Pro in Settings › Macs."))

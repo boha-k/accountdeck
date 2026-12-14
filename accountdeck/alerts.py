@@ -474,8 +474,7 @@ class _Run:
             if isinstance(brought, dict) and self.arm("added", account["id"]):
                 self.alerts.append(link_alert("added", self.now, account=account["id"], provider=account["provider"],
                                               mac=_mac_name(link, brought.get("mac")), main=me,
-                                              email=account.get("email") or account["label"],
-                                              accepted=brought.get("accepted") is True))
+                                              email=account.get("email"), accepted=brought.get("accepted") is True))
 
     def told(self, key, stage):
         """True when the `stage` alert of the account's current login was raised already."""
@@ -880,15 +879,19 @@ def _by_hand(label, main, outcome, **_):
             else f"It goes to {main} {once}.")
 
 
-def _added_title(mac, email, **_):
-    return f"{mac or 'Another Mac'} added {email}"
+def _added_title(mac, email=None, **_):
+    """By the e-mail the provider gave, never by the label, which the other Mac chose (§0A A21 point 2; the item and
+    the history line say it so too)."""
+    return f"{mac or 'Another Mac'} added {email or 'an account'}"
 
 
 def _added(main, mac, app, accepted=False, **_):
-    """`accepted`: the Main Mac takes what another Mac brings as it comes (its setting `link_accept_new` off)."""
+    """`accepted`: the Main Mac takes what another Mac brings as it comes (its setting `link_accept_new` off). The last
+    sentence is the item's (§8.6, §0A A21 point 4)."""
     return _said(f"{main} uses it like any other {app} account." if accepted
                  else f"{main} doesn’t use this {app} account until you accept it.",
-                 f"If it isn’t yours, remove {mac} in Settings › Macs." if mac else "If it isn’t yours, remove it.")
+                 f"If you don’t know this account, remove {mac} in Settings › Macs." if mac
+                 else "If you don’t know this account, remove it.")
 
 
 def _copied_title(mac, **_):

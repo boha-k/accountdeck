@@ -478,14 +478,22 @@ def evaluate(accounts, settings, history, now):
 
 # ---- what the Main Mac lends a Linked Mac (SPEC §7.2) ----
 # Pure, over the accounts of the enriched state (rules.headroom reads what is left). The caller tells what a state does
-# not: `held`, the Codex accounts an old process may still use (§6.10), and `has`, the accounts the asking Mac has a
-# sign-in of. The "never" conditions of §6.1 are for whoever starts the move.
+# not: `held`, the Codex accounts an old process may still use (§6.10), `has`, the accounts the asking Mac has a sign-in
+# of, and `to`, which Mac asks. The "never" conditions of §6.1 are for whoever starts the move.
+
+def waits(account):
+    """Whether another Mac added the account and the owner hasn't accepted it yet (§0A A18 point 1, A21 point 1), as
+    the state's `brought` says it: nothing switches to it, and it is lent only to the Mac that brought it."""
+    brought = account.get("brought")
+    return isinstance(brought, dict) and brought.get("accepted") is not True
+
 
 def lend_block(account, now, *, held=()):
     """Why the Main Mac can't lend an account at all, or None: "app" (this app's sign-ins stay on their Mac), "signin"
     (it has none that works), "away" (another Mac has it), "in_use" (by the terminals or in `auth.json` here), "held",
     "on_hold" (by Claude: no switch goes to it either, and a new sign-in doesn't help) or "ending". An account the owner
-    names needs no more than this, like a switch they choose."""
+    names needs no more than this, like a switch they choose. One that waits for the owner is not `switchable` for that
+    alone, which says nothing about its sign-in; which Mac may have it is `lend_pick`'s, and the deck's."""
     ends = number(account.get("login_ends_at"))
     if account.get("provider") not in LINK_PROVIDERS:
         return "app"
@@ -499,7 +507,7 @@ def lend_block(account, now, *, held=()):
         return "held"
     if account.get("health") == "on_hold":
         return "on_hold"
-    if (account.get("health") == "needs_signin" or account.get("switchable") is False
+    if (account.get("health") == "needs_signin" or (account.get("switchable") is False and not waits(account))
             or (account.get("credential") or {}).get("state") == "reauth_required"):
         return "signin"
     return "ending" if ends is not None and ends - now <= LEND_LOGIN_MARGIN else None
@@ -513,15 +521,19 @@ LEND_WHY = {"no_answer": "Claude’s sign-in service isn’t answering. {main} t
             "busy": "{main} is busy with another change. Try again in a minute."}
 
 
-def lend_pick(provider, accounts, settings, now, *, held=(), has=(), busy=False, no_answer=False):
+def lend_pick(provider, accounts, settings, now, *, held=(), has=(), to=None, busy=False, no_answer=False):
     """(the id of the account the Main Mac gives when the owner names none, None), or (None, a key of LEND_WHY): the
     most room first, then the soonest reset, in auto-switch's own order. Never one on hold, left out of auto-switch or
     out of room, nor one the asking Mac has. `busy`: no move can start on the Main Mac right now. `no_answer`: Claude's
-    sign-in service left a move here unanswered in the last 10 minutes (§6.1), so the Main Mac offers none by itself."""
+    sign-in service left a move here unanswered in the last 10 minutes (§6.1), so the Main Mac offers none by itself.
+    `to`: the asking Mac as an account's `brought.mac` names it (`protocol.short_ref("mac", its id)`). An account that
+    waits for the owner goes only to the Mac that brought it, the one its mark names now (§0A A18 point 1 b, A24 point
+    4); for any other Mac, and when `to` is None, it is passed over as one that Mac has."""
     if no_answer:
         return None, "no_answer"
     others = [(account, lend_block(account, now, held=held)) for account in accounts
-              if account.get("provider") == provider and account["id"] not in has and not account.get("active")]
+              if account.get("provider") == provider and account["id"] not in has and not account.get("active")
+              and not (waits(account) and (to is None or account["brought"].get("mac") != to))]
     if not others:
         return None, "none"
     blocks = {block for _, block in others}
