@@ -11,6 +11,7 @@ from unittest import mock
 from accountdeck import contract
 from accountdeck.core import DeckError
 from accountdeck.link import deck, protocol, service as service_module, words
+from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
 from tests.test_link_rig import CODEX, SmallMoves
 
@@ -413,6 +414,30 @@ class ActionTests(RigTestCase):
             self.assertEqual(remove.call_count, 1)
             self.refused(main, "link-stop", {}, "confirm_required")        # a Linked Mac is left (§6.8)
             stop.assert_not_called()
+
+    def test_the_merge_plan_is_confirmed_as_it_was_shown(self):
+        """K2, K3 (§7.4): the plan names the outcomes the owner sees; one that changed since is `stale_plan`."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add("claude_cli", "home@example.test", live=True)
+        laptop.add("claude_cli", "solo@example.test")
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.engine.snapshot()["link"]["merge"]["state"], "ready")
+        self.refused(main, "link-merge-plan", {}, "unsupported")
+        plan = self.act(laptop, "link-merge-plan")["plan"]
+        self.assertRegex(plan["plan_id"], r"^mp_[0-9a-f]{32}$")
+        self.assertEqual([(row["label"], row["outcome"]) for row in plan["rows"]], [("solo", "coming")])
+        self.refused(laptop, "link-merge", {}, "confirm_required")
+        changed = [{**row, "outcome": "signin"} for row in plan["rows"]]
+        with mock.patch.object(service_module.merge_module, "rows", return_value=changed):
+            self.refused(laptop, "link-merge", {"plan_id": plan["plan_id"]}, "stale_plan")
+        plan = self.act(laptop, "link-merge-plan")["plan"]
+        self.assertEqual(self.act(laptop, "link-merge", {"plan_id": plan["plan_id"]}), {})
+        self.assertEqual(laptop.engine.snapshot()["link"]["merge"]["state"], "running")
 
 
 if __name__ == "__main__":

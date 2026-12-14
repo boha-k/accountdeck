@@ -362,6 +362,8 @@ class LinkService:
             return
         if self.copied or self.role != "standalone" or self.store.all_meta().get("resume"):
             self.moves.tick(now, machine)
+            if self.role == "linked":
+                merge_module.step(self, now, machine)
         if self.requests or self._asked_shown:         # a request turned late or went: the state says so
             shown = [(one["ref"], one["late"]) for one in self._asked_of_main()]
             if shown != self._asked_shown:
