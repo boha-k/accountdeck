@@ -1770,6 +1770,18 @@ class RetireTests(TwoMacsTestCase):
         self.assertEqual(rig.where(mine)["on"], ["Laptop"])
         rig.nothing_lost(work)                  # the Main Mac's link row was made to say so
 
+    def test_it_waits_while_the_deck_can_t_tell(self):
+        """T1: a deck that says a move of the account has had no answer for a while (`unknown`) shows no working sign-in
+        on another Mac."""
+        rig, main, laptop, work, mine = self.own()
+        ref, deck = protocol.account_ref("claude_cli", work.identity), laptop.link.deck
+        laptop.link.deck = {**deck, "accounts": [{**one, "link": {**one["link"], "status": "unknown"}} if (
+            one.get("link") or {}).get("ref") == ref else one for one in deck["accounts"]]}
+        self.assertEqual(laptop.link.moves.retire("claude_cli", mine.identity),
+                         {"waiting": "No other Mac has a working sign-in of this account right now."})
+        laptop.link.deck = deck
+        self.assertIn("move", laptop.link.moves.retire("claude_cli", mine.identity))
+
     def test_a_retire_cut_short(self):
         """T1 to T4's crash column on the Laptop: the sign-in is put away or back in its row, never lost; a live one
         goes back into Claude Code by `resume`."""

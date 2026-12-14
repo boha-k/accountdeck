@@ -2604,14 +2604,15 @@ class Moves:
             raise _Wait(NOT_ELSEWHERE)
 
     def _healthy_elsewhere(self, provider, identity):
-        """The current deck (`deck_is_current`, §6.11) shows a healthy sign-in of this account on another Mac."""
+        """The current deck (`deck_is_current`, §6.11) shows a healthy sign-in of this account on another Mac: one that
+        Mac holds, and not one whose move is open (`moving`) or has had no answer for a while (`unknown`)."""
         current = getattr(self.service, "deck_is_current", None)
         if current is None or not current():
             return False
         entry = self._in_deck(provider, identity) or {}
         link = entry.get("link") or {}
         return link.get("holder") not in (None, self.store.meta("mac")) and not link.get("dead") and (
-            entry.get("health", "ok") == "ok") and link.get("status") not in ("signin", "conflict", "moving")
+            entry.get("health", "ok") == "ok") and link.get("status") in ("held", "lent", "kept", "adopted")
 
     def _in_deck(self, provider, identity):
         """The account's entry in the last deck, or None."""
