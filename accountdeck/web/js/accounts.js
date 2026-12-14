@@ -41,6 +41,7 @@
       copiedTitle: 'This AccountDeck was copied from {mac}',
       copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
       useHere: 'Use Them Here…',
+      relayDeletedThere: 'This link was deleted at the relay. Set linking up again on {main}, then unlink this Mac and link it again. Every account stays where it is.',
       claimedTitle: '{mac} says it has {names}',
       claimedOne: '{main} put its own sign-in for it away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and it comes back.',
       claimedMany: '{main} put its own sign-ins for them away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and they come back.',

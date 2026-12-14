@@ -22,6 +22,12 @@
   /** As much of a text as can be said: the sentences whose values are all known. */
   const tell = (text, values) => (text.match(/[^.]+\.?/g) || []).map((sentence) => say(sentence.trim(), values)).filter(Boolean).join(' ');
 
+  /** A text of the server's as [title, detail]: its first sentence, without the full stop, and the rest. */
+  function split(text) {
+    const [, first, rest] = /^(.*?[.!?…])\s+(\p{Lu}.*)$/su.exec(text || '') || [null, text || '', null];
+    return [first.replace(/\.$/, ''), rest];
+  }
+
   /** "Alpha", "Alpha and Theta", "Alpha, Beta and Theta"; of a long list the first three, and how many more. */
   function together(names) {
     const W = AD.accounts.WORDS.needs;
@@ -110,7 +116,7 @@
     agy_store: () => [N.agyStoreTitle, N.agyStoreDetail],
     link_keys: ({ args }) => [say(N.keysTitle, args), tell(N.keysDetail, args)],
     relay_lost: ({ args }) => [N.relayLostTitle,
-      args.deleted ? (args.main ? t(N.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
+      args.deleted ? (args.main ? t(AD.accounts.WORDS.needs.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
     claimed: ({ args }) => {
       const W = AD.accounts.WORDS.needs;
       const one = (args.labels || []).length === 1;
@@ -129,7 +135,7 @@
     },
     move_unknown: ({ args }) => [say(N.unknownTitle, args), tell(N.unknownDetail, { ...args, clock: clock(args.heard_at) })],
     mac_quiet: ({ args }, ctx) => [say(N.quietTitle, { mac: args.mac, n: args.heard_at ? Math.floor((ctx.now / 1000 - args.heard_at) / DAY) : null }), tell(N.quietDetail, { mac: args.mac, names: together(args.names) })],
-    job_failed: ({ args }) => [args.text, null],
+    job_failed: ({ args }) => split(args.text),
 
     switching: (item) => {
       const { label, phase, sessions = [], text } = item.args;
@@ -139,9 +145,10 @@
     },
     adding: (item, ctx) => {
       const left = countdown(item.args.expires_at, ctx);
-      return [say(N.addingTitle, { app: app(item) }), t(left ? N.addingDetail : N.addingDetail.replace(' within {countdown}', ''), { countdown: left })];
+      const title = /^[AEIOU]/.test(app(item) || '') ? N.addingTitle.replace('a {app}', 'an {app}') : N.addingTitle;
+      return [say(title, { app: app(item) }), t(left ? N.addingDetail : N.addingDetail.replace(' within {countdown}', ''), { countdown: left })];
     },
-    job: ({ args }) => [args.text, null],
+    job: ({ args }) => split(args.text),
     request: ({ args }) => [say(N.requestTitle, args), args.late ? say(N.requestLate, args) : say(N.requestDetail, { what: args.what, clock: clock(args.since) })],
     delivery: ({ args }) => [say(N.deliveryTitle, args), tell(N.deliveryDetail, args)],
 
@@ -167,7 +174,7 @@
     safe_mode: () => [N.safeTitle, N.safeDetail],
 
     switched: (item) => [say(N.switchedTitle, { app: app(item), label: item.args.label }), item.args.text],
-    linked: () => [AD.copy.link.done, null],
+    linked: () => split(AD.copy.link.done),
   };
 
   const ICONS = {
@@ -183,12 +190,13 @@
     const own = AD.frame.own(item);            // what the page knows by itself, and read-only
     if (own) return own;
     const given = { ...item, args: item.args || {}, actions: item.actions || [] };
-    const [title, detail] = SAYS[item.kind] ? SAYS[item.kind](given, ctx) : [];
     const { title: theirs, text } = given.args;
-    if (!title && !theirs && !text) return null;
+    const said = SAYS[item.kind] ? SAYS[item.kind](given, ctx) : [];
+    const [title, detail] = said[0] ? said : theirs ? [theirs, text] : split(text);
+    if (!title) return null;
     return {
       icon: ICONS[item.kind] || BY_LEVEL[item.level] || 'info', waits: item.level === 'wait' && !ICONS[item.kind],
-      title: maskEmail(title || theirs || text), detail: maskEmail(title ? detail : theirs ? text : null) || null,
+      title: maskEmail(title), detail: maskEmail(detail) || null,
     };
   }
 
