@@ -157,13 +157,14 @@
       const { health } = mine;
       const found = findings(mine);
       const [sign, tone, words] = state(mine, found);
+      const checks = [...(health ? health.checks.map((check) => [W.levels[check.level], check.text]) : []), ...service(mine.service, ctx)];
       return {
         view: 'diagnostics', size: 'wide', here: true, title: t(named(ctx, W.title, W.titleOn), { me: ctx.me.name }),
         body: [
           el('p', null, el('span', { class: ['status', `tone-${tone}`] }, icon(sign, { small: true }), words),
             health ? el('span', 'tone-muted', ` · ${t(W.ago, { age: AD.age(ctx.now / 1000 - health.at) })}`) : null),
           steps([...found.bad.map((text) => ({ text, icon: 'warning', tone: 'bad' })), ...found.look.map((text) => ({ text, icon: 'info', tone: 'warn' }))]),
-          more(t(W.all, { n: health ? health.checks.length : 0 }), [...(health ? health.checks.map((check) => [W.levels[check.level], check.text]) : []), ...service(mine.service, ctx)]),
+          more(t(W.all, { n: checks.length }), checks),
           setup(mine.setup),
           el('div', 'form__section', el('h3', { class: 'section-label', id: 'log' }, W.log),
             el('pre', { class: 'log', tabindex: '0', 'aria-labelledby': 'log' }, lines.map(mask).join('\n')), quiet(W.logHint)),
