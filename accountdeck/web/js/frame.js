@@ -27,8 +27,8 @@
     const T = AD.copy.toolbar;
     const heard = () => ({ text: t(T.lastHeard, { when: `${age(ctx.now / 1000 - ctx.heard)} ago` }), tone: 'warn', icon: 'unlink' });
     if (!ctx.state) return ctx.connection === 'ok' ? { text: AD.copy.loading.reading, tone: 'muted', waits: true } : null;
-    if (ctx.old && ctx.heard) return heard();
-    if (ctx.loading) return { text: AD.copy.loading.reading, tone: 'muted', waits: true };
+    if (ctx.old && ctx.heard && (!ctx.gap || ctx.connection !== 'ok')) return heard();
+    if (ctx.loading && !ctx.gap) return { text: AD.copy.loading.reading, tone: 'muted', waits: true };
     if (ctx.device && ctx.mac.state === 'ok') return { text: T.connected, tone: 'muted', icon: 'check' };
     if (ctx.device) return ctx.heard ? heard() : null;
     const special = AD.app.part('line', ctx);
@@ -48,7 +48,7 @@
     const fresh = checked ? ` ${t(T.updated, { age: seconds < 60 ? 'just now' : `${age(seconds)} ago` })}.` : '';
     const checking = ctx.refreshing && !lost && !ctx.loading;       // while loading, the line under the name says it
     return el('div', 'toolbar__tools',
-      update.available
+      update.available && !ctx.gap                                  // that page has the button itself
         ? button(t(T.update, { version: update.latest }), () => AD.app.run('update'), { kind: 'tint', disabled: lost }) : null,
       button('', () => AD.app.run('refresh'), {
         key: 'refresh', kind: 'icon', icon: 'refresh', busy: checking,
@@ -136,9 +136,10 @@
     return drawn === undefined ? last[place] || [] : [drawn].flat(Infinity).filter(Boolean);
   }
 
+  // A page without readings (none yet, first run) has nothing to keep when the app is lost: then that is all it says.
   function page(ctx) {
-    if (ctx.state) return AD.app.part('page', ctx) || null;
-    if (ctx.connection === 'ok') return null;
+    const instead = ctx.state ? AD.app.part('page', ctx) || null : null;
+    if (ctx.connection === 'ok' || (ctx.state && !instead)) return instead;
     const lost = own(ctx.needs.items[0]);
     return blocked(ctx.connection === 'offline' ? { ...lost, detail: AD.copy.problem.appDownDetail } : lost);
   }

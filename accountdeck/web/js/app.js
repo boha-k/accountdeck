@@ -184,7 +184,8 @@
    *   device      … which is a Linked Mac seen from the Main Mac: its entry, for the summary; else null
    *   own         a Linked Mac looking at itself: its lists show the Main Mac's accounts too
    *   connection  'ok', 'offline' (the app doesn't answer), 'signin' (signed out) or 'closed' (you quit it from here)
-   *   linkDown    a Linked Mac that can't reach its Main Mac
+   *   linkDown    a Linked Mac that can't ask its Main Mac for anything
+   *   gap         … and you look at that Main Mac, because the two run versions that can't talk: one sentence is the page
    *   old         what you see is not live: the card is drained
    *   readOnly    another AccountDeck holds the sign-ins
    *   off         old or readOnly: every button that changes something on that Mac is off
@@ -209,13 +210,14 @@
     const state = remote ? theirs.get(mac.ref) || null : mine;
     const lost = connection !== 'ok';
     const linkDown = link.role === 'linked' && !link.remote_actions;
+    const gap = remote && (link.connection || {}).state === 'update_needed';
     const old = lost || (remote && linkDown);
     const now = clockNow();
     const heard = lost ? AD.api.heard && (AD.api.heard + clockOffset) / 1000 : old ? (link.connection || {}).heard_at : device ? device.heard_at : now / 1000;
     const apps = state && !device ? appsOf(state) : [];
     const target = remote ? mac.ref : null;
     return {
-      state, mine, mac, me, macs, device, old, linkDown, connection, apps, now,
+      state, mine, mac, me, macs, device, old, linkDown, gap, connection, apps, now,
       main: link.role === 'main' ? me.name : (link.main || {}).name || null,
       linked: macs.length > 0,
       away: !mac.this,
@@ -257,8 +259,9 @@
   /** Draw a part of the page. region: 'needs', 'deck', 'list' (the three places of the page), 'page' (all of it, in place
    * of those three), 'picker', 'line' (the words under the Mac's name) or 'title' (the window's).
    * `draw(ctx)` answers new nodes every time (for 'line' {text, tone, icon}, for 'title' a text), or null for nothing. It
-   * is called after every change and at every tick of the clock, never without a state. `when(ctx)` limits it to some
-   * views: the last one registered whose `when` holds draws, else the last one without `when`. */
+   * is called after every change and at every tick of the clock, never without a state (only the picker and the title are
+   * drawn while the Mac you look at hasn't answered yet). `when(ctx)` limits it to some views: the last one registered
+   * whose `when` holds draws, else the last one without `when`. */
   function view(region, { name = region, when = null, draw: drawIt }) {
     views[region] = [...(views[region] || []), { name, when, draw: drawIt }];
     later();
@@ -273,7 +276,7 @@
   }
 
   /** Be told after every drawing: for what isn't on the page (the tab's icon, notifications). `tell(ctx)`; ctx.state is a
-   * new object only when a new state came. */
+   * new object only when a new state came, and null until there is one. */
   function watch(name, tell) {
     watchers.push({ name, tell });
     later();
