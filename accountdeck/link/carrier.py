@@ -17,8 +17,12 @@ from __future__ import annotations
 
 import abc
 import collections
+from collections.abc import Callable, Iterable
 import contextlib
 from dataclasses import dataclass
+import errno
+import heapq
+import itertools
 import json
 import os
 from pathlib import Path
@@ -129,6 +133,10 @@ class Carrier(abc.ABC):
 
 # ---- the shared folder ----
 TEMPORARY_AGE = 3600.0                   # a temporary file this old was left by a write that never finished
+LINK_JSON_MAX = 4096                     # link.json holds some 50 bytes: {"api": 1, "group": "<32 hex>"}
+FOLDER_FETCH_MAX = 64                    # one fetch reads at most so many notes (a full link's inbox has 34)...
+FOLDER_FETCH_BYTES = 16 * NOTE_MAX       # ... and so many bytes, 4 MiB; what is left comes with the next fetch
+FOLDER_LOOK_MAX = 100_000                # names one fetch looks at: a link's folder holds some dozens
 _TEMPORARY = re.compile(r"\.tmp-[0-9a-f]{16}")
 
 
@@ -141,43 +149,48 @@ class FolderCarrier(Carrier):
     The folder must be there, with a link.json that names this group; only `create_group` makes it. A chosen folder
     that is missing (a disk not mounted, a sync service signed out) is "unreachable" and never made up: a note left in
     it would reach nobody. Files keep the folder's usual permissions, because the other Mac may use another account;
-    what is in them is sealed."""
+    what is in them is sealed.
+
+    Whoever can write to the folder is not trusted either (§4.12, §10). The link's folder and its slots/ are opened as
+    folders and never followed when they are links: notes would be written into, and old temporary files deleted from,
+    some other folder of this Mac's. link.json and the notes are never followed, never waited for when they are pipes,
+    and read only up to their limits. One fetch reads at most FOLDER_FETCH_MAX notes and FOLDER_FETCH_BYTES, the
+    oldest first; the rest come with the next one. It looks at FOLDER_LOOK_MAX names at most (past them, notes wait
+    until the folder has fewer files), and remembers a name only while its file is there. `senders`, when given, is
+    called once a fetch for the Macs this one may hear from (its peers and open invites): a file of anybody else is then
+    passed over unread and nothing of it is kept, so the files of strangers delay no note. What such a folder can still
+    do is what any carrier can: hold notes back, or answer "protocol"."""
     kind = "folder"
 
-    def __init__(self, root: Path, group: str, mac: str):
+    def __init__(self, root: Path, group: str, mac: str, *, senders: Callable[[], Iterable[str]] | None = None):
         super().__init__(group, mac)
         self.root = Path(root)
         self.folder = self.root / link_folder(group)
-        self._slots = self.folder / "slots"
+        self.senders = senders
         self._mine = re.compile(rf"({HEX32.pattern}|{INVITE_MEMBER.pattern})~{mac}~({'|'.join(SLOTS)})\.note")
         self._seen: dict[str, tuple] = {}        # file name -> its (st_ino, st_size, st_mtime_ns) when last read
         self._version = 0
 
     def put(self, recipient, slot, note):
         self._check(recipient, slot, note)
-        with self._working():
-            self._find()
-            self._slots.mkdir(exist_ok=True)
-            self._write(self._slots / f"{self.mac}~{recipient}~{slot}.note", note)
+        with self._working(), self._opened(make_slots=True) as slots:
+            _write(slots, slots, f"{self.mac}~{recipient}~{slot}.note", note)
 
     def fetch(self, wait):
         if self._closed.is_set():
             return []
-        with self._working():
-            self._find()
-            try:
-                entries = list(os.scandir(self._slots))
-            except FileNotFoundError:
+        with self._working(), self._opened() as slots:
+            if slots is None:
                 return []                        # nobody has written yet, or the empty folder was not synced
-            found, failed = [], None
-            for entry in entries:
+            changed, failed = self._changed(slots)
+            found, size = [], 0
+            for _when, name, sender, slot, length in changed:
+                if size + length > FOLDER_FETCH_BYTES:
+                    break
+                size += length
                 try:
-                    if match := self._mine.fullmatch(entry.name):
-                        if (read := self._read(entry)) is not None:
-                            found.append((read[0], match[1], match[2], read[1]))
-                    elif _TEMPORARY.fullmatch(entry.name):
-                        if entry.stat(follow_symlinks=False).st_mtime < time.time() - TEMPORARY_AGE:
-                            os.unlink(entry)
+                    if (read := self._read(slots, name)) is not None:
+                        found.append((read[0], sender, slot, read[1]))
                 except FileNotFoundError:
                     pass                         # replaced or removed since it was listed: the next fetch sees it
                 except OSError as exc:
@@ -192,21 +205,27 @@ class FolderCarrier(Carrier):
 
     def health(self):
         def probe():
-            with self._working():
-                self._find()
+            with self._working(), self._opened():
+                pass
         return self._measured(probe)
 
     def close(self):
         self._closed.set()
 
     def create_group(self, setup_token):
-        with self._working():
-            if not self.folder.is_dir():
-                self.folder.mkdir()              # not its parents: the chosen folder has to be there
-            self._slots.mkdir(exist_ok=True)
-            if not (self.folder / "link.json").exists():
-                self._write(self.folder / "link.json", json.dumps({"api": 1, "group": self.group}).encode())
-            self._find()
+        with self._working(), contextlib.ExitStack() as opened:
+            root = _open_folder(opened, self.root)                   # it has to be there: it is not made
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(self.folder.name, dir_fd=root)
+            folder = _open_folder(opened, self.folder.name, root)
+            with contextlib.suppress(FileExistsError):
+                os.mkdir("slots", dir_fd=folder)
+            slots = _open_folder(opened, "slots", folder)
+            try:
+                os.stat("link.json", dir_fd=folder, follow_symlinks=False)
+            except FileNotFoundError:
+                _write(slots, folder, "link.json", json.dumps({"api": 1, "group": self.group}).encode())
+            self._find(folder)
 
     # Who is in the link is decided by the keys alone here: whoever can open the folder can write into it.
     def add_member(self, mac, token_sha256, *, invite, ttl):
@@ -218,58 +237,143 @@ class FolderCarrier(Carrier):
     def delete_group(self):
         """Leaves the files: they are sealed, and the last note may still have to reach a Mac that is asleep."""
 
-    def _find(self):
-        """Makes sure the folder is this link's. Raises OSError when it cannot be read."""
+    @contextlib.contextmanager
+    def _opened(self, *, make_slots=False):
+        """The link's slots/ as an open folder, after its link.json was found to be this link's; None while there is
+        none, unless `make_slots` makes one. The chosen folder may be a link, as the owner chose it; inside it nothing
+        is followed."""
+        with contextlib.ExitStack() as opened:
+            folder = _open_folder(opened, self.folder.name, _open_folder(opened, self.root))
+            self._find(folder)
+            if make_slots:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir("slots", dir_fd=folder)
+            try:
+                slots = _open_folder(opened, "slots", folder)
+            except FileNotFoundError:
+                if make_slots:
+                    raise
+                slots = None
+            yield slots
+
+    def _find(self, folder):
+        """Makes sure the open folder is this link's: its link.json names this group. Raises OSError when that cannot
+        be read; RecursionError, from nesting deeper than this thread's stack, is a link.json that isn't one."""
         try:
-            made = json.loads((self.folder / "link.json").read_bytes())
-        except ValueError:
+            _info, text = _small_file(folder, "link.json", LINK_JSON_MAX)
+            made = json.loads(text) if text is not None and len(text) <= LINK_JSON_MAX else None
+        except OSError as exc:
+            if exc.errno != errno.ELOOP:
+                raise
+            made = None                          # a link
+        except (ValueError, RecursionError):
             made = None
         if not isinstance(made, dict) or made.get("api") != 1 or made.get("group") != self.group:
             raise CarrierError("protocol")
 
-    def _write(self, path, data):
-        temporary = self._slots / f".tmp-{secrets.token_hex(8)}"
-        try:
-            with open(temporary, "xb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    def _changed(self, slots):
+        """([(st_mtime_ns, name, sender, slot, size)] of the FOLDER_FETCH_MAX oldest notes for this Mac that changed
+        since they were last read, oldest first; the last OSError or None). Deletes the temporary files older than
+        TEMPORARY_AGE, and forgets the names whose files are gone, and those of senders it may not hear from: made-up
+        ones are not kept for good."""
+        there, failed = set(), []
+        heard = None if self.senders is None else frozenset(self.senders())
 
-    def _read(self, entry):
-        """(st_mtime_ns, note) of a file that changed since it was last read, else None."""
-        info = entry.stat(follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or self._seen.get(entry.name) == _signature(info):
-            return None
-        # Others write here too: should the file have become a link or a pipe by now, it is not followed or waited for.
-        with open(os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            sound = 0 < info.st_size <= NOTE_MAX
-            note = stream.read(NOTE_MAX + 1) if sound else b""
-        if sound and len(note) != info.st_size:
+        def changed(listing):
+            for entry in itertools.islice(listing, FOLDER_LOOK_MAX):
+                try:
+                    if (match := self._mine.fullmatch(entry.name)) and (heard is None or match[1] in heard):
+                        info = entry.stat(follow_symlinks=False)
+                        there.add(entry.name)
+                        if not stat.S_ISREG(info.st_mode) or self._seen.get(entry.name) == _signature(info):
+                            continue
+                        if 0 < info.st_size <= NOTE_MAX:
+                            yield info.st_mtime_ns, entry.name, match[1], match[2], info.st_size
+                        else:
+                            self._seen[entry.name] = _signature(info)    # empty or too large: passed over unread
+                    elif _TEMPORARY.fullmatch(entry.name):
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode) and info.st_mtime < time.time() - TEMPORARY_AGE:
+                            os.unlink(entry.name, dir_fd=slots)
+                except FileNotFoundError:
+                    pass                         # replaced or removed since it was listed: the next fetch sees it
+                except OSError as exc:
+                    failed.append(exc)
+        with os.scandir(slots) as listing:
+            oldest = heapq.nsmallest(FOLDER_FETCH_MAX, changed(listing))     # keeps no more than it returns
+        self._seen = {name: seen for name, seen in self._seen.items() if name in there}
+        return oldest, failed[-1] if failed else None
+
+    def _read(self, slots, name):
+        """(st_mtime_ns, note) of a note, else None. Others write here too: should the file have become a link or a
+        pipe since it was listed, it is not followed or waited for."""
+        info, note = _small_file(slots, name, NOTE_MAX)
+        if note is not None and len(note) != info.st_size:
             return None                          # a sync service is writing it in place: the next fetch reads it
-        self._seen[entry.name] = _signature(info)
-        return (info.st_mtime_ns, note) if sound else None
+        self._seen[name] = _signature(info)
+        return (info.st_mtime_ns, note) if note else None
 
     @contextlib.contextmanager
     def _working(self):
         """Logs one piece of work, and turns what went wrong with a file into "unreachable" (without its path)."""
         if self._closed.is_set():
             raise CarrierError("unreachable")
-        started, result, errno = time.monotonic(), "ok", None
+        started, result, number = time.monotonic(), "ok", None
         try:
             yield
         except CarrierError as exc:
             result = exc.kind
             raise
         except OSError as exc:
-            result, errno = "unreachable", exc.errno
+            result, number = "unreachable", exc.errno
             raise CarrierError("unreachable") from None
         finally:
             diagnostics.log("link.carrier", "debug" if result == "ok" else "info", kind=self.kind, result=result,
-                            status=None, errno=errno, ms=round((time.monotonic() - started) * 1000))
+                            status=None, errno=number, ms=round((time.monotonic() - started) * 1000))
+
+
+def _open_folder(opened, name, within=None):
+    """`name` opened as a folder until `opened` (an ExitStack) closes; inside the open folder `within`, when given, and
+    then never followed: whoever can write to the shared folder could make a folder of the link a link to another
+    folder of this Mac's. Such a link, or a file in the place of a folder, is "protocol"."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | (os.O_NOFOLLOW if within is not None else 0), dir_fd=within)
+    except OSError as exc:
+        if within is None or exc.errno not in (errno.ENOTDIR, errno.ELOOP):    # macOS says ENOTDIR for a link
+            raise
+        raise CarrierError("protocol") from None
+    opened.callback(os.close, fd)
+    return fd
+
+
+def _small_file(folder, name, limit):
+    """(its fstat, its bytes) of the file `name` in the open folder `folder`; the bytes are None unless it is a regular
+    file of at most `limit` bytes. A link is not followed (OSError ELOOP), and a pipe is never waited for."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return info, None
+        with open(fd, "rb", closefd=False) as stream:
+            return info, stream.read(limit + 1)
+    finally:
+        os.close(fd)
+
+
+def _write(folder, target, name, data):
+    """Writes `data` to a new temporary file in the open folder `folder`, flushes it to the disk and renames it onto
+    `name` in the open folder `target`: there whole or not at all."""
+    temporary = f".tmp-{secrets.token_hex(8)}"
+    try:
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666, dir_fd=folder),
+                  "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=target)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=folder)
 
 
 def _signature(info):

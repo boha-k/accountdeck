@@ -6,13 +6,17 @@ import os
 from pathlib import Path
 import secrets
 import tempfile
+import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from tests import helpers  # noqa: F401  (turns safe mode on)
 
-from accountdeck.link.carrier import CarrierError, FolderCarrier, MemoryCarrier, MemoryHub
+from accountdeck.link import carrier as carrier_module
+from accountdeck.link.carrier import (FOLDER_FETCH_BYTES, FOLDER_FETCH_MAX, LINK_JSON_MAX, CarrierError,
+                                      FolderCarrier, MemoryCarrier, MemoryHub)
 from accountdeck.link.protocol import NOTE_MAX
 
 GROUP, MAIN, PRO, AIR = "ab" * 16, "a1" * 16, "b2" * 16, "c3" * 16
@@ -131,6 +135,122 @@ class FolderCarrierTests(CarrierTestCase):
             self.assertEqual(self.refused(self.main.create_group, ""), "protocol")
         self.pro.close()
         self.assertEqual((self.pro.fetch(0), self.refused(self.pro.put, MAIN, "ctl", b"x")), ([], "unreachable"))
+
+    # Whoever can write to the shared folder (SECURITY-1 S6): none of it may hang AccountDeck, fill its memory, or
+    # reach outside the link's folder.
+    def test_link_json_is_read_as_a_note_is(self):
+        made, elsewhere = self.link / "link.json", self.root / "elsewhere.json"
+        elsewhere.write_bytes(made.read_bytes())                 # what a link would lead to passes as this link's
+        self.addCleanup(unblock, made)
+        calls = ((self.pro.fetch, 0), (self.main.put, PRO, "ctl", b"x"), (self.main.create_group, ""))
+        for kind in ("a pipe", "a link", "too long", "nested 100,000 deep"):
+            made.unlink()
+            if kind == "a pipe":
+                os.mkfifo(made)
+            elif kind == "a link":
+                made.symlink_to(elsewhere)
+            elif kind == "too long":
+                made.write_text(json.dumps({"api": 1, "group": GROUP, "more": "x" * LINK_JSON_MAX}))
+            else:
+                made.write_text("[" * 100_000 + "]" * 100_000)
+            for call in calls:
+                self.assertEqual(soon(self, *call), "protocol", (kind, call[0].__name__))
+            self.assertEqual(soon(self, self.pro.health)["detail"], "protocol", kind)
+        made.unlink()
+        made.write_bytes(elsewhere.read_bytes())
+        self.assertEqual(notes(self.pro), [])
+        # Nesting deeper than Python goes: no link.json within the limit does here, on a smaller stack one might.
+        with mock.patch.object(carrier_module, "json", SimpleNamespace(loads=mock.Mock(side_effect=RecursionError),
+                                                                dumps=json.dumps)):
+            for call in calls:
+                self.assertEqual(self.refused(*call), "protocol", call[0].__name__)
+            self.assertEqual(self.pro.health()["detail"], "protocol")
+
+    def test_no_folder_of_the_link_is_followed(self):
+        other = self.root / "another folder of this Mac's"
+        other.mkdir()
+        old = other / (".tmp-" + "0" * 16)
+        old.write_bytes(b"its owner's own file")
+        os.utime(old, (time.time() - 7200,) * 2)
+        (other / f"{MAIN}~{PRO}~ctl.note").write_bytes(b"not the link's")
+        there = sorted(other.iterdir())
+        self.slots.rmdir()
+        self.slots.symlink_to(other)
+        for call in ((self.main.put, PRO, "deck", b"x"), (self.pro.fetch, 0), (self.main.create_group, "")):
+            self.assertEqual(self.refused(*call), "protocol", call[0].__name__)
+        self.assertEqual(self.pro.health()["detail"], "protocol")
+        self.assertEqual(sorted(other.iterdir()), there)          # nothing written there, nothing deleted
+        self.slots.unlink()
+        self.slots.write_bytes(b"")                              # a file where the folder was
+        self.assertEqual(self.refused(self.pro.fetch, 0), "protocol")
+        self.slots.unlink()
+        self.link.rename(self.root / "moved")
+        self.link.symlink_to(self.root / "moved")                # the link's own folder
+        self.assertEqual(self.refused(self.main.put, PRO, "ctl", b"x"), "protocol")
+        self.link.unlink()
+        (self.root / "moved").rename(self.link)
+        self.main.put(PRO, "ctl", b"through the chosen folder")
+        chosen = Path(tempfile.mkdtemp(prefix="ad2-chosen-"))
+        self.addCleanup(os.rmdir, chosen)
+        (chosen / "Shared").symlink_to(self.root)                # the folder the owner chose may be a link
+        self.addCleanup((chosen / "Shared").unlink)
+        through = FolderCarrier(chosen / "Shared", GROUP, PRO)
+        self.assertEqual(notes(through), [(MAIN, "ctl", b"through the chosen folder")])
+
+    def test_one_fetch_reads_so_much_and_strangers_are_forgotten(self):
+        made_up = [self.slots / f"{secrets.token_hex(16)}~{PRO}~ctl.note" for _ in range(FOLDER_FETCH_MAX + 6)]
+        for path in made_up:
+            path.write_bytes(b"made up")
+        self.main.put(PRO, "deck", b"the real one")
+        # Told whom it may hear from, it reads nobody else's file: however many there are, they delay no note.
+        self.assertEqual(notes(FolderCarrier(self.root, GROUP, PRO, senders=lambda: {MAIN})),
+                         [(MAIN, "deck", b"the real one")])
+        given = [notes(self.pro) for _ in range(3)]
+        self.assertEqual([len(some) for some in given], [FOLDER_FETCH_MAX, 7, 0])
+        self.assertEqual(sum(some.count((MAIN, "deck", b"the real one")) for some in given), 1)
+        many = FOLDER_FETCH_BYTES // NOTE_MAX
+        large = [self.slots / f"{secrets.token_hex(16)}~{PRO}~deck.note" for _ in range(many + 2)]
+        for path in large:
+            path.write_bytes(bytes(NOTE_MAX))
+        self.assertEqual([len(notes(self.pro)) for _ in range(3)], [many, 2, 0])
+        self.assertEqual(len(self.pro._seen), len(made_up) + len(large) + 1)
+        for path in made_up + large:
+            path.unlink()
+        self.assertEqual(notes(self.pro), [])
+        self.assertEqual(list(self.pro._seen), [f"{MAIN}~{PRO}~deck.note"])      # forgotten with their files
+        # And it keeps nothing of one.
+        invite = "invite-" + "0" * 16
+        for sender in (AIR, invite, *(secrets.token_hex(16) for _ in range(20))):
+            (self.slots / f"{sender}~{PRO}~join.note").write_bytes(b"knock")
+        told = FolderCarrier(self.root, GROUP, PRO, senders=lambda: {MAIN, invite})
+        self.assertEqual(notes(told), [(MAIN, "deck", b"the real one"), (invite, "join", b"knock")])
+        self.assertEqual(sorted(told._seen), sorted([f"{MAIN}~{PRO}~deck.note", f"{invite}~{PRO}~join.note"]))
+        with mock.patch.object(carrier_module, "FOLDER_LOOK_MAX", 5):    # however many files a folder has
+            self.assertLessEqual(len(notes(FolderCarrier(self.root, GROUP, PRO))), 5)
+
+
+def soon(test, call, *args):
+    """What `call` answers, or the kind of its CarrierError, within 5 s; one that waits longer fails `test`."""
+    answered = []
+
+    def run():
+        try:
+            answered.append(call(*args))
+        except CarrierError as exc:
+            answered.append(exc.kind)
+    thread = threading.Thread(target=run, name="ad2-test-soon", daemon=True)
+    thread.start()
+    thread.join(5)
+    test.assertFalse(thread.is_alive(), f"{call.__name__} still waits")
+    return answered[0]
+
+
+def unblock(path):
+    """Ends a read that waits on the pipe at `path`, if one does: it finds the end of it."""
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+    except OSError:
+        pass
 
 
 class MemoryHubTests(CarrierTestCase):
