@@ -521,6 +521,13 @@ class TellingTests(RigTestCase):
         return [alert for alert in mac.engine.store.alerts(include_dismissed=True, limit=1000)
                 if alert["window"] == window]
 
+    @staticmethod
+    def notices(mac, kind):
+        state = mac.engine.snapshot()
+        assert contract.validate_state(state) == [], contract.validate_state(state)
+        return [(one["level"], one["provider"], one["args"], one["actions"]) for one in state["link"]["notice"]
+                if one["kind"] == kind]
+
     def test_a_swap_is_asked_for_once_a_minute_and_said_when_none_can_come(self):
         """§6.6 and P5's report, section 6: a link-borrow with `swap_for` while the deck offers one; nothing more while it
         is open; a refusal is the next telling's reason, and nobody's notice; with none to give, `swap_blocked` and the
@@ -601,6 +608,103 @@ class TellingTests(RigTestCase):
         gap, = self.windows(main, "version_gap")
         self.assertEqual(gap["title"], "Update AccountDeck on Main")
         self.assertIn(__version__, gap["message"])
+
+    def test_sign_ins_that_did_not_work_are_said_on_both_macs(self):
+        """§7.2: the Main Mac's mark on a Linked Mac is its notice `unusable` there, and the deck it sends that Mac says
+        it: no pick, each account's lend_block, and the same notice. Try Again on the Main Mac takes it away. On the
+        Linked Mac its own mark about the Main Mac is a notice too, and Try Again there takes it away first."""
+        rig, main, laptop, _work = self.linked()
+        spare, store = main.account(self.SPARE), main.link.store
+        tried = "cd" * 16
+        store.add_move(tried, kind="lend", provider="claude_cli", identity=spare["identity"], giver=main.id,
+                       receiver=laptop.id, epoch=store.next_epoch(), side="giver", state="freezing", main_id=spare["id"])
+        store.set_move(tried, "sent")
+        store.set_move(tried, "returned", reason="unusable")
+        laptop.link.store.add_move(tried, kind="lend", provider="claude_cli", identity=spare["identity"], giver=main.id,
+                                   receiver=laptop.id, epoch=1, side="receiver", state="declined", reason="unusable",
+                                   main_id=spare["id"])
+        store.note_peer(laptop.id, unusable={"claude_cli": main.engine.clock()})
+        said = {"from": "Main", "to": "Laptop", "label": spare["label"]}
+        self.assertEqual(self.notices(main, "unusable"), [("warn", "claude_cli", said, ["lend_again"])])
+        rig.pass_time(protocol.DECK_GAP)
+        main.engine.bump()
+        rig.run()
+        state, why = laptop.engine.snapshot(), words.lend_block("unusable", "claude_cli", "Main")
+        self.assertEqual(state["link"]["lend"]["claude_cli"], {"pick": None, "why": why})
+        self.assertEqual(next(one["lend_block"] for one in state["accounts"] if one["email"] == self.SPARE), why)
+        self.assertEqual(self.notices(laptop, "unusable"), [("warn", "claude_cli", said, ["lend_again"])])
+        ref = next(one["ref"] for one in main.engine.snapshot()["link"]["macs"] if one["name"] == "Laptop")
+        main.engine.action("link-lend-again", {"mac": ref, "provider": "claude_cli"})
+        self.assertEqual(self.notices(main, "unusable"), [])
+        rig.pass_time(protocol.DECK_GAP)
+        main.engine.bump()
+        rig.run()
+        self.assertEqual(self.notices(laptop, "unusable"), [])
+        self.assertNotEqual(laptop.engine.snapshot()["link"]["lend"]["claude_cli"]["why"], why)
+        laptop.link.store.note_peer(main.id, unusable={"claude_cli": laptop.engine.clock()})    # Laptop's, on Main
+        laptop.engine.bump()
+        self.assertEqual(self.notices(laptop, "unusable"), [("warn", "claude_cli", {
+            "from": "Laptop", "to": "Main", "label": words.AN_ACCOUNT}, ["lend_again"])])
+        with mock.patch.object(laptop.link, "remote", return_value={"queued": True, "request": "rq_0"}) as asked:
+            laptop.engine.action("link-borrow", {"provider": "claude_cli", "again": True})
+        asked.assert_called_once_with("link-borrow", {"provider": "claude_cli", "again": True})
+        self.assertEqual(self.notices(laptop, "unusable"), [])
+
+    def test_a_swap_that_is_done_is_said_for_ten_minutes(self):
+        """§6.6 S5, §8.1, §8.3: once the old account of a swap is back on the Main Mac, the alert `swapped` once and the
+        notice `swap` for SWAP_NOTICE, until it is put away."""
+        rig, main, laptop, work = self.linked()
+        spare, store = main.account(self.SPARE), laptop.link.store
+        rig.pass_time(protocol.DECK_GAP)                # a deck that has Spare
+        main.engine.bump()
+        rig.run()
+        take, back = "ef" * 16, "12" * 16
+        store.add_move(take, kind="lend", provider="claude_cli", identity=spare["identity"], giver=main.id,
+                       receiver=laptop.id, epoch=store.next_epoch(), side="receiver", state="taking",
+                       main_id=spare["id"], swap_for=main.account(work)["id"])
+        store.set_move(take, "took")
+        self.assertEqual(self.notices(laptop, "swap"), [])           # the old one isn't back yet
+        store.add_move(back, kind="return", provider="claude_cli", identity=work.identity, giver=laptop.id,
+                       receiver=main.id, epoch=store.next_epoch(), side="giver", state="freezing",
+                       main_id=main.account(work)["id"])
+        store.set_move(back, "sent")
+        store.set_move(back, "took")
+        for _ in range(2):
+            laptop.link._tell_swaps(laptop.engine.clock())
+        told, = self.windows(laptop, "swapped")
+        self.assertEqual(told["title"], f"Swapped {main.account(work)['label']} for {spare['label']}")
+        self.assertEqual(self.notices(laptop, "swap"), [("info", "claude_cli", {
+            "main": "Main", "old": main.account(work)["label"], "new": spare["label"]}, ["dismiss"])])
+        self.assertEqual(laptop.link._swaps(laptop.engine.clock() + service_module.SWAP_NOTICE + 1), [])
+        self.assertEqual(laptop.engine.action("link-dismiss", {"kind": "swap"}), {})
+        self.assertEqual(self.notices(laptop, "swap"), [])
+        self.assertEqual(self.notices(main, "swap"), [])
+
+
+class TickTests(RigTestCase):
+    """LinkService.tick: each part runs whatever the one before it raised, as the engine's own parts do."""
+    service = LinkService
+
+    def test_a_part_that_fails_stops_no_other(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        rig.run()
+        with mock.patch.object(service_module.merge_module, "step", side_effect=AttributeError("queue")), \
+                mock.patch.object(laptop.link, "_tell_silence") as silence, \
+                mock.patch.object(laptop.link, "_show_requests") as requests, \
+                mock.patch.object(service_module.diagnostics, "log_exception") as logged:
+            for _ in range(3):
+                laptop.link.tick(laptop.engine.clock(), None)
+        self.assertEqual((silence.call_count, requests.call_count), (3, 3))
+        failed = [(call.args[0], call.kwargs["part"], type(call.args[1])) for call in logged.call_args_list
+                  if call.args[0] == "link.tick_failed"]
+        self.assertEqual(failed, [("link.tick_failed", "merge", AttributeError)])      # once until it runs again
+        with mock.patch.object(service_module.merge_module, "step", side_effect=AssertionError("loud")), \
+                mock.patch.object(laptop.link, "_show_requests") as requests:
+            with self.assertRaises(AssertionError):     # safe mode: loud, once the other parts have run
+                laptop.link.tick(laptop.engine.clock(), None)
+        requests.assert_called_once()
 
 
 class EngineAskTests(RigTestCase):

@@ -59,6 +59,8 @@ BROUGHT_FLAG = "brought"
 # read or a keychain dialog ends with the process. How many dropped reasons `dropped` keeps, for the tests and doctor.
 STOP_WAIT = 10.0
 DELIVER_NOTICE = 10.0                   # a delivery open this long is shown (§8.1 `deliver`)
+SWAP_NOTICE = 600.0                     # a swap that is done is said this long (§8.1 `swap`)
+PART_RELOG = 60                         # a part of `tick` that fails at every tick is logged again this often
 DROPPED_KEPT = 100
 DECK_KEEP_EVERY = 60.0              # a Linked Mac stores the deck it shows at most this often (link_meta `deck`, §3.1)
 # Requests from afar (§5.3). An entry of `link.requests` stays LATE_FOR after REQUEST_TTL, saying it wasn't confirmed.
@@ -203,6 +205,7 @@ class LinkService:
         self.removing = {}                  # the Main Mac: removals from afar until they are done, by account id
         self._act, self._act_wake = None, threading.Event()
         self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
+        self._parts_failing = {}            # `tick`: each part that failed, and at how many ticks in a row
         # §7.3: which Mac shows each alert as a notification. §6.6, a Linked Mac's swaps: a cli_auto.SwapNeed for each
         # app, (when, what the Main Mac said or None for no answer) of the last swap that came to nothing, and the args
         # of the notice `keeping`.
@@ -363,16 +366,42 @@ class LinkService:
         """Once per engine tick: the moves' idle counting and automatic returns (Moves.tick), the merge's next step
         (merge.step), a changed deck. `machine` is the tick's ProcessSet (sessions decide "in use", §6.10). A Mac
         without a link has nothing to do, unless a copy is waiting for its owner or a login waits to go back into its
-        app after a link's end (§6.11, F3, C5). Nothing before `recover` is through, nor while an item is newer."""
+        app after a link's end (§6.11, F3, C5). Nothing before `recover` is through, nor while an item is newer. Each
+        part runs whatever the one before it raised (`_part`)."""
         if not self.ready or self.newer:
             return
+        loud = []
         if self.copied or self.role != "standalone" or self.store.all_meta().get("resume"):
-            self.moves.tick(now, machine)
+            self._part(loud, "moves", self.moves.tick, now, machine)
             if self.role == "linked":
-                merge_module.step(self, now, machine)
+                self._part(loud, "merge", merge_module.step, self, now, machine)
         if self.role != "standalone":
-            self._tell_silence(now)
-        if self.requests or self._asked_shown:         # a request turned late or went: the state says so
+            self._part(loud, "silence", self._tell_silence, now)
+        if self.role == "linked":
+            self._part(loud, "swaps", self._tell_swaps, now)
+        self._part(loud, "requests", self._show_requests)
+        if loud:                        # in safe mode and the demo an AssertionError stays loud, as in Engine._phase
+            raise loud[0]
+
+    def _part(self, loud, name, step, *args):
+        """One part of `tick`. What it raises is logged with its type, when it first fails and every PART_RELOG ticks
+        after, and the next part runs all the same, as Engine._phase does for the engine's own parts. An AssertionError
+        goes in `loud` in safe mode and the demo, for the end of the tick."""
+        try:
+            step(*args)
+        except Exception as exc:        # noqa: BLE001 - one part's fault must not stop the others
+            count = self._parts_failing[name] = self._parts_failing.get(name, 0) + 1
+            if count == 1 or count % PART_RELOG == 0:
+                diagnostics.log_exception("link.tick_failed", exc, part=name, count=count)
+            if isinstance(exc, AssertionError) and (safe_mode() or getattr(self.engine, "mode", None) == "demo"):
+                loud.append(exc)
+        else:
+            if self._parts_failing.pop(name, None) is not None:
+                diagnostics.log("link.tick_recovered", part=name)
+
+    def _show_requests(self):
+        """A request turned late or went: the state says so (`link.requests`)."""
+        if self.requests or self._asked_shown:
             shown = [(one["ref"], one["late"]) for one in self._asked_of_main()]
             if shown != self._asked_shown:
                 self._asked_shown = shown
@@ -640,7 +669,7 @@ class LinkService:
             return "update"
         if not reachable:
             return "unreachable"
-        return "unusable" if main is not None and app in (main["info"].get("unusable") or {}) else None
+        return "unusable" if main is not None and app in self._marked_here() else None
 
     def _must_update(self, state):
         """On a Linked Mac whose connection is `update_needed`: the name of the Mac with the older AccountDeck (§4.8),
@@ -672,6 +701,51 @@ class LinkService:
                          "actions": ["forget"] if unknown and move["giver"] == me and (
                              now - since >= protocol.FORGET_AFTER) else []})
         return rows
+
+    def _unusable(self, role, now, app, giver, taker):
+        """The notice `unusable` (§7.2): sign-ins of `app` from the Mac `giver` didn't work on the Mac `taker`, each a
+        (ref, name). Its label is the account of the newest move between the two that ended so."""
+        me, label = self.store.meta("mac"), words.AN_ACCOUNT
+        for move in reversed(self.store.moves(peer=taker[0] if giver[0] == me else giver[0])):
+            if (move["giver"], move["receiver"], move["provider"], move["reason"]) == (giver[0], taker[0], app,
+                                                                                       "unusable"):
+                label = self._account_of(app, move["identity"], move["main_id"])[1]
+                break
+        return words.notice("unusable", role=role, me=self.name(), now=now, provider=app,
+                            **{"from": giver[1], "to": taker[1], "label": label})
+
+    def _marked_here(self):
+        """A Linked Mac: the apps whose sign-ins from its Main Mac didn't work here. The mark is the Main Mac's; its deck
+        says it (`macs[].unusable`, §7.2)."""
+        me, deck = self.store.meta("mac"), self.deck if isinstance(self.deck, dict) else {}
+        entry = next((one for one in deck.get("macs") or () if isinstance(one, dict) and one.get("mac") == me), {})
+        return {app for app in entry.get("unusable") or () if app in protocol.LINK_PROVIDERS}
+
+    def _swaps(self, now):
+        """A Linked Mac's swaps whose old account is back on the Main Mac (§6.6 S5), for SWAP_NOTICE: [(when, the take
+        of the new account, the return of the old one)]."""
+        moves, found = self.store.moves(), []
+        for take in moves:
+            if (take["kind"], take["side"], take["state"]) != ("lend", "receiver", "took") or not take["swap_for"]:
+                continue
+            back = next((one for one in reversed(moves) if (one["kind"], one["side"], one["state"]) == (
+                "return", "giver", "took") and one["main_id"] == take["swap_for"] and one["created"] >= take["created"]),
+                None)
+            if back is not None and back["closed"] is not None and 0 <= now - back["closed"] <= SWAP_NOTICE:
+                found.append((back["closed"], take, back))
+        return found
+
+    def _tell_swaps(self, now):
+        """The alert `swapped` once for each swap whose old account is back (§8.3)."""
+        there = self.store.meta("main") or ""
+        told = (self.store.peer(there) or {"info": {}})["info"].get("swap_told") or 0
+        for when, take, back in sorted(self._swaps(now), key=lambda one: one[0]):
+            if when > told:
+                self.store.note_peer(there, swap_told=when)
+                told = when
+                key, new = self._account_of(take["provider"], take["identity"], take["main_id"])
+                self.alert("swapped", account=key, provider=take["provider"], main=self.main_name() or words.THE_MAIN,
+                           old=self._account_of(back["provider"], back["identity"], back["main_id"])[1], new=new)
 
     def _account_of(self, provider, identity, main_id=None):
         """(the id of an account in this Mac's own state, or None; its label there)."""
@@ -715,8 +789,25 @@ class LinkService:
                 if claimed:
                     found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
                                               labels=claimed))
+                for app in protocol.LINK_PROVIDERS:     # sign-ins of an app from here didn't work there (§7.2)
+                    if app in (peer["info"].get("unusable") or {}):
+                        found.append(self._unusable(role, now, app, (self.store.meta("mac"), name),
+                                                    (peer["mac"], peer["name"])))
         else:
-            me = self.store.meta("mac")
+            me, there = self.store.meta("mac"), self.store.meta("main") or ""
+            theirs, mine = self._marked_here(), (self.store.peer(there) or {"info": {}})["info"].get("unusable") or {}
+            for app in protocol.LINK_PROVIDERS:         # one for each app: the Main Mac's mark on this Mac first (§7.2)
+                if app in theirs:
+                    found.append(self._unusable(role, now, app, (there, main), (me, name)))
+                elif app in mine:
+                    found.append(self._unusable(role, now, app, (me, name), (there, main)))
+            seen = (self.store.peer(there) or {"info": {}})["info"].get("swap_seen") or 0
+            for when, take, back in self._swaps(now):    # a swap that is done (§6.6 S5)
+                if when > seen:
+                    key, new = self._account_of(take["provider"], take["identity"], take["main_id"])
+                    found.append(words.notice("swap", role=role, me=name, now=now, provider=take["provider"],
+                                              account=key, main=main, new=new, old=self._account_of(
+                                                  back["provider"], back["identity"], back["main_id"])[1]))
             for link in self.store.accounts():
                 if link["holder"] == me and link["recall"] is not None and link["status"] in ("held", "kept"):
                     key, label = self._account_of(link["provider"], link["identity"])
@@ -1483,6 +1574,8 @@ class LinkService:
             raise DeckError("Choose Claude Code or Codex.", "invalid")
         theirs = {mine: key for key, mine in deck_module.state_ids(self.engine, self.deck).items()}
         request = {"provider": provider, **({"again": True} if body.get("again") is True else {})}
+        if request.get("again"):            # Try Again: this Mac's own mark about the Main Mac goes first (§7.2)
+            self.moves.try_again(self.store.meta("main"), provider)
         for name in ("account", "swap_for"):
             if body.get(name) is not None:
                 if body[name] not in theirs:
@@ -1674,6 +1767,8 @@ class LinkService:
                 if any(gone is None for gone in claimed.values()):
                     self.store.note_peer(peer["mac"], claimed={ref: now if gone is None else gone
                                                                for ref, gone in claimed.items()})
+        elif kind == "swap" and self.role == "linked":
+            self.store.note_peer(self.store.meta("main"), swap_seen=now)
         elif kind == "removed":
             left = self.store.meta("left")
             if self.role == "standalone" and isinstance(left, dict) and left.get("why") == "removed":
@@ -2602,10 +2697,11 @@ class LinkService:
         return refs
 
     def deliver(self, provider, record, *, discard):
-        """A sign-in just made on a Linked Mac (Add, Sign In Again): cli_accounts.py, accounts.py and switch_codex.py
-        call this when `role` is "linked", and Moves.deliver decides (§6.5). It goes to the Main Mac, {"move": <id>}, or
-        it replaces this Mac's own copy of an account held here, {"kept": True}. `discard` is the caller's clean-up of
-        the sign-in folder; it is called once the sign-in is stored."""
+        """A sign-in just made here (Add, Sign In Again): cli_accounts.py, accounts.py and switch_codex.py call this
+        through core.placing_link, on a Linked Mac and on the Main Mac too (its own Add of a lent account, §0A A11 point
+        7), and Moves.deliver decides (§6.5). It is saved here, {"kept": <id>} (None: it wasn't new), or it waits sealed
+        or was put away, {"move": <id>, "message": <text>}. `discard` is the caller's clean-up of the sign-in folder; it
+        is called once the sign-in is stored."""
         return self.moves.deliver(provider, record, discard=discard)
 
     def giving(self):

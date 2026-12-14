@@ -83,6 +83,7 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
     enriched = {account["id"]: account for account in state["accounts"]}
     rows = {row["id"]: row for row in engine.store.accounts()}
     held, marks, claimed = link.moves_say("codex_held", set()), link.brought(), _claimed(link)
+    marked = _marked(link, mac)                     # sign-ins of these apps from here didn't work there (§7.2)
     accounts = []
     for account in raw["accounts"]:
         row = rows.get(account["id"])
@@ -93,7 +94,8 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
             one["claude_ref"] = protocol.account_ref("claude", f"{row['identity']}|{row['org']}")
         if account["provider"] in protocol.LINK_PROVIDERS:
             one["link"] = _account_link(link, row, enriched.get(account["id"], account), me=me, to=to, mac=mac, now=now,
-                                        held=held, brought=marks.get(account["id"]), claimed=claimed)
+                                        held=held, brought=marks.get(account["id"]), claimed=claimed,
+                                        marked=marked)
             holder = one["link"]["holder"]
             said = next((held for held in link.said.get(holder, ()) if (held["provider"], held["identity"]) == (
                 row["provider"], row["identity"])), None) if holder not in (None, me) else None
@@ -121,6 +123,9 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
     alerts = [{**alert, "for": aimed.get(alert["id"], me)} for alert in sent]
     lend = {}
     for provider in protocol.LINK_PROVIDERS:
+        if provider in marked:                      # no pick until the owner says Try Again (§7.2)
+            lend[provider] = {"pick": None, "why": words.lend_block("unusable", provider, link.name())}
+            continue
         has = {key for key, row in rows.items() if row["provider"] == provider and _there(link, row, mac)}
         pick, why = cli_policy.lend_pick(provider, state["accounts"], state["settings"], now, held=held, has=has,
                                          to=to, no_answer=link.moves_say("silent", False, provider))
@@ -184,8 +189,9 @@ def _timeless(account, now):
     return one
 
 
-def _account_link(link, row, account, *, me, to, mac, now, held, brought, claimed):
-    """`link` of one Claude Code or Codex account in the deck for Linked Mac `mac` (§5.1)."""
+def _account_link(link, row, account, *, me, to, mac, now, held, brought, claimed, marked=frozenset()):
+    """`link` of one Claude Code or Codex account in the deck for Linked Mac `mac` (§5.1). `marked`: the apps whose
+    sign-ins from here didn't work on that Mac (§7.2)."""
     provider, identity = row["provider"], row["identity"]
     ref, known = protocol.account_ref(provider, identity), link.store.account(provider, identity)
     if known is None:                               # a row the link never moved: the Main Mac's while it works
@@ -199,7 +205,8 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
     if move is not None and move["kind"] != "retire":
         status = "unknown" if now - (move["updated"] or move["created"] or now) >= protocol.UNKNOWN_AFTER else "moving"
     waits = isinstance(brought, dict) and not brought.get("accepted")
-    block = "accept" if waits and brought.get("mac") != to else cli_policy.lend_block(account, now, held=held)
+    block = "unusable" if provider in marked else "accept" if waits and brought.get("mac") != to else (
+        cli_policy.lend_block(account, now, held=held))
     return {"ref": ref, "holder": holder, "status": status, "epoch": epoch,
             "sure": None if move is not None else link.sure(holder, mac), "dead": link.dead(ref), "keep": keep,
             "recall": recall, "returns_at": returns_at(link, provider, identity, holder, me, keep, recall),
@@ -245,8 +252,14 @@ def _macs(link, me):
                  link.store.account(one["provider"], one["identity"]) or {}).get("holder") == peer["mac"]]
         macs.append({"mac": peer["mac"], "name": peer["name"], "role": "linked", "kind": peer["info"].get("kind"),
                      "app": peer["app"], "heard": peer["heard"], "there": link.there(peer["mac"]),
-                     "holds": holds[:protocol.LIST_MAX]})
+                     "holds": holds[:protocol.LIST_MAX], "unusable": sorted(_marked(link, peer["mac"]))})
     return macs[:protocol.MACS_MAX]
+
+
+def _marked(link, mac):
+    """The apps whose sign-ins from this Mac didn't work on Mac `mac`: its peer `info.unusable` (§7.2)."""
+    peer = link.store.peer(mac) if mac else None
+    return {app for app in ((peer or {}).get("info") or {}).get("unusable") or () if app in protocol.LINK_PROVIDERS}
 
 
 def merge_deck(raw: dict, deck: dict | None, link, *, now=None) -> dict:
