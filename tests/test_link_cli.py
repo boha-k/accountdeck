@@ -16,7 +16,7 @@ import urllib.error
 import tests.helpers  # noqa: F401  (safe mode before accountdeck loads)
 
 import run
-from accountdeck import demo, fixtures
+from accountdeck import demo, diagnostics, fixtures
 from accountdeck.config import Paths
 from accountdeck.link import pairing
 from accountdeck.server import Server
@@ -33,6 +33,7 @@ class LinkCommandCase(unittest.TestCase):
         AccountDeck's does."""
         temp = tempfile.TemporaryDirectory(prefix="ad2-link-cli-")
         self.addCleanup(temp.cleanup)
+        self.addCleanup(diagnostics.close)      # the demo's log is in that folder: later tests must not write to it
         self.engine = demo.build_demo(Path(temp.name) / "demo", scenario, fixtures.BASE_NOW, start=False, inline=True)
         self.addCleanup(self.engine.stop)
         server = Server(("127.0.0.1", 0), self.engine)
