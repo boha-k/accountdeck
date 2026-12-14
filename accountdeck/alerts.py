@@ -17,7 +17,7 @@ real money, which nobody would notice asleep (`spent` from half the monthly limi
 
 Linked Macs (SPEC §7.1): the Main Mac also speaks for the accounts a Linked Mac has (`lent`), from the readings that
 Mac reports. A Linked Mac says nothing about those (`elsewhere`) nor about the accounts of the deck, and has the kind
-`link` for what the link does (`link_alert`).
+`link` for what the link does (`link_alert`). A Mac that was set up as a copy of another one says that once (`copied`).
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ import math
 from . import rules
 from .cli_policy import back_when, considered, same_window
 from .core import is_frozen
+from .link.protocol import LINK_PROVIDERS
 from .notify import OF_ONE_MAC, in_quiet_hours
 from .rules import _WEEKDAYS, STRIP_MIN_USED, _is_num, clock_text, countdown_text
 from .usage import title
@@ -70,9 +71,10 @@ LEVELS = {"low": "warning", "limit_reached": "warning", "reset_confirmed": "good
 # together has one key, "told", the time of the last heads-up. runway is
 # keyed "warning" / "critical" and maps to the refill the alert named (0 for none), credits by account to
 # the amount last announced (a baseline: `spent`), credits_told to when; on_credits by account, the episode.
-# report holds "down" for as long as Claude's answers do not tell the limits, and "kind|<kind>" for good.
+# report holds "down" for as long as Claude's answers do not tell the limits, and "kind|<kind>" for good. copied has one
+# key, "told", for as long as the owner of a copied Mac has not decided.
 GROUPS = ("low", "limit", "refill", "soon", "suggest", "use_it", "cred", "login", "runway", "credits", "credits_told",
-          "on_credits", "report", "together")
+          "on_credits", "report", "together", "copied")
 CYCLE_GROUPS = ("refill", "soon", "suggest", "use_it")
 
 
@@ -394,6 +396,19 @@ class _Run:
             self.alerts.append(_alert("credential_expired", None, None, f"{len(group)} sign-ins end {when}",
                                       f"{names}. Renew them in one go in AccountDeck.", self.now))
 
+    def copied(self, link):
+        """`link`, the state's, says that this data was copied from another Mac and that its owner has not decided yet
+        what becomes of the sign-ins (the notice `copied`): told once. It waits out the quiet period, in which Claude
+        Code and Codex are signed out here, and the quiet hours."""
+        if self.quiet:
+            return
+        if (link.get("connection") or {}).get("state") != "copied":
+            self.latches["copied"].clear()
+        elif not self.quiet_hours() and self.arm("copied", "told"):
+            args = next((notice["args"] for notice in link.get("notice") or () if notice["kind"] == "copied"),
+                        {"mac": None})
+            self.alerts.append(link_alert("copied", self.now, **args))
+
     def told(self, key, stage):
         """True when the `stage` alert of the account's current login was raised already."""
         ends, at = self.logins.get(key), self.latches["login"].get(f"{key}|{stage}")
@@ -592,7 +607,8 @@ class _Run:
 
     def forget(self, accounts):
         """Drops the latches of removed accounts and of cycles that ended long ago."""
-        self.latches = {group: {key: at for key, at in latch.items() if (group in ("runway", "report", "together") or key.split("|")[0] in accounts)
+        self.latches = {group: {key: at for key, at in latch.items()
+                                if (group in ("runway", "report", "together", "copied") or key.split("|")[0] in accounts)
                                 and (group not in CYCLE_GROUPS or self.now - at <= KEEP)}
                         for group, latch in self.latches.items()}
 
@@ -622,7 +638,7 @@ class AlertEngine:
         # A Linked Mac leaves what it has from the Main Mac, and the accounts of the deck, to the Main Mac.
         current = {key: a for key, a in saved.items() if key not in elsewhere and not a.get("remote")}
         theirs = [a for key, a in saved.items() if key not in current]
-        linked = (state.get("link") or {}).get("role") == "linked"
+        link = state.get("link") or {}
         terminal = (state.get("providers") or {}).get("claude_cli") or {}
         auto = terminal.get("autoswitch") or {}
         heir = next((row["label"] for row in auto.get("next_up") or () if not row.get("skip")), None) \
@@ -635,8 +651,9 @@ class AlertEngine:
         run.together(current.values())
         if not any(a["active"] and a["provider"] == "claude_cli" for a in theirs):      # else the pool is the Main Mac's
             run.runway(terminal.get("runway"))
-        if not linked:
+        if link.get("role") != "linked":
             run.usage_report(report)
+        run.copied(link)
         # Last: merged notifications lead with the newest alert, and this is money. Once for each person: a Claude
         # Desktop row here of an account of the Main Mac spends the same.
         people = {(a.get("email") or "").casefold() for a in theirs} - {""}
@@ -779,6 +796,20 @@ def _by_hand(label, main, outcome, **_):
             else f"It goes to {main} {once}.")
 
 
+def _copied_title(mac, **_):
+    return f"This AccountDeck was copied from {mac or 'another Mac'}"
+
+
+def _copied(mac, signed_in=(), **_):
+    """With the args of the link's notice `copied`: `mac` is None when nothing here knows that Mac's name, `signed_in` the
+    apps that still have a sign-in that came along (Codex while it runs, or one that can't be saved)."""
+    out = [APP_NAMES[app] for app in LINK_PROVIDERS if app not in signed_in]
+    signed_out = f", and {_names(out)} {'are' if len(out) > 1 else 'is'} signed out" if out else ""
+    return _said(f"The sign-ins from {mac or 'that Mac'} are off here{signed_out}.",
+                 *(f"{APP_NAMES[app]} is still signed in with a sign-in that came along." for app in signed_in),
+                 "Open AccountDeck to choose what to do.")
+
+
 # window -> (level, title, message): the words, or what makes them. `label`, `old`, `new`, `uses`, `names` and `labels`
 # are accounts by their labels (the last two lists); `me`, `main`, `mac`, `other`, `holder` and `giver` Macs by their
 # names; `minutes` is the setting link_return_minutes, `age` and `days` the time since a Mac was heard (seconds, days).
@@ -803,6 +834,8 @@ LINK = {
                       "It was not used."),
     "by_hand": ("info", "{label} was signed in by hand on {me}", _by_hand),
     "put_away": ("info", "{label} is signed in already", "{mac} is using {label}, so the new sign-in was put away."),
+    # SPEC §0A A15, point 5. Not raised by the service: `_Run.copied` does it, from the state.
+    "copied": ("warning", _copied_title, _copied),
 }
 
 

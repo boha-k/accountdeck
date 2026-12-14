@@ -325,6 +325,29 @@ class AlertTests(RoleTestCase):
         found, latches = self.raised(before, (night, 0, 49, False), (NOW - HOUR, 90, 49, False), (NOW, 90, 49, False))
         self.assertEqual((found, latches["limit"]), ([[]] * 4, {}))
 
+    def test_a_copied_mac_says_so_once_and_not_in_the_quiet_hours(self):
+        copy = {"connection": {"state": "copied"},
+                "notice": [{"kind": "copied", "args": {"mac": "Mac Studio", "signed_in": []}}]}
+        unlinked = {"connection": {"state": "off"}, "notice": []}
+
+        def told(started, *steps, latches=None):
+            engine, found = alerts.AlertEngine(started=started), []
+            for at, link in steps:
+                new, latches = engine.evaluate(None, {"link": link, "settings": {"quiet_hours": [22, 8]}}, latches, at,
+                                               tz=dt.timezone.utc)
+                found.append([alert["window"] for alert in new])
+            return found, latches
+        # Not at the start itself: Claude Code and Codex are being signed out then.
+        self.assertEqual(told(NOW, (NOW, copy), (NOW + 120, copy), (NOW + 180, copy))[0], [[], ["copied"], []])
+        night = NOW - 5 * HOUR
+        found, latches = told(night, (night, copy), (night + HOUR, copy), (NOW, copy), (NOW + 60, copy))
+        self.assertEqual(found, [[], [], ["copied"], []])
+        # Nor after a restart, whose first states may not know it yet; a copy made after this one was settled is news.
+        found, latches = told(NOW + HOUR, (NOW + HOUR, unlinked), (NOW + 2 * HOUR, copy), (NOW + 3 * HOUR, unlinked),
+                              latches=latches)
+        self.assertEqual((found, latches["copied"]), ([[], [], []], {}))
+        self.assertEqual(told(night, (night, copy), (NOW, unlinked))[0], [[], []])          # settled during the night
+
     def test_each_alert_of_the_link_has_its_level_and_only_five_alerts_pass_quiet_hours(self):
         words = {"me": "MacBook Pro", "main": "Mac Studio", "mac": "MacBook Pro", "other": "Mac Studio",
                  "holder": "Mac Studio", "giver": "Mac Studio", "label": "Work", "old": "Work", "new": "Home",
@@ -335,7 +358,7 @@ class AlertTests(RoleTestCase):
             "moved_here": "info", "took_one": "info", "went_back": "good", "swapped": "info", "swap_blocked": "critical",
             "link_down": "warning", "mac_quiet": "warning", "delivered": "good", "version_gap": "warning",
             "unusable": "warning", "ghost": "info", "restored": "warning", "claimed": "warning",
-            "wrong_account": "warning", "by_hand": "info", "put_away": "info"})
+            "wrong_account": "warning", "by_hand": "info", "put_away": "info", "copied": "warning"})
         self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
             "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
         self.assertEqual(alerts.link_alert("swap_blocked", NOW, **{**words, "leave": "out", "pays": True})["message"],
@@ -344,6 +367,13 @@ class AlertTests(RoleTestCase):
         self.assertEqual((link["claimed"]["title"], link["claimed"]["message"]), (
             "MacBook Pro says it has Work", "Mac Studio put its own sign-in for it away. If that’s wrong, remove "
             "MacBook Pro in Settings › Macs."))
+        self.assertEqual((link["copied"]["title"], link["copied"]["message"]), (
+            "This AccountDeck was copied from MacBook Pro", "The sign-ins from MacBook Pro are off here, and Claude Code and "
+            "Codex are signed out. Open AccountDeck to choose what to do."))
+        nameless = alerts.link_alert("copied", NOW, mac=None, signed_in=["codex"])
+        self.assertEqual((nameless["title"], nameless["message"]), (
+            "This AccountDeck was copied from another Mac", "The sign-ins from that Mac are off here, and Claude Code is "
+            "signed out. Codex is still signed in with a sign-in that came along. Open AccountDeck to choose what to do."))
         unknown = [alerts.link_alert(window, NOW, **{**words, "holder": None, "other": None})
                    for window in ("ghost", "restored")]
         self.assertNotIn("None", " ".join(alert["message"] for alert in (*link.values(), *unknown)))
