@@ -3,6 +3,7 @@ code, and that nothing changed, reflected, meant for another Mac or made to unpa
 
 The vectors below were made from the spec's tables by a separate script, not by crypto.py. One that fails means the
 format changed: Macs on the version before could no longer read this one's notes."""
+from dataclasses import replace
 import hashlib
 import os
 import time
@@ -56,7 +57,12 @@ INVITE_TEXT = (
     "AD2LINK1-040EBSF5WQJYBSF5WQJYBSF5WQJYA1R70W3GE1R70XANANANANANANANANANANANANANANANANANANANANANANANANANB8D1M6GT38D1M6"
     "GT38D1M6GT38BV9T89QFKZZS2C8SD2401QTR4EWDC9FMRYZ5SF0ZVMH4PB1XSZ2CG40G73CK0GYAZCKGFYA051SN628Z49TS8A07PQX0PAQA37GXY220"
     "000006PJEJ000G208039M78X3GECX2YBVJCNP62Y9ECNW62VBGDHJJWX35EDT6JNS470")
-CODE = "8H3F-WXV4"
+# PRO joins INVITE, or the same invite for a shared folder, with nonce 61.. against 62.. and the secret X4T2.
+IN_FOLDER = replace(INVITE, carrier={"kind": "folder", "name": "AccountDeck2 Link e5e5e5e5"})
+PAIRINGS = ((INVITE, "5d09c5c3061f5ae2dd3251ce316d0994170ade9d738551b1b86669864f1fa5f6", "W95W-X4T2",
+             "bcd6a3582cfb90481dce706205e5adf722ac2fc6341b34aab2d69981f3a849cc"),
+            (IN_FOLDER, "1ad863e25887d6a9fd7c0ee122436960291d631fcfeadd0d3b63496f494f87fb", "B7MX-X4T2",
+             "37ce935b28cc3c535f27cef9f9b86f036fd534cc5512fe9b317ab1cbc43516fc"))
 
 
 def note_key(sender=MAIN, recipient=PRO, group=GROUP):
@@ -230,8 +236,7 @@ class InviteTests(CryptoTestCase):
         wrapped = "\n  ".join(INVITE_TEXT[i:i + 64] for i in range(0, len(INVITE_TEXT), 64)).lower()
         for text in (INVITE_TEXT, wrapped, INVITE_TEXT[:9] + INVITE_TEXT[9:].replace("0", "O").replace("1", "l")):
             self.assertEqual(crypto.decode_invite(text, now=self.NOW), INVITE)
-        folder = Invite(**{**vars(INVITE), "carrier": {"kind": "folder", "name": "AccountDeck2 Link e5e5e5e5"}})
-        self.assertEqual(crypto.decode_invite(crypto.encode_invite(folder), now=self.NOW), folder)
+        self.assertEqual(crypto.decode_invite(crypto.encode_invite(IN_FOLDER), now=self.NOW), IN_FOLDER)
 
     def test_a_miscopied_expired_or_newer_invite_is_refused(self):
         for at in range(len(INVITE_TEXT)):
@@ -245,6 +250,16 @@ class InviteTests(CryptoTestCase):
         raw = crypto._from_crockford(INVITE_TEXT[9:])[:-4]
         for changed in (b"\2" + raw[1:], raw[:1] + b"\1" + raw[2:]):     # a later version, a flag this build lacks
             self.refused(lambda: crypto.decode_invite(self.text(changed), now=self.NOW), "version")
+        self.assertEqual(int.from_bytes(raw[138:146], "big"), INVITE.expires)
+        for expires, reads in ((2 ** 64 - 1, False), (2 ** 53 + 1, False), (2 ** 64 - 2048, True)):
+            changed = self.text(raw[:138] + expires.to_bytes(8, "big") + raw[146:])
+            if reads:                               # what was read gives back the same bytes: the code covers them
+                self.assertEqual(crypto.encode_invite(crypto.decode_invite(changed, now=self.NOW)), changed)
+            else:
+                self.refused(lambda: crypto.decode_invite(changed, now=self.NOW), "checksum")
+        for name in ("invite_token", "main_x25519", "main_ed25519"):
+            with self.subTest(name), self.assertRaises(ValueError):     # never cut or filled up to fit
+                crypto.encode_invite(replace(INVITE, **{name: b"x" * 31}))
 
     @staticmethod
     def text(raw):
@@ -279,28 +294,70 @@ class InviteTests(CryptoTestCase):
 
 
 class PairingCodeTests(CryptoTestCase):
+    """The code's checked and secret part, and the proof that the secret one was typed there (§4.7, §0A A8)."""
     NEW, SHOWN = b"\x61" * 32, b"\x62" * 32
 
-    def code(self, invite=INVITE, joiner=PRO, nonce_new=NEW, nonce_main=SHOWN, commit=None):
+    def seen(self, invite=INVITE, joiner=PRO, commit=None, **changed):
+        """What the two Macs saw of a join, as pairing_code and pairing_proof take it."""
+        commit = commit or crypto.commitment(self.NEW)
         transcript = crypto.pair_transcript(invite, new_mac=joiner.mac, new_x25519=joiner.x25519_public,
-                                            new_ed25519=joiner.ed25519_public, commit=commit or crypto.commitment(self.NEW))
-        return crypto.pairing_code(nonce_new=nonce_new, nonce_main=nonce_main, invite_token=invite.invite_token,
-                                   transcript=transcript)
+                                            new_ed25519=joiner.ed25519_public, commit=commit)
+        return {"nonce_new": self.NEW, "nonce_main": self.SHOWN, "invite_token": invite.invite_token,
+                "transcript": transcript, "secret": "X4T2", **changed}
 
-    def test_the_code_depends_on_everything_the_two_macs_saw(self):
-        self.assertEqual(self.code(), CODE)
-        self.assertRegex(CODE, protocol.CODE)
-        codes = [CODE, self.code(nonce_new=b"\x63" * 32), self.code(nonce_main=b"\x63" * 32), self.code(joiner=AIR),
-                 self.code(commit="00" * 32)]
+    def test_the_agreed_bytes(self):
+        for invite, transcript, code, proof in PAIRINGS:
+            seen = self.seen(invite)
+            self.assertEqual((seen["transcript"].hex(), crypto.pairing_code(**seen)), (transcript, code))
+            self.assertRegex(code, protocol.CODE)
+            for own, other in ((MAIN, PRO), (PRO, MAIN)):    # each from its own half of the agreement
+                self.assertEqual(crypto.pairing_proof(own, other.x25519_public, **seen).hex(), proof)
+
+    def test_the_code_and_the_proof_depend_on_everything_the_two_macs_saw(self):
+        seen = [self.seen(), self.seen(commit="00" * 32), self.seen(nonce_new=b"\x63" * 32),
+                self.seen(nonce_main=b"\x63" * 32), self.seen(invite_token=b"\x56" * 32), self.seen(secret="X4T3")]
+        seen += [self.seen(joiner=Identity(mac.mac, x.x25519, e.ed25519)) for mac, x, e in (
+            (AIR, PRO, PRO), (PRO, AIR, PRO), (PRO, PRO, AIR))]
         for name, value in (("group", OTHER_GROUP), ("invite_id", "08" * 8), ("invite_token", b"\x56" * 32),
-                            ("main_mac", AIR.mac), ("main_x25519", AIR.x25519_public), ("main_ed25519", AIR.ed25519_public)):
+                            ("main_mac", AIR.mac), ("main_x25519", AIR.x25519_public),
+                            ("main_ed25519", AIR.ed25519_public), ("expires", INVITE.expires + 1),
+                            ("pv", (1, 2)), ("pv", (2, 2)),
+                            ("carrier", {"kind": "relay", "url": "https://relay.example.test:8443"}),
+                            ("carrier", IN_FOLDER.carrier)):
             # An invite changed on purpose, its checksum made right again, still reads...
-            changed = Invite(**{**vars(INVITE), name: value})
+            changed = replace(INVITE, **{name: value})
             self.assertEqual(crypto.decode_invite(crypto.encode_invite(changed), now=INVITE.expires - 1), changed)
-            codes.append(self.code(changed))                 # ... and gives the new Mac another code than the Main Mac's
-        self.assertEqual(len(set(codes)), len(codes))
+            seen.append(self.seen(changed))                  # ... and gives the new Mac another code than the Main Mac
+        self.assertEqual(len({crypto.pairing_code(**one)[:4] for one in seen}), len(seen))      # the checked part alone
+        proofs = {crypto.pairing_proof(MAIN, PRO.x25519_public, **one) for one in seen}
+        # Nor does it help to know all of that: the proof takes the private key of one of the two Macs.
+        proofs |= {crypto.pairing_proof(AIR, other.x25519_public, **self.seen()) for other in (MAIN, PRO)}
+        self.assertEqual(len(proofs), len(seen) + 2)
         with self.assertRaises(ValueError):                  # 31 + 33 bytes must never read as 32 + 32
             crypto.pair_transcript(INVITE, new_mac=PRO.mac, new_x25519=b"x" * 31, new_ed25519=b"e" * 33, commit="00" * 32)
+
+    def test_any_changed_byte_of_the_invite_gives_another_code(self):
+        """At least the bytes from the group to the expiry still read when changed, but for the four of a group that its
+        folder's name repeats."""
+        for invite, at_least in ((INVITE, 144), (IN_FOLDER, 140)):
+            raw = crypto._from_crockford(crypto.encode_invite(invite)[9:])[:-4]
+            code, read = crypto.pairing_code(**self.seen(invite)), 0
+            for at in range(len(raw)):
+                text = InviteTests.text(raw[:at] + bytes([raw[at] ^ 1]) + raw[at + 1:])
+                try:
+                    changed = crypto.decode_invite(text, now=0)
+                except LinkCryptoError:
+                    continue                                 # no invite any more
+                read += 1
+                self.assertNotEqual(crypto.pairing_code(**self.seen(changed))[:4], code[:4])
+            self.assertGreaterEqual(read, at_least)
+
+    def test_the_secret_part_is_drawn_anew_each_time(self):
+        drawn = [crypto.new_code_secret() for _ in range(400)]
+        places = list(zip(*drawn, strict=True))
+        self.assertEqual([len(set(place)) > 24 for place in places], [True] * 4)       # of 32, in each of four places
+        for secret in drawn:
+            self.assertRegex(crypto.pairing_code(**self.seen(secret=secret)), protocol.CODE)
 
     def test_a_typed_code_is_read_kindly(self):
         for typed in ("8H3F-WXV4", "8h3fwxv4", " 8H3F - WXV4 ", "8h3f wxv4\n"):

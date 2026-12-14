@@ -8,8 +8,10 @@ Keys (§4.2), all HKDF-SHA256 (input keying material; salt; info):
     invite's relay token   invite_token; group; INVITE_RELAY_INFO
     sign-in key K_s        X25519(eph_priv, otk_pub); move id (16 bytes);
                            SIGNIN_INFO + giver + receiver + otk_id + epoch (8 bytes big-endian)
-    pairing code (5 bytes) nonce_new + nonce_main (2 x 32 bytes); invite_token; CODE_INFO + transcript
-Ids go into infos as raw bytes (16 for Macs, groups and moves, 8 for one-time keys and invites).
+    pairing code (5 bytes) nonce_new + nonce_main (2 x 32 bytes); invite_token; CODE_INFO + transcript + secret
+    proof of the code      X25519(main, new) + nonce_new + nonce_main; invite_token; PROOF_INFO + transcript + secret
+Ids go into infos as raw bytes (16 for Macs, groups and moves, 8 for one-time keys and invites), the secret as its four
+characters.
 The join key comes from the invite token alone: the Main Mac cannot compute one that needs the new Mac's public key,
 which is inside the note the key seals. That is enough. Only the two Macs have the token (the relay gets a value derived
 from it, never the token), the join notes carry no secret, and what proves who joined is the pairing code, not this key.
@@ -46,7 +48,8 @@ JOIN_INFO = b"AD2 link join v1"
 INVITE_RELAY_INFO = b"AD2 link invite relay v1"
 SIGNIN_INFO = b"AD2 link signin v1"
 CODE_INFO = b"AD2 link code v1"
-PAIR_TRANSCRIPT = b"AD2 link pair v1"          # transcript = SHA-256(PAIR_TRANSCRIPT + group + ... + commit), §4.7
+PROOF_INFO = b"AD2 link proof v1"
+PAIR_TRANSCRIPT = b"AD2 link pair v1"          # transcript = SHA-256(PAIR_TRANSCRIPT + invite + ... + commit), §4.7
 SIGNATURE_CONTEXT = b"AD2 link sig v1"
 SIGNIN_AAD = b"AD2S"                           # aad of a sealed sign-in: SIGNIN_AAD + move id + otk id + epoch (8 BE)
 INVITE_VERSION = 1
@@ -358,13 +361,21 @@ def link_folder(group: str) -> str:
 def encode_invite(invite: Invite) -> str:
     """protocol.INVITE_PREFIX + upper-case Crockford base32 (no padding) of the invite's bytes (§4.6), checksum
     included."""
+    raw = _invite_bytes(invite)
+    return protocol.INVITE_PREFIX + _to_crockford(raw + _check_bytes(raw))
+
+
+def _invite_bytes(invite: Invite) -> bytes:
+    """All that an invite says (§4.6), without the checksum. The pairing code covers these bytes, so every field is in
+    them, and an invite that was read gives back exactly the ones it was read from."""
+    if any(len(value) != KEY_SIZE for value in (invite.invite_token, invite.main_x25519, invite.main_ed25519)):
+        raise ValueError("A token and a public key are 32 bytes.")          # struct would cut or fill up in silence
     kind = invite.carrier["kind"]
     number = next(number for number, name in INVITE_CARRIERS.items() if name == kind)
     text = invite.carrier["url" if kind == "relay" else "name"].encode("utf-8")
-    raw = _INVITE.pack(INVITE_VERSION, 0, _raw(invite.group), _raw(invite.invite_id, 8), invite.invite_token,
-                       _raw(invite.main_mac), invite.main_x25519, invite.main_ed25519, int(invite.expires),
-                       *invite.pv, number, len(text)) + text
-    return protocol.INVITE_PREFIX + _to_crockford(raw + _check_bytes(raw))
+    return _INVITE.pack(INVITE_VERSION, 0, _raw(invite.group), _raw(invite.invite_id, 8), invite.invite_token,
+                        _raw(invite.main_mac), invite.main_x25519, invite.main_ed25519, int(invite.expires),
+                        *invite.pv, number, len(text)) + text
 
 
 def decode_invite(text: str, *, now: float) -> Invite:
@@ -387,7 +398,7 @@ def decode_invite(text: str, *, now: float) -> Invite:
         raise LinkCryptoError(NEWER_INVITE, "version")
     place = raw[_INVITE.size:-_CHECK_SIZE]
     carrier = _invite_carrier(INVITE_CARRIERS[number], place, group.hex()) if len(place) == size else None
-    if carrier is None or not 1 <= pv_min <= pv_max:
+    if carrier is None or not 1 <= pv_min <= pv_max or int(float(expires)) != expires:      # no time a Mac writes
         raise LinkCryptoError(DAMAGED_INVITE, "checksum")
     if now >= expires:
         raise LinkCryptoError(EXPIRED_INVITE, "expired")
@@ -433,27 +444,49 @@ def _from_crockford(text: str) -> bytes | None:
     return (number >> spare).to_bytes(len(text) * 5 // 8, "big")
 
 
-# ---- the pairing code (§4.7) ----
+# ---- the pairing code (§4.7, §0A A8) ----
+# The code has two parts, and each protects one Mac. The checked part, its first four characters, is computed from all
+# that both Macs saw: the Main Mac lets in nobody who saw something else. The secret part, the last four, is the new
+# Mac's own, shown on its screen and never sent: the Main Mac's welcome proves that it was typed there, and the new Mac
+# links to nobody who can't prove it. Each is 20 bits, which stop single guesses but no search, so neither may ever be
+# tried twice without the owner: pairing.py sees to that.
 
 def commitment(nonce: bytes) -> str:
     """What the new Mac sends of its nonce before it sees the Main Mac's: its SHA-256, as hex."""
     return hashlib.sha256(nonce).hexdigest()
 
 
+def new_code_secret() -> str:
+    """The secret part of a new Mac's code: 20 random bits. They leave that Mac on its screen only."""
+    return _to_crockford(os.urandom(5))[:4]
+
+
 def pair_transcript(invite: Invite, *, new_mac: str, new_x25519: bytes, new_ed25519: bytes, commit: str) -> bytes:
-    """Who pairs with whom: both Macs' ids and public keys, the invite and the new Mac's commitment (32 bytes). Each Mac
-    makes it from what it saw itself, so someone between them who changed any of it gets two different codes."""
-    if any(len(key) != KEY_SIZE for key in (invite.main_x25519, invite.main_ed25519, new_x25519, new_ed25519)):
-        raise ValueError("A public key is 32 bytes.")       # joined without separators: every part has one size
-    return hashlib.sha256(PAIR_TRANSCRIPT + _raw(invite.group) + _raw(invite.invite_id, 8) + _raw(invite.main_mac)
-                          + invite.main_x25519 + invite.main_ed25519 + _raw(new_mac) + new_x25519 + new_ed25519
+    """Who pairs with whom, and how (32 bytes): the whole invite, so also the relay's address, the expiry and the
+    protocol versions, then the new Mac's id, public keys and commitment. Each Mac makes it from what it saw itself, so
+    whoever changed any of it on its way gets two different codes."""
+    if len(new_x25519) != KEY_SIZE or len(new_ed25519) != KEY_SIZE:
+        raise ValueError("A public key is 32 bytes.")       # joined without separators: every part has a known size
+    return hashlib.sha256(PAIR_TRANSCRIPT + _invite_bytes(invite) + _raw(new_mac) + new_x25519 + new_ed25519
                           + _raw(commit, 32)).digest()
 
 
-def pairing_code(*, nonce_new: bytes, nonce_main: bytes, invite_token: bytes, transcript: bytes) -> str:
-    """The 8-character code "ABCD-EFGH" (40 bits of HKDF, Crockford base32) both Macs show or ask for (§4.7)."""
-    code = _to_crockford(_hkdf(nonce_new + nonce_main, salt=invite_token, info=CODE_INFO + transcript, size=5))
-    return f"{code[:4]}-{code[4:]}"
+def pairing_code(*, nonce_new: bytes, nonce_main: bytes, invite_token: bytes, transcript: bytes, secret: str) -> str:
+    """The code "ABCD-EFGH" the new Mac shows: the checked part (20 bits of HKDF), then the secret part. The Main Mac
+    makes it from the secret part that was typed there and compares all eight characters. The checked part is computed
+    over the secret part too: so a slip in either is noticed there, and nobody can tell from it which one was wrong."""
+    code = _to_crockford(_hkdf(nonce_new + nonce_main, salt=invite_token,
+                               info=CODE_INFO + transcript + secret.encode("ascii"), size=5))
+    return f"{code[:4]}-{secret}"
+
+
+def pairing_proof(own: Identity, peer_x25519: bytes, *, nonce_new: bytes, nonce_main: bytes, invite_token: bytes,
+                  transcript: bytes, secret: str) -> bytes:
+    """What the Main Mac's welcome carries to show that the secret part was typed there (32 bytes). Only the two Macs
+    can make it, not somebody who has the invite and every nonce, and it fits this one join only. Compared in constant
+    time by the caller."""
+    return _hkdf(_agree(own.x25519, peer_x25519) + nonce_new + nonce_main, salt=invite_token,
+                 info=PROOF_INFO + transcript + secret.encode("ascii"))
 
 
 def normalize_code(text: str) -> str:

@@ -1,13 +1,15 @@
 """Two Macs becoming one link (SPEC §4.6-4.7) and what each keeps in its keychain (§3.4, §0A A2).
 
-Pairing: both end with each other's keys; someone between them, or with a copy of the invite, does not get in; a step that
-fails is finished later or leaves nothing. Keyring: no secret reaches a command line, no note number repeats, and a data
-folder put back from a copy is told from a crash, with what each account must become.
+Pairing: both end with each other's keys; someone between them, or with a copy of the invite, does not get in; the new Mac
+does not link to somebody who put their own invite in the Main Mac's place; a step that fails is finished later or leaves
+nothing. Keyring: no secret reaches a command line, no note number repeats, and a data folder put back from a copy is
+told from a crash, with what each account must become.
 
 The Macs here are small stand-ins with only the names LinkService offers, over the real Store and the real keychain code;
 `security` runs in memory, except in the one test on a keychain file of its own. Most tests use a carrier of their own,
 which can fail at any step and shows what the relay would know; CarrierTests uses the real ones."""
 import base64
+from dataclasses import replace
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -176,7 +178,8 @@ class Mac:
         self.carrier, self.role = carrier, self.store.role()
 
     def raise_ledger(self):
-        self.store.bump_ledger()
+        if self.keyring.settled(self.store):
+            self.store.bump_ledger()
         self.keyring.record(self.store)
 
     def send_soon(self):
@@ -234,6 +237,11 @@ def pump(*macs):
 
 def b64(data):
     return base64.b64encode(data).decode()
+
+
+def wrong(text, at=0):
+    """A code, or a part of one, with the character at `at` wrong."""
+    return text[:at] + ("0" if text[at] != "0" else "1") + text[at + 1:]
 
 
 class LinkTestCase(SyntheticTestCase):
@@ -295,21 +303,22 @@ class PairingTests(LinkTestCase):
         for provider, identity in (("claude_cli", "u-1"), ("codex", "acct-1"), ("claude", "desk")):
             self.pro.deck.save_account(provider, identity, "Work", "work@example.test")
         self.pro.deck.update(self.pro.deck.save_account("codex", "acct-2", "Gone", "gone@example.test"), owner="moved")
-        with mock.patch.object(diagnostics, "log") as log:
+        with mock.patch.object(diagnostics, "log") as log, mock.patch.object(crypto, "new_code_secret", lambda: "X4T2"):
             started = time.perf_counter()
             text, code = self.to_code()
             self.assertEqual(self.main.view()["invite"], {"state": "code_needed", "expires_at": self.now + 900,
                                                           "tries_left": 5, "joiner": "MacBook Pro"})
-            self.assertEqual(self.pro.view()["join"], {"state": "show_code", "code": code,
+            self.assertEqual(self.pro.view()["join"], {"state": "show_code", "code": code, "main": "Mac Studio",
                                                        "text": "Enter this code on Mac Studio"})
             members = self.relay.groups[self.main.store.meta("group")]["members"]
             invite = crypto.decode_invite(text, now=self.now)
             joining, new = self.pro.pairing._joining, self.pro.identity()
-            self.assertEqual(code, crypto.pairing_code(         # over everything both sides must agree on
-                nonce_new=joining.nonce, nonce_main=self.main.pairing._invited.joiner.nonce_main,
-                invite_token=invite.invite_token, transcript=crypto.pair_transcript(
-                    invite, new_mac=new.mac, new_x25519=new.x25519_public, new_ed25519=new.ed25519_public,
-                    commit=crypto.commitment(joining.nonce))))
+            seen = {"nonce_new": joining.nonce, "nonce_main": self.main.pairing._invited.joiner.nonce_main,
+                    "invite_token": invite.invite_token, "transcript": crypto.pair_transcript(
+                        invite, new_mac=new.mac, new_x25519=new.x25519_public, new_ed25519=new.ed25519_public,
+                        commit=crypto.commitment(joining.nonce)), "secret": "X4T2"}
+            self.assertEqual(code, crypto.pairing_code(**seen))         # over everything both sides must agree on
+            self.assertEqual(joining.proof, crypto.pairing_proof(self.main.identity(), new.x25519_public, **seen))
             self.assertIn(f"invite-{invite.invite_id}", members)
             # The relay is never shown the invite's secret, not even hashed: it could test a guess of nothing else.
             self.assertNotIn(sha(invite.invite_token), str(members))
@@ -329,7 +338,7 @@ class PairingTests(LinkTestCase):
         for mac, role in ((self.main, "main"), (self.pro, "linked")):
             meta, doc = mac.store.all_meta(), mac.keyring.load()
             self.assertEqual((meta["group"], meta["role"], meta["main"], meta["carrier"], meta["ledger"], meta["status"]),
-                             (group, role, main.mac, RELAY, 1 if mac is self.pro else 2, "active"))
+                             (group, role, main.mac, RELAY, 1, "active"))
             self.assertEqual((doc.group, doc.role, doc.carrier, doc.mac), (group, role, RELAY, meta["mac"]))
             self.assertEqual((mac.keyring.load_ledger().ledger, list(mac.keyring.load_ledger().peers)),
                              (meta["ledger"], [peer["mac"] for peer in mac.store.peers()]))
@@ -340,15 +349,20 @@ class PairingTests(LinkTestCase):
         self.assertEqual(set(self.pro.keyring.load_ledger().held), {account_ref("claude_cli", "u-1"),
                                                                     account_ref("codex", "acct-1")})
         self.assertEqual(self.pro.view(), {"invite": None, "join": {
-            "state": "done", "code": None, "text": "Linked. This Mac now shows Mac Studio's deck."}})
+            "state": "done", "code": None, "main": "Mac Studio", "text": "Linked. This Mac now shows Mac Studio's deck."}})
         self.assertIn("auto_reset", self.pro.pairing.welcomed["settings"])
         self.assertNotIn("link_auto_borrow", self.pro.pairing.welcomed["settings"])              # each Mac's own
         self.assertEqual([[row["message"] for row in mac.deck.events()] for mac in (self.main, self.pro)],
                          [["Linked MacBook Pro."], ["Linked to Mac Studio."]])
         shown = repr((log.call_args_list, self.main.view(), self.pro.view(), self.main.pairing._closing, invite))
-        for secret in (text[9:60], code, code.replace("-", ""), main.mac, pro.mac, "MacBook", "Mac Studio"):
+        for secret in (text[9:60], code, code.replace("-", ""), "X4T2", main.mac, pro.mac, "MacBook", "Mac Studio"):
             self.assertNotIn(secret, repr(log.call_args_list))
         self.assertNotIn(invite.invite_token.hex(), shown)
+        for mac in (self.main, self.pro):               # the secret part is on one screen, and in no file
+            files = [path for path in mac.folder.rglob("*") if path.is_file()]
+            self.assertTrue(files)
+            for path in files:
+                self.assertNotIn(b"X4T2", path.read_bytes())
         carrier = self.pro.carrier
         self.pro.pairing.cancel_invite()                # puts the last line away, and nothing else
         self.assertEqual((self.pro.view()["join"], self.pro.carrier, carrier.closed), (None, carrier, False))
@@ -418,6 +432,150 @@ class PairingTests(LinkTestCase):
         relay.groups[invite.group]["slots"][identity.mac, f"invite-{invite.invite_id}", "welcome"] = (relay.version, note)
         joiner.turn()
 
+    def answer(self, identity, proof, **info):
+        """The payload of welcome step 2 from `identity`. `proof`: bytes, or whatever is put in its place."""
+        return {"step": 2, "settings": {}, "otk": self.main.moves.receive_key(), "return_minutes": 30,
+                "proof": b64(proof) if isinstance(proof, bytes) else proof, "main": {
+                    "mac": identity.mac, "name": "Mac Studio", "pv_range": [1, 1], "app": "2.4.0",
+                    "x25519": b64(identity.x25519_public), "ed25519": b64(identity.ed25519_public), **info}}
+
+    def not_linked(self, mac):
+        """`mac` is as it was before its join: nothing written, nothing open, nothing taken over from the other side."""
+        self.assertEqual((mac.role, mac.store.role(), mac.store.peers(), mac.store.accounts(), mac.carrier),
+                         ("standalone", "standalone", [], [], None))
+        self.assertEqual((mac.keyring.check(mac.store).data, mac.pairing.welcomed, mac.deck.events()), ("none", None, []))
+
+    def test_a_swapped_invite_no_longer_links_the_new_mac(self):
+        """Somebody puts their own invite in the place of the Main Mac's and answers the new Mac themselves. They know
+        all of that join but the secret part of the code, which only the new Mac's screen shows. With it they get in,
+        so it is all that stands between."""
+        self.main.pairing.setup(RELAY, SETUP)
+        self.main.pairing.invite()                                  # the real one, which never arrives
+        self.pro.deck.save_account("codex", "acct-1", "Work", "work@example.test")
+        thief = self.mac("Mac Studio")                              # calls itself like the Main Mac
+        thief.pairing.setup(RELAY, SETUP)
+        for knows in (False, True):
+            with mock.patch.object(crypto, "seal_note", wraps=crypto.seal_note) as sealed:
+                self.pro.pairing.join(thief.pairing.invite()["text"])
+                pump(self.main, thief, self.pro)
+                joining, new, code = self.pro.pairing._joining, self.pro.identity(), self.pro.view()["join"]["code"]
+                secret = code[5:] if knows else wrong(code[5:])
+                thief.pairing._link(thief.pairing._invited, thief.carrier, secret)      # no code was typed anywhere
+                pump(self.main, thief, self.pro)
+            sent = [call.kwargs["payload"] for call in sealed.call_args_list if call.args[0].mac == new.mac]
+            base = protocol.base(mac=new.mac, name="MacBook Pro", app=pairing.__version__)
+            self.assertEqual(sent[:2], [                            # none of it comes from the part it keeps to itself
+                {**base, "step": 1, "x25519": b64(new.x25519_public), "ed25519": b64(new.ed25519_public),
+                 "commit": crypto.commitment(joining.nonce), "token_sha256": sha(joining.relay_token), "pv_range": [1, 1]},
+                {**base, "step": 2, "nonce": b64(joining.nonce)}])
+            if knows:
+                self.assertEqual((self.pro.role, self.pro.store.meta("main")), ("linked", thief.identity().mac))
+                continue
+            self.assertEqual(len(sent), 2)                          # ... and it sent nothing else
+            self.assertEqual(self.pro.view()["join"], {
+                "state": "failed", "code": None, "main": "Mac Studio",
+                "text": "This Mac was not linked. The Mac that answered doesn't know the code shown here, so the invite "
+                        "is not from your Main Mac. Nothing about your accounts was sent. Make a new invite there and "
+                        "send it another way."})
+            self.not_linked(self.pro)
+            self.assertEqual(self.main.view()["invite"]["state"], "waiting")
+            self.refused("If it shows a code and this stays so", self.main.pairing.confirm, code)
+        self.assertEqual(self.main.store.peers(), [])
+
+    def test_the_new_mac_looks_at_one_answer(self):
+        """The part that protects it is 20 bits: whoever could send a second proof would go on until one fits."""
+        def receive(proof):
+            joining, main = self.pro.pairing._joining, self.main.identity()
+            self.seq = max(joining.seq, getattr(self, "seq", 0)) + 1
+            note = crypto.seal_note(main, joining.welcome_key, group=joining.invite.group, recipient=joining.identity.mac,
+                                    slot=4, seq=self.seq, payload={
+                                        **protocol.base(mac=main.mac, name="Mac Studio", app="2.4.0"),
+                                        **self.answer(main, proof)})
+            return self.pro.pairing.receive(crypto.read_header(note), note)
+
+        self.to_code()
+        right = self.pro.pairing._joining.proof
+        self.assertTrue(receive(bytes(32)))
+        self.assertFalse(receive(right))
+        self.not_linked(self.pro)
+        self.to_code()
+        with self.pro.pairing._acting:          # the right one came, an action is running: what comes after it ...
+            self.assertTrue(receive(self.pro.pairing._joining.proof))
+            receive(bytes(32))
+        self.pro.pairing.tick(self.now)         # ... changes nothing
+        self.assertEqual((self.pro.role, self.pro.view()["join"]["state"]), ("linked", "done"))
+
+    def test_an_answer_without_the_right_proof_ends_the_join(self):
+        """At once, whatever is there in its place, so that the owner is told instead of waiting."""
+        def answered(put):
+            self.to_code()
+            joining, main = self.pro.pairing._joining, self.main.identity()
+            self.seq, answer = joining.seq, self.answer(main, None)
+            answer["proof"] = put(joining.proof)
+            self.play_welcome(self.relay, joining.invite, main, self.pro, payload={
+                key: value for key, value in answer.items() if value != "nothing"})
+            self.assertIsNone(joining.welcome)
+            return self.pro.view()["join"]
+
+        for put in (lambda proof: "nothing", lambda proof: None, lambda proof: "no proof!", lambda proof: "\ud800",
+                    lambda proof: b64(proof)[:-4], lambda proof: b64(proof[:31]), lambda proof: b64(proof + b"x")):
+            self.assertIn("doesn't know the code", answered(put)["text"])
+            self.not_linked(self.pro)
+        for odd in ("", 5, True, ["x"], {"x": 1}):      # the check of every note may drop these: then nothing happens
+            self.assertIn(answered(lambda proof: odd)["state"], ("failed", "show_code"))
+            self.assertEqual((self.pro.role, self.pro.store.role()), ("standalone", "standalone"))
+
+    def test_a_proof_fits_one_join_only(self):
+        """The same invite, answered by the same Mac with the same nonce, and even the same secret part: the new Mac's
+        own keys and nonce are new, so what proved the one join proves nothing in the next."""
+        self.main.pairing.setup(RELAY, SETUP)
+        text, main, proofs = self.main.pairing.invite()["text"], self.main.identity(), []
+        with mock.patch.object(crypto, "new_code_secret", lambda: "X4T2"):
+            for _ in range(2):
+                self.pro.pairing.join(text)
+                joining = self.pro.pairing._joining
+                self.play_welcome(self.relay, joining.invite, main, self.pro, nonce=b"\1" * 32)
+                self.assertEqual(self.pro.view()["join"]["code"][5:], "X4T2")
+                proofs.append(joining.proof)
+                if len(proofs) == 1:
+                    self.pro.pairing.cancel_invite()
+        self.play_welcome(self.relay, joining.invite, main, self.pro, payload=self.answer(main, proofs[0]))
+        self.assertIn("doesn't know the code", self.pro.view()["join"]["text"])
+        self.not_linked(self.pro)
+
+    def test_one_wrong_character_anywhere_uses_a_try_and_tells_nothing(self):
+        for part in ((0, 1, 2, 3), (5, 6, 7, 8)):               # the checked part, the secret one
+            _text, code = self.to_code()
+            version, told = self.relay.version, set()
+            for left, at in zip((4, 3, 2, 1), part, strict=True):
+                with mock.patch.object(diagnostics, "log") as log:
+                    self.assertEqual(self.main.pairing.confirm(wrong(code, at)), {"ok": False, "tries_left": left})
+                told.add(repr(log.call_args_list).replace(f"tries={left}", ""))
+                pump(self.main, self.pro)
+            self.assertEqual((len(told), self.relay.version), (1, version))         # and nobody is sent anything
+            self.assertEqual((self.main.store.peers(), self.pro.view()["join"]["code"]), ([], code))
+        self.assertEqual(self.main.pairing.confirm(code), {"ok": True, "tries_left": 1})
+        pump(self.main, self.pro)
+        self.assertEqual(self.pro.role, "linked")
+
+    def test_an_invite_changed_on_its_way_never_passes_the_code(self):
+        """Not its keys, which would be somebody else's invite: only where the notes go, until when, and the versions."""
+        self.main.pairing.setup(RELAY, SETUP)
+        for changed in ({"carrier": {"kind": "relay", "url": "https://elsewhere.example.test"}},
+                        {"expires": self.now + protocol.INVITE_TTL + 1}, {"pv": (1, 2)}):
+            with self.subTest(changed):
+                invite = crypto.decode_invite(self.main.pairing.invite()["text"], now=self.now)
+                self.pro.pairing.join(crypto.encode_invite(replace(invite, **changed)))     # its checksum is right
+                pump(self.main, self.pro)
+                code = self.pro.view()["join"]["code"]
+                for left in (4, 3, 2, 1, 0):
+                    self.assertEqual(self.main.pairing.confirm(code), {"ok": False, "tries_left": left})
+                self.refused("as it was shown, the invite was changed on its way", self.main.pairing.confirm, code)
+                pump(self.main, self.pro)
+                self.assertIn("closed this invite", self.pro.view()["join"]["text"])
+                self.not_linked(self.pro)
+        self.assertEqual(self.main.store.peers(), [])
+
     def test_each_mac_takes_the_others_nonce_exactly_once(self):
         """Whoever could commit again, or answer again, after seeing the other side's nonce could search for a match."""
         self.main.pairing.setup(RELAY, SETUP)
@@ -444,15 +602,13 @@ class PairingTests(LinkTestCase):
         self.play_welcome(self.relay, joining.invite, main, self.pro, nonce=b"\3" * 32)
         self.assertEqual(self.pro.view()["join"]["code"], code)
         stranger = crypto.new_identity()
-        info = {"mac": main.mac, "name": "Mac Studio", "pv_range": [1, 1], "app": "2.4.0",
-                "x25519": base64.b64encode(stranger.x25519_public).decode(),
-                "ed25519": base64.b64encode(main.ed25519_public).decode()}
-        welcome = {"step": 2, "main": info, "settings": {}, "otk": self.main.moves.receive_key(), "return_minutes": 30}
+        welcome = self.answer(main, joining.proof, x25519=b64(stranger.x25519_public))
         self.play_welcome(self.relay, joining.invite, main, self.pro, payload=welcome, seq=joining.seq)     # an old number
         self.assertEqual(self.pro.view()["join"]["state"], "show_code")
         self.play_welcome(self.relay, joining.invite, main, self.pro, payload=welcome, seq=joining.seq + 1)
         self.assertEqual((self.pro.view()["join"]["state"], self.pro.store.role(), self.pro.carrier),
                          ("failed", "standalone", None))                    # other keys than the invite's: not linked
+        self.assertIn("doesn't fit the invite", self.pro.view()["join"]["text"])
         self.assertEqual(self.pro.pairing.join(crypto.encode_invite(joining.invite)), {"state": "waiting"})
         self.assertNotIn(self.pro.pairing._joining.nonce, (joining.nonce, bytes(32)))       # a new try, with new secrets
 
@@ -495,10 +651,7 @@ class PairingTests(LinkTestCase):
 
         self.pro.pairing.join(main.invite()["text"])
         joining, pro, identity = self.pro.pairing._joining, self.pro.pairing, self.main.identity()
-        info = {"mac": identity.mac, "name": "Mac Studio", "pv_range": [1, 1], "app": "2.4.0",
-                "x25519": b64(identity.x25519_public), "ed25519": b64(identity.ed25519_public)}
-        for payload in ({"step": 2, "main": info, "settings": {}, "otk": self.main.moves.receive_key(),
-                         "return_minutes": 30}, {"step": 1, "nonce": b64(nonce), "mac": other.mac}):
+        for payload in (self.answer(identity, b""), {"step": 1, "nonce": b64(nonce), "mac": other.mac}):
             self.play_welcome(self.relay, joining.invite, identity, self.pro, payload=payload)
             self.assertEqual((self.pro.store.role(), joining.welcome, joining.code), ("standalone", None, None))
         welcome = {"slot": 4, "group": joining.invite.group, "sender": identity.mac, "recipient": joining.identity.mac}
@@ -525,7 +678,7 @@ class PairingTests(LinkTestCase):
             pump(self.main, self.main)
         self.assertEqual(removed.call_count, 0)         # the relay was told once
         pump(self.pro)
-        self.assertEqual(self.pro.view()["join"], {"state": "failed", "code": None,
+        self.assertEqual(self.pro.view()["join"], {"state": "failed", "code": None, "main": "Mac Studio",
                                                    "text": "Mac Studio closed this invite. Make a new one there."})
         self.assertEqual((self.pro.carrier, self.pro.role), (None, "standalone"))
         self.link()                             # a new invite works
@@ -622,6 +775,12 @@ class PairingTests(LinkTestCase):
 
     def test_a_data_folder_put_back_does_not_start_a_second_link(self):
         """Put back from before the link, it says this Mac was never linked. The keychain knows better."""
+        just_set_up = self.mac("Mac mini")
+        just_set_up.pairing.setup(RELAY, SETUP)
+        self.assertEqual(just_set_up.keyring.load_ledger().ledger, 0)               # no step has been taken yet
+        just_set_up.store.forget_link()
+        just_set_up.restart()
+        self.refused("restored from a copy", just_set_up.pairing.setup, RELAY, SETUP)
         self.link()
         text, items = self.main.pairing.invite()["text"], dict(self.security.items)
         self.pro.store.forget_link()
@@ -636,7 +795,7 @@ class PairingTests(LinkTestCase):
         self.main.pairing.setup({"kind": "folder", "path": str(here)}, None)
         there.symlink_to(here)
         text, name = self.main.pairing.invite()["text"], crypto.link_folder(self.main.store.meta("group"))
-        self.assertEqual(self.refused("Choose that folder", self.pro.pairing.join, text).code, "not_found")
+        self.assertEqual(self.refused(f"the shared folder “{name}”", self.pro.pairing.join, text).code, "not_found")
         for wrong in (self.paths.temp_root, "relative", self.paths.temp_root / "none"):
             self.assertEqual(self.refused("", self.pro.pairing.join, text, folder=str(wrong)).code, "not_found")
         for folder in (there / name, there):    # its own folder inside the shared one is taken for the shared one
@@ -688,7 +847,8 @@ class PairingTests(LinkTestCase):
         self.assertIsNotNone(self.main.pairing._invited.owed)
         with down:
             self.pro.turn()                     # has the answer, can't show its nonce: so the code is no use yet
-            self.assertEqual(self.pro.view()["join"], {"state": "waiting", "code": None, "text": "Waiting for Mac Studio…"})
+            self.assertEqual(self.pro.view()["join"], {"state": "waiting", "code": None, "main": "Mac Studio",
+                                                       "text": "Waiting for Mac Studio…"})
         self.assertFalse(self.pro.pairing.carrier_failed(CarrierError("unreachable")))          # no reason to give up
         self.pro.turn()
         self.assertEqual(self.pro.view()["join"]["state"], "show_code")
@@ -941,6 +1101,8 @@ class PairingTests(LinkTestCase):
         look()
         self.pro.pairing.join(text)
         look()
+        self.assertEqual(self.pro.view()["join"], {"state": "waiting", "code": None, "main": None,
+                                                   "text": "Waiting for the Main Mac…"})
         carrier, joining = self.pro.carrier, self.pro.pairing._joining
         self.assertEqual(self.pro.pairing.join(text), {"state": "waiting"})         # clicked twice: one join
         self.assertEqual((self.pro.carrier, self.pro.pairing._joining), (carrier, joining))
@@ -994,6 +1156,36 @@ class CarrierTests(LinkTestCase):
         for _ in range(6):
             for mac in macs:
                 mac.turn()
+
+    def test_a_swapped_invite_links_nobody_over_any_carrier(self):
+        """As in PairingTests: the one who sent it knows everything but the part of the code only a screen shows."""
+        shared, relay, hub = self.paths.temp_root / "shared", FakeRelay(setup_token=SETUP, clock=self.clock), MemoryHub()
+        shared.mkdir()
+        url = relay.start()
+        self.addCleanup(relay.stop)
+        for settings, carrier in (
+                (RELAY, lambda settings, *, group, member, token: MemoryCarrier(hub, group, member)),
+                ({"kind": "folder", "path": str(shared)}, lambda settings, *, group, member, token: FolderCarrier(
+                    Path(settings["path"]), group, member)),
+                ({"kind": "relay", "url": url}, lambda settings, *, group, member, token: RelayCarrier(
+                    settings["url"], group, member, token))):
+            for knows in (False, True):
+                with self.subTest(settings=settings, knows=knows):
+                    thief, pro = self.mac("Mac Studio"), self.mac("MacBook Pro")
+                    for mac in (thief, pro):
+                        mac.open_carrier = carrier
+                        self.addCleanup(mac.connect, None)
+                    thief.pairing.setup(settings, SETUP)
+                    pro.pairing.join(thief.pairing.invite()["text"], folder=str(shared))
+                    self.settle(thief, pro)
+                    secret = pro.view()["join"]["code"][5:]
+                    thief.pairing._link(thief.pairing._invited, thief.carrier, secret if knows else wrong(secret))
+                    self.settle(thief, pro)
+                    self.assertEqual((pro.role, pro.view()["join"]["state"]), (
+                        ("linked", "done") if knows else ("standalone", "failed")))
+                    if not knows:
+                        self.assertIn("doesn't know the code", pro.view()["join"]["text"])
+                        self.assertEqual((pro.carrier, thief.store.peers()[0]["seq_in"].keys()), (None, {"join"}))
 
     def test_memory_also_when_notes_come_twice_or_out_of_order(self):
         for seed in range(12):

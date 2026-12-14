@@ -3,15 +3,22 @@
 The steps of §4.7. The Main Mac makes an invite (P1, kept in memory only: a restart cancels it) and registers the relay
 member `invite-<id>`. The new Mac commits to its nonce in join step 1 (P2), the Main Mac answers with its own nonce in
 welcome step 1 (P3), the new Mac reveals its nonce in join step 2 and shows the code (P4). The owner types it on the
-Main Mac (P5: 5 tries, then the invite is burned). On a match the Main Mac adds the peer and sends welcome step 2 (P6),
-the new Mac writes its link data and sends its first ctl (P7), and that ctl ends the invite's relay member (P8).
+Main Mac (P5: 5 tries, then the invite is burned). On a match the Main Mac adds the peer and sends welcome step 2 with
+the proof that it was given the code (P6), the new Mac checks that proof, writes its link data and sends its first ctl
+(P7), and that ctl ends the invite's relay member (P8).
 
-What the code rests on, beside the bytes in crypto.py: each Mac takes the other's nonce exactly once.
-- The first join note that opens binds the invite to that Mac, its keys and its commitment; every later step 1 is
-  ignored.
-- The first welcome step 1 fixes the Main Mac's nonce; every later one is ignored.
-Someone between the two Macs who could get a second value accepted, after seeing the other side's nonce, could try
-values on their own computer until both codes match: 40 bits stop five guesses, not a search.
+What the code rests on, beside the bytes in crypto.py. Its checked part protects the Main Mac; its secret part, which
+only the new Mac's screen shows, protects the new Mac. Each is only 20 bits, which stop single guesses but no search:
+- Each Mac takes the other's nonce exactly once. The first join note that opens binds the invite to that Mac, its keys
+  and its commitment; the first welcome step 1 fixes the Main Mac's nonce; every later one is ignored. Someone between
+  the two Macs who could get a second value accepted, after seeing the other side's nonce, could try values on their own
+  computer until the checked parts match.
+- The new Mac looks at one answer only. A welcome step 2 without the right proof ends the join: whoever sent it was not
+  given the code, so the invite was not the Main Mac's.
+- A wrong code says nothing about its parts. The checked part depends on the secret part, so not even the Main Mac can
+  tell which one was wrong, and it sends nothing.
+- Until the new Mac has seen the proof it is not linked. It has sent its two join notes and nothing else, its database
+  holds no link, and `service.role` is "standalone": the service then sends nothing and acts on nothing it is sent.
 
 Threads: the actions (`setup`, `invite`, `cancel_invite`, `join`, `confirm`, `relay_again`) run on the server's threads,
 one at a time; they wait for the carrier and the keychain. `receive`, `on_note`, `tick` and `carrier_failed` are the
@@ -55,16 +62,21 @@ BAD_RELAY = "That isn't a relay address. It looks like https://relay.example.wor
 NO_TOKEN = "Paste the setup token you made when you deployed the relay."
 BAD_TOKEN = "The relay didn't accept this setup token. Check it and the relay address."
 BAD_FOLDER = "Choose a folder that exists on this Mac."
-NEED_FOLDER = "This invite uses a shared folder. Choose that folder on this Mac."
+NEED_FOLDER = "This invite uses the shared folder “{name}”. Where is it on this Mac?"
 WRONG_FOLDER = ("That isn't the shared folder of this invite: it has no folder named {name}. If it is still syncing, "
                 "wait for it and try again.")
 NO_INVITE = "No Mac is being linked. Make an invite first."
-NO_CODE_YET = "The other Mac doesn't show a code yet."
+NO_CODE_YET = ("The other Mac has not answered this invite yet. If it shows a code and this stays so for a minute, the "
+               "invite may have been changed on its way: cancel it and make a new one.")
 NOT_A_CODE = "The code has 8 characters, like ABCD-EFGH. Type it as the other Mac shows it."
 EXPIRED = "This invite has expired. Make a new one on {main}."
-BURNED = "Too many wrong codes. Make a new invite on {main}."
+BURNED = ("Too many wrong codes. Make a new invite on {main}. If you typed the code as it was shown, the invite was "
+          "changed on its way: send the new one another way.")
 CLOSED = "{main} closed this invite. Make a new one there."
 UNFINISHED = "Linking could not be finished yet. AccountDeck tries again by itself."
+NOT_PROVEN = ("This Mac was not linked. The Mac that answered doesn't know the code shown here, so the invite is not "
+              "from your Main Mac. Nothing about your accounts was sent. Make a new invite there and send it another "
+              "way.")
 MISMATCH = "The answer doesn't fit the invite, so this Mac was not linked. Make a new invite on {main}."
 UPDATE_THIS = "The Main Mac runs a newer AccountDeck. Update AccountDeck on this Mac first."
 UPDATE_MAIN = "The Main Mac runs an older AccountDeck. Update AccountDeck there first."
@@ -84,7 +96,8 @@ DONE = "Linked. This Mac now shows {main}'s deck."
 
 
 class _Joiner:
-    """The Mac that took the invite, as its first join note said. All of it goes into the code."""
+    """The Mac that took the invite, as its first join note said. Its id, keys and commitment go into the code, and all
+    the rest is signed with one of those keys."""
 
     def __init__(self, header, payload, *, join_key, welcome_key):
         self.mac, self.seq = header.sender, header.seq
@@ -93,7 +106,7 @@ class _Joiner:
         self.pv, self.token_sha256, self.commit = payload["pv_range"], payload["token_sha256"], payload["commit"]
         self.join_key, self.welcome_key = join_key, welcome_key     # what opens its notes; what seals ours to it
         self.nonce_main = os.urandom(32)
-        self.code = None            # once it has shown its nonce
+        self.seen = None            # what the code is made from (`_seen`), once it has shown its nonce
 
 
 class _Invited:
@@ -114,7 +127,7 @@ class _Invited:
             return "burned"
         if now >= self.invite.expires:
             return "expired"
-        return "waiting" if self.joiner is None or self.joiner.code is None else "code_needed"
+        return "waiting" if self.joiner is None or self.joiner.seen is None else "code_needed"
 
     def note(self, seq, payload):
         return crypto.seal_note(self.identity, self.joiner.welcome_key, group=self.invite.group, seq=seq,
@@ -134,6 +147,7 @@ class _Joining:
         self.commit = crypto.commitment(self.nonce)
         self.seq, self.main, self.carrier = -1, None, None
         self.code, self.shown = None, False
+        self.proof = None           # what the answer must carry: from the code on, until one answer was looked at
         self.owed = None            # the join payload not delivered yet
         self.welcome = None         # welcome step 2: the Main Mac added this one, what is left is ours (P7)
         self.state, self.text, self.ended = "waiting", None, None
@@ -258,19 +272,21 @@ class Pairing:
 
     def confirm(self, code: str) -> dict:
         """link-confirm on the Main Mac with the code typed: on a match the new Mac becomes a peer. Answers {"ok": bool,
-        "tries_left": int}. Something that is no code at all uses no try. When the code was right but the keychain or
-        the relay failed, this raises and the same code can be typed again."""
+        "tries_left": int}, the same whichever part of a code was wrong. Something that is no code at all uses no try.
+        When the code was right but the keychain or the relay failed, this raises and the same code can be typed
+        again."""
         service = self.service
         with self._acting:
             _identity, carrier = self._main()
             now, typed = service.engine.clock(), crypto.normalize_code(code)
+            typed, secret = f"{typed[:4]}-{typed[4:]}", typed[4:]
             with self._lock:
                 invited = self._invited
                 state = None if invited is None else invited.state(now)
                 if state == "code_needed":
-                    if protocol.CODE.fullmatch(f"{typed[:4]}-{typed[4:]}") is None:
+                    if protocol.CODE.fullmatch(typed) is None:
                         raise DeckError(NOT_A_CODE)
-                    right = hmac.compare_digest(typed, crypto.normalize_code(invited.joiner.code))
+                    right = hmac.compare_digest(typed, crypto.pairing_code(**invited.joiner.seen, secret=secret))
                     if not right:
                         invited.tries_left -= 1
                         invited.burned = invited.tries_left <= 0
@@ -278,7 +294,7 @@ class Pairing:
                 raise DeckError({None: NO_INVITE, "waiting": NO_CODE_YET, "expired": EXPIRED, "burned": BURNED}[state]
                                 .format(main=service.name()))
             if right:
-                self._link(invited, carrier)
+                self._link(invited, carrier, secret)
             elif invited.burned:
                 self._drop_member(invited)
         _log("linked" if right else "burned" if invited.burned else "wrong_code", invited.joiner.mac,
@@ -286,12 +302,13 @@ class Pairing:
         service.engine.bump()
         return {"ok": right, "tries_left": invited.tries_left}
 
-    def _link(self, invited, carrier):
+    def _link(self, invited, carrier, secret):
         """P6: the new Mac becomes a peer. Each step can run again, so a confirm cut short is simply typed again.
         Nothing is sent before the keychain knows of the peer (§0A A2): a data folder put back later still has it."""
         service, store, joiner = self.service, self.service.store, invited.joiner
         identity, prefs = invited.identity, service.engine.prefs
         welcome = {**invited.base, "step": 2, "otk": service.moves.receive_key(),
+                   "proof": _b64(crypto.pairing_proof(identity, joiner.x25519, **joiner.seen, secret=secret)),
                    "main": {"mac": identity.mac, "name": service.name(), "x25519": _b64(identity.x25519_public),
                             "ed25519": _b64(identity.ed25519_public), "pv_range": [protocol.PV_MIN, protocol.PV_MAX],
                             "app": __version__},
@@ -427,7 +444,7 @@ class Pairing:
             if joining is not None and (joining.state != "done" or role == "linked"):       # "done" ends with an Unlink
                 code = joining.code if joining.shown and joining.state == "waiting" and joining.text is None and (
                     now < joining.invite.expires) else None
-                join = {"state": "show_code" if code else joining.state, "code": code,
+                join = {"state": "show_code" if code else joining.state, "code": code, "main": joining.main,
                         "text": joining.text or (ENTER_CODE if code else WAITING).format(main=joining.main or THE_MAIN)}
         return {"invite": invite, "join": join}
 
@@ -504,7 +521,7 @@ class Pairing:
                     return
                 joiner.seq, invited.owed = header.seq, None     # it has our nonce, whatever the carrier said of it
                 if hmac.compare_digest(crypto.commitment(nonce), joiner.commit):
-                    joiner.code = _code(invited.invite, joiner.mac, joiner.x25519, joiner.ed25519, joiner.commit,
+                    joiner.seen = _seen(invited.invite, joiner.mac, joiner.x25519, joiner.ed25519, joiner.commit,
                                         nonce_new=nonce, nonce_main=joiner.nonce_main)
                 else:                       # not what it committed to: this invite proves nothing any more
                     invited.burned = True
@@ -543,25 +560,32 @@ class Pairing:
                 identity = joining.identity
                 joining.seq, joining.main = header.seq, clean_name(payload["name"])
                 joining.nonce_main = _unb64(payload["nonce"])
-                joining.code = _code(joining.invite, identity.mac, identity.x25519_public, identity.ed25519_public,
-                                     joining.commit, nonce_new=joining.nonce, nonce_main=joining.nonce_main)
+                seen = _seen(joining.invite, identity.mac, identity.x25519_public, identity.ed25519_public,
+                             joining.commit, nonce_new=joining.nonce, nonce_main=joining.nonce_main)
+                secret = crypto.new_code_secret()       # never sent, and from here on only inside these two
+                joining.code = crypto.pairing_code(**seen, secret=secret)
+                joining.proof = crypto.pairing_proof(identity, joining.invite.main_x25519, **seen, secret=secret)
                 joining.owed = {**joining.base, "step": 2, "nonce": _b64(joining.nonce)}
             else:
-                if joining.code is None or joining.welcome is not None:
-                    return
+                proof, joining.proof = joining.proof, None
+                if proof is None:
+                    return                  # there is no code yet, or the one answer has been looked at
                 joining.seq = header.seq
                 main, invite = payload["main"], joining.invite
+                proven = _proves(payload, proof)        # before anything else in the answer counts
                 fits = (main["mac"], _unb64(main["x25519"]), _unb64(main["ed25519"])) == (
                     invite.main_mac, invite.main_x25519, invite.main_ed25519)
-                if fits:
+                if proven and fits:
                     joining.welcome = payload
         if payload["step"] == 1:
             self._deliver(joining)
             _log("join2", joining.identity.mac)
-        elif fits:
-            self._finish(joining)
-        else:
+        elif not proven:
+            self._end(joining, NOT_PROVEN, "not_proven")
+        elif not fits:
             self._end(joining, MISMATCH)
+        else:
+            self._finish(joining)
         self.service.engine.bump()
 
     def tick(self, now: float) -> None:
@@ -671,7 +695,7 @@ class Pairing:
         store.set_meta(group=group, role=role, mac=identity.mac, name=self.service.name(), main=main, carrier=carrier,
                        status="active", created=self.service.engine.clock(), seq_block=seq_block or None)
 
-    def _end(self, joining, text):
+    def _end(self, joining, text, step="failed"):
         """A join that came to nothing: this Mac stays as it was."""
         with self._lock:
             if self._joining is not joining or joining.ended is not None:
@@ -679,7 +703,7 @@ class Pairing:
             joining.state, joining.ended = "failed", self.service.engine.clock()
             joining.text = _capital(text.format(main=joining.main or THE_MAIN))
         self.service.connect(None)
-        _log("failed", joining.identity.mac)
+        _log(step, joining.identity.mac)
         self.service.engine.bump()
 
     # ---- helpers ----
@@ -764,11 +788,21 @@ def clean_name(text, otherwise="Another Mac") -> str:
     return text[:NAME_MAX].strip() or otherwise
 
 
-def _code(invite, new_mac, new_x25519, new_ed25519, commit, *, nonce_new, nonce_main):
-    transcript = crypto.pair_transcript(invite, new_mac=new_mac, new_x25519=new_x25519, new_ed25519=new_ed25519,
-                                        commit=commit)
-    return crypto.pairing_code(nonce_new=nonce_new, nonce_main=nonce_main, invite_token=invite.invite_token,
-                               transcript=transcript)
+def _seen(invite, new_mac, new_x25519, new_ed25519, commit, *, nonce_new, nonce_main):
+    """All that this Mac saw of a join, as crypto.pairing_code and crypto.pairing_proof take it. Only the secret is
+    missing: the new Mac picks it, the Main Mac is given it with the code."""
+    return {"nonce_new": nonce_new, "nonce_main": nonce_main, "invite_token": invite.invite_token,
+            "transcript": crypto.pair_transcript(invite, new_mac=new_mac, new_x25519=new_x25519,
+                                                 new_ed25519=new_ed25519, commit=commit)}
+
+
+def _proves(welcome, proof):
+    """True when this welcome step 2 carries `proof`. None at all, or something that is no proof, is a wrong one: it
+    ends the join as well, so the owner is told at once instead of waiting for the invite to expire."""
+    try:
+        return hmac.compare_digest(_unb64(welcome.get("proof") or ""), proof)
+    except (TypeError, ValueError):
+        return False
 
 
 def _chosen_carrier(carrier):
@@ -790,9 +824,9 @@ def _chosen_carrier(carrier):
 def _joined_folder(invite, folder):
     """The same for a join: the shared folder on this Mac. The link's own folder inside it, easily chosen instead, means
     the folder around it."""
-    if not folder:
-        raise DeckError(NEED_FOLDER, "not_found")
     path, name = _folder(folder), invite.carrier["name"]
+    if not folder:
+        raise DeckError(NEED_FOLDER.format(name=name), "not_found")
     if path is not None and path.name == name:
         path = path.parent
     if path is None or not (path / name).is_dir():
