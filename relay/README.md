@@ -89,5 +89,7 @@ ACCOUNTDECK_RELAY_URL=http://127.0.0.1:8787 ACCOUNTDECK_RELAY_SETUP_TOKEN=made-u
 
 For the relay you deployed, give its address instead, and the real setup token without leaving it in the shell's
 history: `read -rs ACCOUNTDECK_RELAY_SETUP_TOKEN; export ACCOUNTDECK_RELAY_SETUP_TOKEN`. The run takes about two
-minutes and makes about 20 links of its own, which it deletes again; linked Macs are not disturbed. Two things it
-cannot check from outside: that notes are deleted after 30 days, and what the relay answers when it fails inside.
+minutes and makes about 20 links of its own, which it deletes again; linked Macs are not disturbed. It cannot check
+from outside that notes are deleted after 30 days, that a newer note always gets a higher number even if Cloudflare's
+clock steps back, or what the relay answers when it fails inside. AccountDeck's own client it checks only against a
+relay on this Mac.

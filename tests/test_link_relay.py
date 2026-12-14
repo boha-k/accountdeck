@@ -383,8 +383,9 @@ class FakeRelayTests(Conformance, unittest.TestCase):
 
 if WORKER:
     class WorkerTests(Conformance, unittest.TestCase):
-        """Two things can't be had from outside: a clock that can be moved, for item 18, and a fault inside, for the
-        500 of item 20."""
+        """What can't be had from outside: a clock that can be moved, for item 18 and for the stored high-water mark of
+        item 10 (a version is at least the time, so the mark shows only when the clock steps back), and a fault inside,
+        for the 500 of item 20."""
         patient = True
         setup_token = os.environ.get("ACCOUNTDECK_RELAY_SETUP_TOKEN", "")
         url = WORKER
@@ -399,6 +400,31 @@ if WORKER:
 
         def rest(self):
             time.sleep(13)               # an object nobody asks anything for 10 s leaves memory
+
+        def test_the_apps_own_client(self):
+            host = urllib.parse.urlsplit(self.url).netloc
+            if not host.startswith("127.0.0.1:"):
+                self.skipTest("safe mode keeps the app's own client on this Mac")
+            register_test_host(host)
+            self.addCleanup(unregister_test_host, host)
+            main, pro = (RelayCarrier(self.url, self.group, mac.id, mac.token) for mac in (self.main, self.pro))
+            for carrier in (main, pro):
+                self.addCleanup(carrier.close)
+            largest = os.urandom(262_144)
+            with ThreadPoolExecutor(1) as pool:
+                waiting = pool.submit(pro.fetch, 20)
+                time.sleep(0.1)
+                pro.put(main.mac, "deck", largest)
+                self.assertEqual([item.note for item in main.fetch(5)], [largest])
+                self.assertFalse(waiting.done())
+                main.put(pro.mac, "deck", largest)
+                self.assertEqual([item.note for item in waiting.result()], [largest])
+                waiting = pool.submit(pro.fetch, 20)
+                time.sleep(0.1)
+                main.remove_member(pro.mac)
+                with self.assertRaises(CarrierError) as caught:
+                    waiting.result()
+            self.assertEqual((caught.exception.kind, caught.exception.status), ("auth", 401))
 
 
 class RelayCarrierTests(unittest.TestCase):
@@ -496,17 +522,27 @@ class RelayCarrierTests(unittest.TestCase):
             self.assertEqual(odd._after, 0)
         silent = self.carrier(self.macs[1], self.misbehaving(answer("")))
         self.assertEqual(self.refused(silent.put, self.main.mac, "ctl", b"x"), ("protocol", 200))      # not delivered
-        fine = self.carrier(self.macs[1], self.misbehaving(answer(json.dumps({"version": 5, "items": [good]}))))
-        self.assertEqual([item.version for item in fine.fetch(0)], [5])
+        text = json.dumps({"version": 5, "items": [good]})
+        for pieces in (answer(text), self.in_chunks(text)):
+            fine = self.carrier(self.macs[1], self.misbehaving(pieces))
+            self.assertEqual([item.version for item in fine.fetch(0)], [5])
 
     def test_a_relay_that_breaks_off_or_drips_holds_nobody(self):
-        cut = [b'HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{"version":']
-        self.assertEqual(self.refused(self.carrier(self.macs[1], self.misbehaving(cut)).fetch, 0)[0], "unreachable")
+        whole = json.dumps({"version": 0, "items": []})
+        for cut in ([b'HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{"version":'], self.in_chunks(whole)[:-1]):
+            breaking_off = self.carrier(self.macs[1], self.misbehaving(cut))
+            self.assertEqual(self.refused(breaking_off.fetch, 0)[0], "unreachable")
         drip = self.misbehaving([b"HTTP/1.1 200 OK\r\n", *[b"X-Slow: 1\r\n"] * 90], gap=0.1)
         started = time.monotonic()
         dripped_on = self.carrier(self.macs[1], drip, timeout=0.5)
         self.assertEqual(self.refused(dripped_on.put, self.main.mac, "ctl", b"x")[0], "unreachable")
         self.assertLess(time.monotonic() - started, 2)
+
+    @staticmethod
+    def in_chunks(text):
+        """An answer without a length, as a server on the way may send it on; the last piece says that it is whole."""
+        return [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+                *(f"{len(part):x}\r\n{part}\r\n".encode() for part in (text[:9], text[9:])), b"0\r\n\r\n"]
 
     def misbehaving(self, pieces, gap=0.0):
         """The address of a server that reads a request and answers with `pieces`, `gap` seconds apart."""
