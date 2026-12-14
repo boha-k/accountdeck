@@ -189,8 +189,9 @@ class NotePayloadTests(unittest.TestCase):
         self.assertEqual(self.refused("ctl", self.ctl(pv=protocol.PV_MAX + 1)).code, "version")
 
     def test_a_deck_says_who_has_each_sign_in_that_can_move(self):
+        # `refused`: the holder's look was refused, while its access token had more than an hour left (§0A A29 point 1).
         link = {"ref": "0c" * 8, "holder": PRO, "status": "lent", "epoch": 3, "sure": None, "keep": False,
-                "recall": None, "returns_at": None, "lend_block": None}
+                "recall": None, "returns_at": None, "lend_block": None, "refused": False}
         nothing = {"pick": None, "why": None}
         good = {**protocol.base(mac=MAIN, name="Mac Studio", app="2.4.0"), "rev": 3, "at": 1.5, "ready": True,
                 "main": {"mac": MAIN, "name": "Mac Studio", "kind": "desktop"}, "settings": {},

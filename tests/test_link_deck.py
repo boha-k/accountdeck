@@ -1,6 +1,6 @@
-"""The deck the Main Mac builds (SPEC §5.1) and the requests a Linked Mac sends it (§5.3), on the real LinkService in
-the rig of made-up Macs (tests/link_rig.py)."""
-from tests.link_rig import RigTestCase        # first: it turns safe mode on
+"""The deck the Main Mac builds (SPEC §5.1), the requests a Linked Mac sends it (§5.3) and the `link-*` actions (§8.3),
+on the real LinkService in the rig of made-up Macs (tests/link_rig.py)."""
+from tests.link_rig import RELAY, SETUP_TOKEN, RigTestCase        # first: it turns safe mode on
 
 import copy
 import threading
@@ -10,7 +10,7 @@ from unittest import mock
 
 from accountdeck import contract
 from accountdeck.core import DeckError
-from accountdeck.link import deck, protocol, service as service_module
+from accountdeck.link import deck, protocol, service as service_module, words
 from accountdeck.link.service import LinkService
 from tests.test_link_rig import CODEX, SmallMoves
 
@@ -240,6 +240,179 @@ class RequestTests(RigTestCase):
         self.assertEqual({name for name, _body in ran}, set(protocol.REMOTE_ACTIONS) - {"link-borrow", "history",
                                                                                          "settings"})
         self.assertEqual({body["via"] for _name, body in ran}, {laptop.id})
+
+
+
+class ActionTests(RigTestCase):
+    """The `link-*` actions on the real service (§8.3): each answers in its documented shape and leaves a valid state; a
+    plan is good once, for its own Mac or move, and for PLAN_TTL."""
+    service = LinkService
+
+    def linked(self, moves=SmallMoves):
+        rig = self.rig(moves=moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        return rig, main, laptop
+
+    def act(self, mac, action, body=None):
+        answer = mac.engine.action(action, body or {})
+        self.assertEqual(contract.validate_answer(action, answer), [], action)
+        self.assertEqual(contract.validate_state(mac.engine.snapshot()), [], action)
+        return answer
+
+    def refused(self, mac, action, body, code):
+        with self.assertRaises(DeckError) as refused:
+            mac.engine.action(action, body)
+        self.assertEqual(refused.exception.code, code, str(refused.exception))
+        return str(refused.exception)
+
+    @staticmethod
+    def row(mac, key):
+        return next(one for one in mac.engine.snapshot()["accounts"] if one["id"] == key)
+
+    def test_two_macs_link_by_the_actions_alone(self):
+        """Set Up Linking, an invite, the join and the code, as the page sends them (§4.6, §4.7)."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig._open_link("memory")
+        self.refused(main, "link-invite", {}, "unsupported")                # not set up yet
+        self.assertEqual(self.act(main, "link-setup", {"carrier": {"kind": "relay", "url": RELAY},
+                                                       "setup_token": SETUP_TOKEN}), {})
+        self.refused(laptop, "link-confirm", {"code": "ABCD-EFGH"}, "unsupported")      # the Main Mac's
+        invite = self.act(main, "link-invite")
+        self.assertEqual(self.act(laptop, "link-join", {"invite": invite["text"]}), {"state": "waiting"})
+        rig.run()
+        code = laptop.engine.snapshot()["link"]["join"]["code"]
+        wrong = "0000-0000" if code != "0000-0000" else "1111-1111"
+        self.assertEqual(self.act(main, "link-confirm", {"code": wrong}), {"ok": False, "tries_left":
+                                                                           protocol.CODE_TRIES - 1})
+        self.assertEqual(self.act(main, "link-confirm", {"code": code})["ok"], True)
+        rig.run()
+        self.assertEqual((main.link.role, laptop.link.role), ("main", "linked"))
+        self.assertTrue(main.link.fresh(laptop.id) and laptop.link.fresh(main.id))
+        self.assertEqual(self.act(main, "link-invite-cancel"), {})
+
+    def test_a_rename_shows_on_the_other_mac_and_the_main_mac_keeps_names_apart(self):
+        """P4's Accept: a rename on the Linked Mac shows on the Main Mac within one round trip; a name another Mac of
+        the link has gets a number there (§4.7, §0A A18)."""
+        rig, main, laptop = self.linked()
+        self.assertEqual(self.act(laptop, "link-rename-mac", {"name": "  Studio\tTwo "}), {})
+        self.assertEqual(laptop.link.name(), "Studio Two")
+        rig.run()
+        self.assertEqual(main.link.store.peer(laptop.id)["name"], "Studio Two")
+        self.act(main, "link-rename-mac", {"name": "studio two"})
+        self.assertEqual(main.link.name(), "studio two 2")
+        rig.run()
+        self.assertEqual(laptop.link.main_name(), "studio two 2")
+        for name in ("", "   ", "x" * (protocol.NAME_MAX + 1), None):
+            self.refused(laptop, "link-rename-mac", {"name": name}, "invalid")
+
+    def test_try_again_opens_a_new_carrier_at_once(self):
+        """§4.10: without waiting out the pause after failures."""
+        rig, main, laptop = self.linked()
+        old = laptop.link.carrier
+        laptop.link.failures, laptop.link.retry_at = 4, laptop.link._uptime() + 600
+        self.assertEqual(self.act(laptop, "link-retry"), {})
+        self.assertEqual((laptop.link.failures, laptop.link.retry_at, laptop.link._renew), (0, 0.0, True))
+        laptop.link.send_soon()
+        rig.run()
+        self.assertIsNot(laptop.link.carrier, old)
+        self.assertEqual(laptop.engine.snapshot()["link"]["connection"]["state"], "ok")
+
+    def test_keep_it_here_and_ask_for_it_back_are_kept_in_the_link_rows(self):
+        """§6.4, §6.7: what the next note tells the other Mac, and the buttons that follow."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        mine, key = laptop.account(CODEX)["id"], main.account(CODEX)["id"]
+        self.act(laptop, "link-keep", {"account": mine, "keep": True})
+        self.assertTrue(laptop.link.store.account(*codex.account)["keep"])
+        self.assertEqual((self.row(laptop, mine)["kept"], self.row(laptop, mine)["link_actions"]),
+                         (True, ["give_back", "stop_keeping"]))
+        self.act(laptop, "link-keep", {"account": mine, "keep": False})
+        self.assertFalse(laptop.link.store.account(*codex.account)["keep"])
+        self.refused(main, "link-keep", {"account": key, "keep": True}, "unsupported")        # a Linked Mac's
+        self.act(main, "link-recall", {"account": key, "on": True})
+        self.assertIsNotNone(main.link.store.account(*codex.account)["recall"])
+        self.assertEqual((self.row(main, key)["recalled"], self.row(main, key)["link_actions"]), (True, ["never_mind"]))
+        self.act(main, "link-recall", {"account": key, "on": False})
+        self.assertIsNone(main.link.store.account(*codex.account)["recall"])
+        main.add("codex", "other@example.test")
+        self.refused(main, "link-recall", {"account": main.account("other@example.test")["id"], "on": True}, "invalid")
+
+    def test_give_it_back_asks_for_anyway_while_the_main_mac_cant_be_reached(self):
+        """§6.4, §8.3: `confirm_required` without `anyway`; the moves' answer as the page knows it."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        mine = laptop.account(CODEX)["id"]
+        with mock.patch.object(laptop.link, "reachable", return_value=False):
+            self.assertEqual(self.refused(laptop, "link-give-back", {"account": mine}, "confirm_required"),
+                             words.unreachable("Main"))
+            with mock.patch.object(laptop.link.moves, "give_back", return_value={"waiting": "Later."}) as give:
+                self.assertEqual(self.act(laptop, "link-give-back", {"account": mine, "anyway": True}),
+                                 {"waiting": "Later."})
+            give.assert_called_once_with("codex", codex.identity, reason="manual")
+        with mock.patch.object(laptop.link.moves, "give_back", return_value={"refused": "Not here."}):
+            self.assertEqual(self.refused(laptop, "link-give-back", {"account": mine}, "invalid"), "Not here.")
+        self.refused(laptop, "link-give-back", {"account": "nothing"}, "not_found")
+        answer = self.act(laptop, "link-give-back", {"account": mine})
+        self.assertRegex(answer["move"], r"^mv_[0-9a-f]{6}$")
+        rig.run()
+        self.assertEqual(rig.where(codex)["on"], ["Main"])
+
+    def test_a_notice_is_put_away_where_it_may_be(self):
+        """§8.3: `claimed` only on the Main Mac, and the claim then counts as gone (§0A A10); `removed` on the Mac its
+        Main Mac removed, and `link_meta.left` goes with it."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        ref = protocol.account_ref(*codex.account)
+
+        def kinds(mac):
+            return [one["kind"] for one in mac.engine.snapshot()["link"]["notice"]]
+        main.link.store.note_peer(laptop.id, claimed={ref: None})
+        main.engine.bump()
+        self.assertIn("claimed", kinds(main))
+        self.refused(laptop, "link-dismiss", {"kind": "claimed"}, "invalid")
+        self.refused(main, "link-dismiss", {"kind": "keys_missing"}, "invalid")
+        self.assertEqual(self.act(main, "link-dismiss", {"kind": "claimed"}), {})
+        self.assertNotIn("claimed", kinds(main))
+        self.assertIsNotNone(main.link.store.peer(laptop.id)["info"]["claimed"][ref])
+        alone = rig.mac("Alone")
+        alone.link.store.set_meta(left={"why": "removed", "main": "Main", "at": alone.engine.clock()})
+        alone.engine.bump()
+        self.assertEqual(kinds(alone), ["removed"])
+        self.act(alone, "link-dismiss", {"kind": "removed"})
+        self.assertEqual((kinds(alone), alone.link.store.meta("left")), ([], None))
+
+    def test_a_plan_is_good_once_for_its_own_mac_and_for_five_minutes(self):
+        """§8.3: `confirm_required` without a plan, `stale_plan` with another one, a used one or one that ran out."""
+        rig, main, laptop = self.linked()
+        there = protocol.short_ref("mac", laptop.id)
+        fields = {"mac": there, "holds": [], "lately": [], "back": [], "brought": [], "moves": []}
+        self.refused(main, "link-forget-plan", {"move": "mv_000000"}, "not_found")
+        with mock.patch.object(main.link.moves, "remove_plan", return_value=dict(fields)) as plan, \
+                mock.patch.object(main.link.moves, "remove") as remove, \
+                mock.patch.object(main.link.moves, "stop") as stop:
+            self.refused(main, "link-remove-plan", {"mac": "mac_000000"}, "not_found")
+            answer = self.act(main, "link-remove-plan", {"mac": there})
+            plan.assert_called_once_with(laptop.id)
+            self.assertRegex(answer["plan"]["plan_id"], r"^dp_[0-9a-f]{32}$")
+            self.refused(main, "link-remove", {"mac": there}, "confirm_required")
+            other = main.link._plan("link-stop-plan", None, macs=[], moves=[], waiting=[])["plan"]
+            self.refused(main, "link-remove", {"mac": there, "plan_id": other["plan_id"]}, "stale_plan")
+            remove.assert_not_called()
+            self.act(main, "link-remove", {"mac": there, "plan_id": answer["plan"]["plan_id"]})
+            remove.assert_called_once_with(laptop.id)
+            self.refused(main, "link-remove", {"mac": there, "plan_id": answer["plan"]["plan_id"]}, "stale_plan")
+            late = self.act(main, "link-remove-plan", {"mac": there})["plan"]
+            rig.pass_time(protocol.PLAN_TTL + 1)
+            self.refused(main, "link-remove", {"mac": there, "plan_id": late["plan_id"]}, "stale_plan")
+            self.assertEqual(remove.call_count, 1)
+            self.refused(main, "link-stop", {}, "confirm_required")        # a Linked Mac is left (§6.8)
+            stop.assert_not_called()
 
 
 if __name__ == "__main__":

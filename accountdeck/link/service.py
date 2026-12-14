@@ -19,6 +19,7 @@ import collections
 import copy
 import json
 import os
+import secrets
 import socket
 import subprocess
 import threading
@@ -571,7 +572,7 @@ class LinkService:
         order = [mac for mac in said if mac != main] if deck is not None else []
         if me not in order:
             order.append(me)
-        mine = self._held_here()
+        mine, ids = self._held_here(), deck_module.state_ids(self.engine, deck) if deck is not None else {}
         entries = [_mac_entry(main, name, "main", this=False, kind=main_kind, version=(peer or {}).get("app") or (
             said.get(main) or {}).get("app"), state="update_needed" if state == "update_needed" else "offline" if (
             state == "offline") else "ok", heard_at=(peer or {}).get("heard"), now=now, in_use=in_use == main)]
@@ -587,7 +588,8 @@ class LinkService:
             entries.append(_mac_entry(
                 mac, one["name"], "linked", this=False, kind=one.get("kind"), version=one.get("app"),
                 state="offline" if one.get("there") is False else "ok", heard_at=one.get("heard"), now=now,
-                in_use=in_use == mac, holds=[dict(held) for held in one.get("holds") or ()]))
+                in_use=in_use == mac, holds=[dict(held) for held in one.get("holds") or ()
+                                             if ids.get(held.get("account")) == held.get("account")]))
         return entries
 
     def _held_here(self):
@@ -1455,6 +1457,243 @@ class LinkService:
         self.moves_say("asked", None, provider, by_itself=False)
         return self.remote("link-borrow", request)
 
+    # ---- making a link: pairing's (§4.6, §4.7), which says itself what is in its way ----
+    def _link_setup(self, body):
+        self.pairing.setup(body.get("carrier"), body.get("setup_token"))
+        return {}
+
+    def _link_relay_again(self, body):
+        return self.pairing.relay_again(body.get("setup_token"))
+
+    def _link_invite(self, body):
+        return self.pairing.invite()
+
+    def _link_invite_cancel(self, body):
+        self.pairing.cancel_invite()
+        return {}
+
+    def _link_join(self, body):
+        folder = body.get("folder")
+        return self.pairing.join(str(body.get("invite") or ""), folder=folder if isinstance(folder, str) else None)
+
+    def _link_confirm(self, body):
+        return self.pairing.confirm(str(body.get("code") or ""))
+
+    # ---- a Linked Mac's own sign-ins at linking (§7.4): the plan and its confirm here, the steps in merge.py ----
+    def _link_merge_plan(self, body):
+        """K2: the plan against the newest fresh deck, as `link.merge.rows` shows it; `link-merge` gives merge.confirm
+        these rows, so a plan that changed meanwhile is `stale_plan` there."""
+        merge = self._merge(self.deck if isinstance(self.deck, dict) else None, self.store.meta("main"))
+        if merge is not None and merge["state"] == "waiting":
+            raise DeckError(words.no_deck_yet(self.main_name() or words.THE_MAIN), "busy")
+        if merge is None or merge["state"] != "ready" or not merge["rows"]:
+            raise DeckError("There is nothing to review on this Mac.", "not_found")
+        return self._plan("link-merge-plan", None, rows=merge["rows"], keep=merge["rows"])
+
+    def _link_merge(self, body):
+        """K3: the owner confirmed the plan as it was shown; one whose outcomes changed since is `stale_plan` (K2)."""
+        from ..switching import STALE_PLAN_MESSAGE
+        entry = self._confirmed("link-merge-plan", body)
+        now = merge_module.rows(self, self.deck) if isinstance(self.deck, dict) else []
+        if _outcomes(now) != _outcomes(entry["keep"]):
+            raise DeckError(STALE_PLAN_MESSAGE, "stale_plan")
+        merge_module.confirm(self, entry["keep"])
+        return {}
+
+    # ---- a sign-in this Linked Mac has from the Main Mac (§6.4, §6.7) ----
+    def _link_give_back(self, body):
+        """Give It Back. While the Main Mac can't be reached only with `anyway` (`confirm_required` without)."""
+        row = self._usable_here(body.get("account"))
+        if not self.reachable() and body.get("anyway") is not True:
+            raise DeckError(words.unreachable(self.main_name() or words.THE_MAIN), "confirm_required")
+        said = self.moves.give_back(row["provider"], row["identity"], reason="manual")
+        if "refused" in said:
+            raise DeckError(said["refused"], "invalid")
+        if "move" in said:
+            return {"move": protocol.short_ref("mv", said["move"])}
+        return {"waiting": said["waiting"]}
+
+    def _link_keep(self, body):
+        """Keep It Here and Stop Keeping: the link row's `keep`, which the next holdings tell the Main Mac (§6.4)."""
+        row = self._usable_here(body.get("account"))
+        known = self.store.account(row["provider"], row["identity"])
+        if known is None or known["holder"] != self.store.meta("mac") or known["status"] not in ("held", "kept"):
+            raise DeckError(f"This Mac has no sign-in of {row['label']} from {self.main_name() or words.THE_MAIN} to "
+                            "keep.", "invalid")
+        self.store.set_account(row["provider"], row["identity"], keep=body.get("keep") is True)
+        self.send_soon()
+        return {}
+
+    # ---- what the Main Mac decides about an account, a move or a Linked Mac (§6.7, §6.9, §7.2) ----
+    def _link_recall(self, body):
+        """Ask for It Back (`on`) and Never Mind: the link row's `recall`, which the next ctl tells that Mac (§6.7)."""
+        key = body.get("account")
+        row = self.engine.store.account(key) if isinstance(key, str) else None
+        known = None if row is None or row["provider"] not in protocol.LINK_PROVIDERS else self.store.account(
+            row["provider"], row["identity"])
+        if known is None or known["holder"] in (None, self.store.meta("mac")):
+            raise DeckError("No other Mac has this account.", "invalid")
+        self.store.set_account(row["provider"], row["identity"],
+                               recall=self.engine.clock() if body.get("on") is True else None)
+        self.send_soon()
+        return {}
+
+    def _link_lend_again(self, body):
+        """Try Again for one app's sign-ins on that Linked Mac (§7.2)."""
+        if body.get("provider") not in protocol.LINK_PROVIDERS:
+            raise DeckError("Choose Claude Code or Codex.", "invalid")
+        self.moves.try_again(self._linked_mac(body.get("mac")), body["provider"])
+        self.send_soon()
+        return {}
+
+    def _link_remove_plan(self, body):
+        mac = self._linked_mac(body.get("mac"))
+        return self._plan("link-remove-plan", mac, **self.moves.remove_plan(mac))
+
+    def _link_remove(self, body):
+        """Remove This Mac (§6.9). What it asked and what it was to be told go with it."""
+        mac = self._linked_mac(body.get("mac"))
+        self._confirmed("link-remove-plan", body, mac)
+        self.moves.remove(mac)
+        with self._lock:
+            self.results.pop(mac, None)
+            self.asked = collections.deque(one for one in self.asked if one[0] != mac)
+            for key in [key for key in self.lending if key[0] == mac]:
+                del self.lending[key]
+        return {}
+
+    def _link_forget_plan(self, body):
+        move = self._move_id(body.get("move"))
+        return self._plan("link-forget-plan", move, **self.moves.forget_plan(move))
+
+    def _link_forget(self, body):
+        move = self._move_id(body.get("move"))
+        self._confirmed("link-forget-plan", body, move)
+        self.moves.forget(move)
+        return {}
+
+    # ---- the end of a link (§6.8) ----
+    def _link_unlink(self, body):
+        self.moves.unlink(anyway=body.get("anyway") is True)
+        return {}
+
+    def _link_stop_plan(self, body):
+        return self._plan("link-stop-plan", None, **self.moves.stop_plan())
+
+    def _link_stop(self, body):
+        """Without a Linked Mac left and nothing that waits for the owner it needs no plan (§6.8, §0A A21)."""
+        if self.store.peers() or self.waiting():
+            self._confirmed("link-stop-plan", body)
+        self.moves.stop()
+        return {}
+
+    # ---- a copied Mac (§6.11, §0A A12): Use Them Here, while no join runs ----
+    def _link_copy_use_plan(self, body):
+        with self.pairing.no_join():
+            return self._plan("link-copy-use-plan", None, **self.moves.copy_plan())
+
+    def _link_copy_use(self, body):
+        with self.pairing.no_join():
+            self._confirmed("link-copy-use-plan", body)
+            self.moves.copy_use()
+        return {}
+
+    # ---- any Mac ----
+    def _link_rename_mac(self, body):
+        """This Mac's name, 1 to NAME_MAX characters on one line. The Main Mac keeps the names apart: one that a Linked
+        Mac has gets a number (§4.7, §0A A18). Every note says it from now on."""
+        name = body.get("name")
+        name = " ".join("".join(char if char.isprintable() else " " for char in name).split()) if isinstance(
+            name, str) else ""
+        if not 1 <= len(name) <= protocol.NAME_MAX:
+            raise DeckError(f"Give this Mac a name of up to {protocol.NAME_MAX} characters.", "invalid")
+        if self.role == "main":
+            name = numbered(name, [peer["name"] for peer in self.store.peers()])
+        with self._name_lock:
+            self.store.set_meta(name=name)
+            self._name = name
+        self.send_soon()
+        return {}
+
+    def _link_retry(self, body):
+        """Try Again: the carrier is opened anew and asked at once, as after a wake, without waiting out the pause
+        after failures (§4.10). A Mac without a link has none."""
+        if self.role != "standalone":
+            carrier, self.failures, self.retry_at = self.carrier, 0, 0.0
+            self._renew = self.unsent = True
+            if carrier is not None:
+                _close(carrier)
+            self._wake.set()
+            self._kick.set()
+        return {}
+
+    def _link_dismiss(self, body):
+        """Puts a notice of the link away (§8.3): `claimed` on the Main Mac (each claim then counts as gone, §0A A10),
+        `removed` on a Mac its Main Mac removed (`link_meta.left` goes), `swap` and `restored`."""
+        kind, now = body.get("kind"), self.engine.clock()
+        if kind not in ("swap", "restored", "removed", "claimed") or kind == "claimed" and self.role != "main":
+            raise DeckError("That line stays until what it says is settled.", "invalid")
+        if kind == "claimed":
+            for peer in self.store.peers():
+                claimed = peer["info"].get("claimed") or {}
+                if any(gone is None for gone in claimed.values()):
+                    self.store.note_peer(peer["mac"], claimed={ref: now if gone is None else gone
+                                                               for ref, gone in claimed.items()})
+        elif kind == "removed":
+            left = self.store.meta("left")
+            if self.role == "standalone" and isinstance(left, dict) and left.get("why") == "removed":
+                self.store.set_meta(left=None)
+        return {}
+
+    # ---- plans and names of the link-* actions ----
+    def _plan(self, action, about, *, keep=None, **fields):
+        """A plan of §8.3 with its id (contract.PLAN_IDS and 32 hex), good for PLAN_TTL and one use: kept in
+        engine.plans with what it is `about` (a Mac, a move) and what its confirm needs (`keep`). An id or end the moves
+        put in `fields` is replaced: the plan is the service's."""
+        from ..contract import PLAN_IDS
+        fields = {key: value for key, value in fields.items() if key not in ("plan_id", "expires")}
+        plan = {"plan_id": f"{PLAN_IDS[action]}_{secrets.token_hex(16)}",
+                "expires": self.engine.clock() + protocol.PLAN_TTL, **fields}
+        with self.engine.lock:
+            self.engine.plans[plan["plan_id"]] = {"purpose": action, "about": about, "expires": plan["expires"],
+                                                  "keep": keep}
+        return {"plan": plan}
+
+    def _confirmed(self, action, body, about=None):
+        """The plan the owner saw, taken: `confirm_required` without one; `stale_plan` for one that ran out, was used, or
+        is about something else. Returns what was kept with it."""
+        from ..switching import CONFIRM_MESSAGE, STALE_PLAN_MESSAGE
+        plan_id = body.get("plan_id")
+        if plan_id is None:
+            raise DeckError(CONFIRM_MESSAGE, "confirm_required")
+        with self.engine.lock:
+            entry = self.engine.plans.pop(plan_id, None) if isinstance(plan_id, str) else None
+        if not isinstance(entry, dict) or self.engine.clock() >= entry["expires"] or (
+                entry.get("purpose"), entry.get("about")) != (action, about):
+            raise DeckError(STALE_PLAN_MESSAGE, "stale_plan")
+        return entry
+
+    def _usable_here(self, key):
+        """This Mac's usable row of a Claude Code or Codex account."""
+        row = self.engine.store.account(key) if isinstance(key, str) else None
+        if row is None or row["provider"] not in protocol.LINK_PROVIDERS or is_frozen(row):
+            raise DeckError("That account no longer exists.", "not_found")
+        return row
+
+    def _linked_mac(self, ref):
+        """The id of the Linked Mac that `ref` (mac_<6 hex>) names."""
+        for peer in self.store.peers():
+            if protocol.short_ref("mac", peer["mac"]) == ref:
+                return peer["mac"]
+        raise DeckError(words.GONE, "not_found")
+
+    def _move_id(self, ref):
+        """The id of the open move that `ref` (mv_<6 hex>) names."""
+        for move in self.store.moves(open_only=True):
+            if protocol.short_ref("mv", move["id"]) == ref:
+                return move["id"]
+        raise DeckError("That move is over.", "not_found")
+
     def _link_accept(self, body):
         """Use It Here on accounts another Mac brought (§0A A18 point 1 d, A21, A23): each is an account like any other
         from now on, and its mark stays, with the time it was accepted. One that doesn't wait is no error. Only here:
@@ -2285,12 +2524,12 @@ class LinkService:
 
     def frozen_live(self, live):
         """The mirror found a login in Claude Code whose account is frozen here (§6.1 rule 3). An old login this Mac
-        gave away or put away is replaced (Moves.ghost); any other was made by hand (§7.4). Standalone: nothing, and the
-        login is left alone as in 2.3."""
-        if self.role == "standalone":
+        gave away or put away is replaced (Moves.ghost), also on a Mac without a link, where one can come after the end
+        of a link (reports/P3.md, "For P4 and P8: names"). Any other was made by hand (§7.4): adopted while linked, left
+        alone as in 2.3 on a Mac on its own. A copied Mac changes nothing before its owner decides (§6.11)."""
+        if self.copied or self.moves.ghost(live) or self.role == "standalone":
             return
-        if not self.moves.ghost(live):
-            self.moves.adopt("claude_cli", live)
+        self.moves.adopt("claude_cli", live)
 
     def watched(self, visible):
         """The page polled /api/state (`visible`: with visible=1) or the menu opened (§5.4): a Linked Mac whose keyboard
@@ -2338,6 +2577,11 @@ class LinkService:
 
 
 CARRIER_KINDS = ("relay", "folder")
+
+
+def _outcomes(rows):
+    """What a merge plan decides, row by row: (account, app, outcome). Its texts change with each session."""
+    return [(row.get("account"), row.get("provider"), row.get("outcome")) for row in rows or () if isinstance(row, dict)]
 
 
 def _outcome(result):

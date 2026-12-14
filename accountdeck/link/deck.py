@@ -239,7 +239,8 @@ def _macs(link, me):
              "there": True, "holds": []}]
     for peer in link.store.peers():
         holds = [{"account": one["main_id"], "provider": one["provider"], "in_use": (one.get("idle_s") or 0) < 1,
-                  "kept": bool(one.get("keep"))} for one in link.said.get(peer["mac"], ()) if one.get("main_id")]
+                  "kept": bool(one.get("keep"))} for one in link.said.get(peer["mac"], ()) if one.get("main_id") and (
+                 link.store.account(one["provider"], one["identity"]) or {}).get("holder") == peer["mac"]]
         macs.append({"mac": peer["mac"], "name": peer["name"], "role": "linked", "kind": peer["info"].get("kind"),
                      "app": peer["app"], "heard": peer["heard"], "there": link.there(peer["mac"]),
                      "holds": holds[:protocol.LIST_MAX]})
