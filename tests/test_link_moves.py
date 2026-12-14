@@ -2181,6 +2181,90 @@ class BringBackTests(EpochTestCase):
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].tick(), then, meanwhile=(False,)), 3)
 
 
+class NewerReturnTests(TwoMacsTestCase):
+    """§6.4, last paragraph (§0A A11): a return that meets a usable row on the Main Mac, above that row's epoch, is the
+    newer. The Main Mac puts its own away first, as for a claim: kept, unless it is dead (T3). Not a Codex one that
+    works: it stays, and the one that came is put away (§0A A18 point 3 c). The merge plan's rule 2 sends one so."""
+
+    def offered(self, provider, *, dead):
+        """Work is saved on the Main Mac, and the Laptop had its own sign-in of Work when it was linked, `adopted` at a
+        new epoch as the merge plan makes it (§7.4). The Main Mac's own is dead, or works. Answers once the Laptop's
+        give back (`own`) is on its way."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add(provider, HOME, live=True)
+        work = main.add(provider, WORK)
+        mine = laptop.add(provider, WORK)
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        if dead:
+            work.ended = "by its owner"
+            try:
+                main.renew(work, provider)      # refused: Claude Code's renewal raises, Codex's says so in the row
+            except DeckError:
+                pass
+            self.assertTrue(main.link.dead(protocol.account_ref(provider, work.identity)))
+        store, row = laptop.link.store, laptop.account(mine, provider)
+        epoch = store.next_epoch()
+        laptop.link.moves.set_epoch(row, epoch)
+        store.set_account(provider, mine.identity, main_id=None, holder=laptop.id, status="adopted", epoch=epoch)
+        self.assertIn("move", laptop.link.moves.give_back(provider, mine.identity, reason="own"))
+        return rig, main, laptop, work, mine
+
+    @staticmethod
+    def settle(rig, *macs):
+        for _ in range(3):
+            for mac in macs:
+                mac.link.send_soon()
+            rig.run()
+            for mac in macs:
+                mac.tick()
+
+    def test_the_main_mac_s_own_goes_first(self):
+        """Its own sign-in is put away, kept when it works and not when it is dead, with a line in the history; the
+        return is taken at its epoch. A Codex one that works stays, gets that epoch, and the one that came is put away."""
+        for provider, dead in (("claude_cli", True), ("claude_cli", False), ("codex", True), ("codex", False)):
+            with self.subTest(provider=provider, dead=dead):
+                rig, main, laptop, work, mine = self.offered(provider, dead=dead)
+                self.settle(rig, laptop, main)
+                back = laptop.tables().moves[-1]
+                link = main.link.store.account(provider, work.identity)
+                self.assertEqual((back["kind"], back["state"]), ("return", "took"))
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (main.id, "held", back["epoch"]))
+                self.assertEqual(main.link.moves.epoch_of(main.account(work, provider)), back["epoch"])
+                line = main.engine.store.events(1)[0]["message"]
+                if provider == "codex" and not dead:
+                    self.assertEqual((rig.where(work)["on"], rig.where(mine)["on"]), (["Main"], []))
+                    self.assertEqual([place.partition(":")[0] for place in rig.where(mine)["put away"]], ["Main"])
+                    self.assertNotIn("came back", line)
+                else:
+                    self.assertEqual(rig.where(mine)["on"], ["Main"])
+                    self.assertEqual(len(main.link.moves._ids("link-retired-")), 0 if dead else 1)
+                    self.assertEqual(line, f"{main.account(work, provider)['label']} came back from Laptop. It is newer "
+                                           "than the sign-in here, which was put away.")
+                rig.nothing_lost(*[work] * dead)
+
+    def test_a_newer_return_cut_short(self):
+        """R2 and R5's crash column: the return is taken, or declined and back on the Laptop, and one Mac at most can
+        use the sign-in. Once the Main Mac has put its own away at the return's epoch, the same offer is `stale_epoch`
+        there, and the Laptop has it back (§6.2)."""
+        def make():
+            return self.offered("claude_cli", dead=True)[0]
+
+        def then(rig, last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            self.settle(rig, laptop, main)
+            *dead, mine = [line for line in rig.authority.sign_ins if line.email == WORK]
+            # §6.13: what R4b's renewal was told died with AccountDeck, or nobody can say whether it was asked.
+            asked = last in ("provider:ask", "provider:answer") or last.startswith("vault:cli-stash-")
+            self.assertEqual(len(rig.where(mine)["on"]), 1 - (asked and rig.where(mine)["lost"]))
+            rig.nothing_lost(*dead, *[mine] * asked)
+        self.assertGreater(crash_everywhere(make, lambda rig: (rig.run(), rig["Main"].tick()), then,
+                                            meanwhile=(False,)), 5)
+
+
 class MergeSeamTests(TwoMacsTestCase):
     """What the merge plan (link/merge.py, §7.4) calls, and what it leaves to Moves."""
 

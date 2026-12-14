@@ -94,6 +94,7 @@ NOT_ELSEWHERE = "No other Mac has a working sign-in of this account right now."
 FAILED = "This sign-in could not be moved, so it stays where it was."
 WAY = "Cancelled: your terminals get another account now."
 CLAIM = "{mac} says it has {label}. This Mac put its own sign-in for it away."      # the history line (§4.9)
+NEWER_BACK = "{label} came back from {mac}. It is newer than the sign-in here, which was put away."     # §4.9, §6.4
 # What the other Mac's answer means for the one who asked for a lend.
 DECLINED = {"capacity": FULL, "unusable": "This sign-in didn’t work on {mac}.",
             "unverified": "{mac} could not check this sign-in with Claude just now.",
@@ -305,6 +306,7 @@ class Moves:
         self._asked = {}                        # app -> who wanted the next borrowed account: "owner" or "link"
         self._again = {}                        # (Mac, account id) -> (until when, swap_for): a lend that goes out again
         self._went_idle = set()                 # the returns that nobody asked for, for the Main Mac's alert
+        self._newer = set()                     # returns taken over a usable row here, for the history line (§6.4)
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
@@ -466,7 +468,7 @@ class Moves:
         if engine.runner.busy and ((job := engine.runner.pending()) is None or job["provider"] in (None, provider)):
             wait(SWITCHING)
         if row is not None:
-            if self.vault.path(STASH[provider] + row["id"]).exists():
+            if self._renewing(row):
                 wait(RENEWING)
             try:
                 engine.resets.check_remove(row)         # the outcome of a limit reset is not known
@@ -482,6 +484,15 @@ class Moves:
         for mac, listed in list(self._listed.items()):      # put back now, this Mac would answer that move anew (A12)
             if any(who == (provider, identity) and name != move for name, who in listed.items()):
                 wait(UNREAD, mac, later=True)
+
+    def _renewing(self, row):
+        """A renewal of the row's sign-in isn't settled: its stash is there, and says nothing final. One that the provider
+        refused for good leaves a Codex stash that says `spent` (Accounts._mark_spent): settled, as the sign-in is dead.
+        One that can't be read counts as unsettled."""
+        name = STASH[row["provider"]] + row["id"]
+        if not self.vault.path(name).exists():
+            return False
+        return row["provider"] != CODEX or not (self._record(name) or {}).get("spent")
 
     def _left_out(self, provider, identity):
         """A `link-out` of this account that belongs to no open move is still here (§0A A26 point 1): one of a closed
@@ -1278,7 +1289,7 @@ class Moves:
                     self._may_move(provider, identity, peer=peer, move=name)
                     row = self.rows.find(provider, identity)
                     if offer["kind"] != "deliver" and row is not None and not is_frozen(row):
-                        raise _Wait(CHANGED)    # step 4 puts this Mac's own away first (§6.4)
+                        self._newer_back(peer, offer, row)
                 except _Wait:
                     if self._now() - self._since.get(name, self._now()) < protocol.DECIDE_WITHIN:
                         return
@@ -1297,6 +1308,23 @@ class Moves:
             self.engine.bump()
         if (move["state"], move["giver"]) == ("taking", peer):
             self._take(move)
+
+    def _newer_back(self, peer, offer, row):
+        """R2 of a return that meets a usable row here, above its epoch (§6.4, §0A A11): this Mac got another sign-in of
+        the account while the return was on its way, and the return is the newer. This Mac's own goes away first, as for
+        a claim (§6.11): kept, unless it is dead (T3), and the account is the giver's at the return's epoch until the
+        take ends. Not a Codex one that works (§0A A18 point 3 c, A23 point 4): it stays, and R5 puts the one that came
+        away (`_save_delivered`)."""
+        provider, identity = row["provider"], row["identity"]
+        if offer["kind"] != "return":
+            raise _Wait(CHANGED)                # a lend into a usable row is refused before (`capacity`)
+        if provider == CODEX and row["credential_state"] != "reauth_required":
+            return
+        self._retire(provider, identity, lambda _answer: None, epoch=offer["epoch"], checks=False, receiver=peer,
+                     status="lent")
+        if not is_frozen(self.rows.find(provider, identity)):
+            raise _Wait(CHANGED)                # it is tried again, for DECIDE_WITHIN at most, then "busy"
+        self._newer.add(offer["id"])
 
     def _refuses(self, peer, offer):
         """The reason why this Mac won't take the move, whatever happens, or None (R1)."""
@@ -1493,7 +1521,8 @@ class Moves:
         provider, identity, record = move["provider"], move["identity"], dict(incoming["record"])
         main, known = self.store.role() == "main", self.rows.find(provider, identity)
         delivery = main and move["kind"] == "deliver"
-        if delivery and known is not None and not is_frozen(known):
+        if (delivery or main and move["kind"] == "return" and provider == CODEX) and known is not None and not (
+                is_frozen(known)):
             self._save_delivered(move, incoming, known)
             return
         # A decline here is safe only while the giver's copy is the one that came. After R4b renewed it here, the
@@ -1540,6 +1569,10 @@ class Moves:
                 self.rows.record_generation(key, digest, source="link", health=record["health"])
         diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
                         acct=diagnostics.account_ref(key))
+        if move["id"] in self._newer:
+            self._newer.discard(move["id"])
+            self.engine.store.event("link", NEWER_BACK.format(label=self.rows.account(key)["label"],
+                                                              mac=self._name(move["giver"])))
         if brings:
             try:
                 self.service.added(key)             # the history line: "{mac} added {e-mail}."
@@ -1631,8 +1664,9 @@ class Moves:
     def _save_delivered(self, move, incoming, row):
         """R5 on the Main Mac for an account whose row is usable here (§6.5): saved as a sign-in made on another Mac,
         which may be the older one, so a stored one that is newer and works stays (`older`). A Codex one never replaces
-        a stored one that works (§0A A18 point 3 c): it is put away, and T7 brings it back once the stored one is dead.
-        "took" is said only when the vault has the one that came, or the stored one works."""
+        a stored one that works (§0A A18 point 3 c): it is put away, and T7 brings it back once the stored one is dead;
+        so too a Codex return above the row's epoch (§6.4), whose epoch the stored one gets. "took" is said only when
+        the vault has the one that came, or the stored one works."""
         provider, identity, key, me = move["provider"], move["identity"], row["id"], self.store.meta("mac")
         record = dict(incoming["record"])
         with self._account(key), self._record_lock(provider, key):
@@ -1650,7 +1684,7 @@ class Moves:
             if not works and _fingerprint(provider, self._record(key)) != incoming["fingerprint"]:
                 self._decline(move, "busy")     # nothing would work then: the other Mac keeps it
                 return
-            epoch = max(move["epoch"], self.store.next_epoch())
+            epoch = max(move["epoch"], self.store.next_epoch()) if move["kind"] == "deliver" else move["epoch"]
             self.set_epoch(self.rows.account(key), epoch)
             follows = self._brought_by_another(row, move["giver"])
             with self._step():
