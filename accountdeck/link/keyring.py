@@ -443,8 +443,9 @@ def _from_database(store, known: LedgerDoc | None) -> LedgerDoc:
     accounts that have no link row (`_remembered`).
 
     Who has a sign-in is `link_accounts.holder`, which changes when a move closes (§6.3, §6.4), with two exceptions: a
-    move that is `sent` is away whatever the row says, and one still `freezing` is here, since nothing was sent. Any
-    other frozen account isn't here, also when its link row says so: that row came with an older copy."""
+    move that is `sent` is away whatever the row says, and one still `freezing` is here, since nothing was sent. But the
+    retire of an account that another Mac has is about a login typed here by hand, and not about that Mac's (§6.14).
+    Any other frozen account isn't here, also when its link row says so: that row came with an older copy."""
     meta = store.all_meta()
     mac, main, known = meta["mac"], meta["main"], known or LedgerDoc(meta["mac"])
     moves, rows, accounts = store.moves(), _link_rows(store, known), _accounts(store)
@@ -458,7 +459,8 @@ def _from_database(store, known: LedgerDoc | None) -> LedgerDoc:
         ref = account_ref(move["provider"], move["identity"])
         if move["state"] == "sent":
             out[ref] = OutMark(move["receiver"], move["epoch"], move["id"])
-        elif move["state"] == "freezing" and move["kind"] != "deliver":     # a delivery was never an account here
+        elif move["state"] == "freezing" and move["kind"] != "deliver" and (        # a delivery was never one here
+                move["kind"] != "retire" or ref not in rows or rows[ref]["holder"] == mac):
             staying.add(ref)
         elif move["state"] == "took":
             took[ref, move["side"], move["epoch"]] = move

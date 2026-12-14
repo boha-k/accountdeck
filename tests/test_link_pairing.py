@@ -1581,11 +1581,30 @@ class KeyringTests(LinkTestCase):
             self.save(mac, *names.values(), owner="moved")
             mac.store.set_account("codex", "a link row", holder=holder, status=held["a link row"])
             for number, name in enumerate(names.values()):
-                mac.store.add_move(f"{number:032x}", kind="retire", provider="codex", identity=name, giver=own, receiver=own,
-                                   epoch=12, side="giver", state="freezing")
+                mac.store.add_move(f"{number:032x}", kind="lend" if mac is main else "return", provider="codex", identity=name,
+                                   giver=own, receiver=self.PRO, epoch=12, side="giver", state="freezing")
             ledger = mac.keyring.record(mac.store)
             self.assertEqual({names[ref]: mark.status for ref, mark in ledger.held.items() if ref in names}, held)
             self.assertFalse(set(names) & set(ledger.out))
+
+    def test_a_sign_in_being_put_away_is_still_where_it_was(self):
+        """Two kinds of it (§6.14): this Mac's own, which is here again if that comes to nothing, and a login typed by hand for
+        an account that another Mac has. While they are under way, nothing has changed hands."""
+        own, names = self.IDENTITY.mac, ("never moved", "here", "elsewhere", "nobody's")
+        for mac, role, other in ((self.main, "main", self.AIR), (self.pro, "linked", self.PRO)):
+            self.linked(mac, role=role)
+            self.save(mac, *names[:2])
+            self.save(mac, *names[2:], owner="moved")
+            for name, holder, status in zip(names[1:], (own, other, None), ("held", "lent", "signin")):
+                mac.store.set_account("codex", name, holder=holder, status=status, epoch=2)
+            before = mac.keyring.record(mac.store)
+            self.assertEqual({ref: mark.to for ref, mark in before.out.items()},
+                             {account_ref("codex", "elsewhere"): other, account_ref("codex", "nobody's"): None})
+            for number, name in enumerate(names):
+                mac.deck.update(mac.deck.find("codex", name)["id"], owner="moved")
+                mac.store.add_move(f"{number:032x}", kind="retire", provider="codex", identity=name, giver=own, receiver=own,
+                                   epoch=2, side="giver", state="freezing")
+            self.assertEqual(mac.keyring.record(mac.store), before)
 
     def test_a_folder_put_back_is_told_from_a_crash(self):
         mac = self.linked(self.main)
