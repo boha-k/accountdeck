@@ -69,6 +69,7 @@ from accountdeck.link.keyring import Keyring, NoteCounter
 from accountdeck.link.moves import Moves
 from accountdeck.link.pairing import Pairing
 from accountdeck.link.relay import RelayCarrier
+from accountdeck.link import service as service_module
 from accountdeck.link.service import LinkService
 from accountdeck.platform import credstore
 from accountdeck.platform.keychain import VAULT_SERVICE, KeychainError, VaultCipher, vault_account
@@ -456,8 +457,8 @@ class Mac:
         return True
 
     def _let_jobs_end(self):
-        """A switch or a repair that a tick or a note began runs on a thread of its own. Nothing else happens until it is
-        over, or waits for a session that still runs: otherwise the same seed would not be the same run."""
+        """A switch or a repair that a tick or a note began runs on a thread of its own. Nothing else happens until it
+        is over, or waits for a session that still runs: otherwise the same seed would not be the same run."""
         runner, until = self.engine.runner, time.monotonic() + 30
         while runner.busy and not self._dead:
             job = runner.pending() or {}
@@ -727,8 +728,11 @@ class Mac:
 
     def keyring(self):
         """This Mac's keyring, as AccountDeck opens it."""
-        return Keyring(self.paths.data_dir, keychain=self.keychain,
-                       **({"hw": self.hardware} if KEYRING_KNOWS_THE_HARDWARE else {}))
+        return Keyring(self.paths.data_dir, **self.own_keys())
+
+    def own_keys(self):
+        """What a Keyring would ask the system for: the keychain, and whose hardware this is."""
+        return {"keychain": self.keychain, **({"hw": self.hardware} if KEYRING_KNOWS_THE_HARDWARE else {})}
 
     def _link_has_ended(self):
         """What the ledger item says, which outlives the link (SPEC §3.4)."""
@@ -1240,7 +1244,8 @@ class RigLink(LinkService):
 
     def __init__(self, engine):
         super().__init__(engine)
-        self.mac, self.keyring = Rig._open.mac_at(engine.paths.data_dir), self.open_keyring()
+        self.mac = Rig._open.mac_at(engine.paths.data_dir)
+        self.keyring = self.mac.keyring()
         self.counter, self.hello = NoteCounter(self.keyring, self.store), os.urandom(16).hex()
         # Since this start: each peer's newest hello, who echoed mine, when a fresh ctl came from it, and when each of
         # mine went out. Times are `uptime`.
@@ -1306,6 +1311,9 @@ class RigLink(LinkService):
 
     def woke(self):
         self.listening = self.uptime()
+
+    def uptime(self):
+        return self.mac.uptime()
 
     # ---- for pairing.py and moves.py ----
     def identity(self):
@@ -1844,19 +1852,18 @@ class Rig:
                 self.db.execute("PRAGMA synchronous=OFF")
                 super()._migrate()
 
+        class Ring(Keyring):
+            """The one that link/service.py makes, with this Mac's keychain and hardware."""
+
+            def __init__(self, data_dir, **_options):
+                super().__init__(data_dir, **rig.mac_at(data_dir).own_keys())
+
         class Link(self.service):
-            """The service, with what is this Mac's own: its name, its keychain and hardware, the clock that goes on in
-            its sleep, and a carrier of the rig's."""
+            """The service, with what is this Mac's own: its name, and a carrier of the rig's."""
 
             def __init__(self, engine):
                 super().__init__(engine)
                 self._name = rig.mac_at(engine.paths.data_dir).name
-
-            def open_keyring(self):
-                return rig.mac_at(self.engine.paths.data_dir).keyring()
-
-            def uptime(self):
-                return rig.mac_at(self.engine.paths.data_dir).uptime()
 
             def open_carrier(self, settings, *, group, member, token):
                 return rig.open_carrier(rig.mac_at(self.engine.paths.data_dir), settings, group=group, member=member,
@@ -1881,6 +1888,8 @@ class Rig:
                 mock.patch.object(switch_codex, "RPC", _SignInPage),
                 mock.patch.object(engine_module, "Store", Store),
                 mock.patch.object(engine_module, "LinkService", Link),
+                mock.patch.object(service_module, "Keyring", Ring, create=True),
+                mock.patch.object(service_module, "Moves", self.moves, create=True),
                 *([] if ENGINE_KNOWS_THE_LINK else [mock.patch.object(Engine, "_reconcile_restored", recover_first)]),
                 *(mock.patch.object(module, "atomic_write", write) for module in writers)]
 
@@ -2138,12 +2147,14 @@ def crash_everywhere(make, act, then, *, on="Main", meanwhile=(False, True), pow
 
 class RigTestCase(unittest.TestCase):
     """`self.rig(…)` makes the test's rig. It is closed, and asked a last time for faults, when the test makes another
-    one or ends."""
+    one or ends. `service`: what its Macs have for LinkService unless a test names one, so that a subclass plays the
+    same tests on another."""
+    service = RigLink
 
     def rig(self, **options):
         self._close()
         self.addCleanup(self._close)
-        return Rig(**options)
+        return Rig(**{"service": self.service, **options})
 
     @staticmethod
     def _close():

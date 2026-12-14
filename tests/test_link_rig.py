@@ -14,7 +14,7 @@ import uuid
 
 from accountdeck import core
 from accountdeck.core import DeckError, FileTransaction, is_frozen, json_bytes, read_json
-from accountdeck.link import crypto, protocol
+from accountdeck.link import crypto, protocol, service
 from accountdeck.link.store import LinkStore
 from accountdeck.platform import credstore, keychain
 from accountdeck.providers import claude_cli, codex
@@ -893,6 +893,21 @@ class LinkTests(RigTestCase):
         rig.link(rig.mac("Main"), rig.mac("Laptop"), carrier=carrier)
         return rig, rig["Main"], rig["Laptop"]
 
+    def assertDropped(self, mac, *reasons):
+        """Why notes were dropped there. Only the stand-in keeps that; the real service logs it."""
+        if self.service is RigLink:
+            self.assertEqual(set(mac.link.dropped), set(reasons))
+
+    def test_what_a_service_makes_for_itself(self):
+        """The real one makes its keyring and its moves by the names that link/service.py has for them."""
+        rig, main, _laptop = self.linked()
+        ring = service.Keyring(main.paths.data_dir)
+        self.assertEqual((ring.load(), service.Moves), (main.link.keyring.load(), SmallMoves))
+        self.assertIsNotNone(ring.load())
+        with self.subTest("the same tests on another service"):
+            other = type("Other", (RigLink,), {})
+            self.assertTrue(issubclass(type("OnOther", (LinkTests,), {"service": other})().rig().service, other))
+
     def test_there_and_back_over_each_carrier(self):
         for carrier in CARRIERS:
             with self.subTest(carrier=carrier):
@@ -1487,8 +1502,8 @@ class LinkTests(RigTestCase):
             rig.live(60)
             self.assertEqual((rig.where(work)["on"], laptop.account(work)["owner"]), (["Air"], "v2"))
         played()
-        self.caught(r"Claude Code on Air has login \d of work's Claude Code sign-in 1, which came with a copy of Laptop",
-                    played, forgets="that it may come back")
+        self.caught(r"Claude Code on Air has login \d of work's Claude Code sign-in 1, which came with a copy of "
+                    "Laptop", played, forgets="that it may come back")
         self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, forgets="to save it")
 
     def test_notes_held_back_refused_and_repeated(self):
@@ -1501,7 +1516,8 @@ class LinkTests(RigTestCase):
         laptop.speaks = (2, 2)                                      # an AccountDeck of another time
         rig.partition(main, laptop, on=False)
         rig.run()
-        self.assertEqual((set(laptop.link.dropped), laptop.move_state(work)), ({"version"}, None))
+        self.assertDropped(laptop, "version")
+        self.assertIsNone(laptop.move_state(work))
         laptop.speaks = None
         main.link.send_soon()
         rig.hub.fail_next("unreachable", 2)
@@ -1511,11 +1527,11 @@ class LinkTests(RigTestCase):
         rig.run()
         laptop.restart()
         rig.run()
-        laptop.link.dropped.clear()
+        laptop.link.dropped = []
         for note in [note for note in rig.notes if note.slot in ("ctl", "deck")]:
             rig.replay(note)
             rig.run()
-        self.assertEqual(set(laptop.link.dropped), {"seq"})
+        self.assertDropped(laptop, "seq")
         self.assertEqual(rig.where(work)["on"], ["Main"])
 
     def test_a_locked_keychain_and_a_full_disk_in_a_move(self):
