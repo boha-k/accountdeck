@@ -111,7 +111,8 @@ DELIVER_AGAIN = ("busy", "unreadable", "not_linked")
 REBUILT_AGAIN = ("unverified", "version", "capacity")
 FULL_THERE = "{main} has {count} accounts from this Mac to accept first."
 NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds the account, whoever is named (§6.5)
-BROUGHT = "brought"                             # the mark of a row a delivery made on the Main Mac (§3.1, §0A A23)
+BROUGHT = "brought"                             # the mark of a row another Mac brought to the Main Mac (§3.1, §0A A23)
+SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
 
 
 class _Wait(DeckError):
@@ -1253,6 +1254,9 @@ class Moves:
         link, mark = self.store.account(provider, identity), self._in_item(provider, identity)
         if offer["epoch"] <= max(link["epoch"] if link else -1, -1 if mark is None else mark):
             return "stale_epoch"
+        if offer["kind"] == "return" and self._new_to(peer, self.rows.find(provider, identity)) and self._brought_full(
+                peer):
+            return "capacity"                   # it would be brought, as a delivery (§7.4; review F1)
         if offer["kind"] == "lend":
             here = [one for one in self.store.accounts() if one["provider"] == provider and one["status"] == "held"
                     and one["holder"] == self.store.meta("mac") and not is_frozen(self.rows.find(provider, one["identity"]))]
@@ -1430,12 +1434,24 @@ class Moves:
         if delivery and known is not None and not is_frozen(known):
             self._save_delivered(move, incoming, known)
             return
-        # A row a delivery makes waits for the owner, marked in the commit that makes it usable (§0A A18 point 1); the
-        # link-in says so before the row is made, so a take cut short in between still marks it.
-        brings = delivery and (known is None or bool(incoming.get("brings")))
+        # A decline here is safe only while the giver's copy is the one that came. After R4b renewed it here, the
+        # giver's is used up and the link-in's may be the only one that works: then it is taken, or waits.
+        renewed = incoming["proof"] == "renewed"
+        if not delivery and known is not None and not is_frozen(known):
+            # The row became usable here after R1, and R5 never fills a usable row: after DECIDE_WITHIN the move is
+            # declined as R1 would have declined it (review F6).
+            if not renewed and self._now() - self._since.get(move["id"], self._now()) >= protocol.DECIDE_WITHIN:
+                self._decline(move, "busy")
+                return
+            raise _Wait(CHANGED)
+        # A row that a move from another Mac makes waits for the owner, whatever the move's kind, and so does the frozen
+        # row that only showed that Mac's own holding (§6.5, §7.4; §0A A18 point 1, A23 point 3; review F1). It is
+        # marked in the commit that makes it usable; the link-in says so before the row is made, so a take cut short in
+        # between still marks it.
+        brings = main and (bool(incoming.get("brings")) or self._new_to(move["giver"], known))
         follows = main and not brings and known is not None and self._brought_by_another(known, move["giver"])
-        if brings and known is None:
-            if self._brought_full(move["giver"]):
+        if brings and not incoming.get("brings"):
+            if not renewed and self._brought_full(move["giver"]):      # R1 counted: in a race one more comes
                 self._decline(move, "capacity")
                 return
             incoming = {**incoming, "brings": True}
@@ -1448,6 +1464,7 @@ class Moves:
             fields, digest, record = self._fill(key, provider, record, epoch=epoch, move_id=move["id"])
             if _fingerprint(provider, self.vault.get(key)) != incoming["fingerprint"]:
                 raise DeckError("The sign-in that came from another Mac could not be stored.", "vault")
+            fields["flags"].pop(SHOWS, None)    # it holds the sign-in now
             with self._step():
                 self.store.update_account(key, owner="v2", **fields)
                 self.store.set_account(provider, identity, main_id=key if main else move["main_id"],
@@ -1472,7 +1489,7 @@ class Moves:
         if move["kind"] == "lend" and (provider == CODEX or record["health"] == "ok"):
             who = "swap" if move["swap_for"] else self._asked.pop(provider, "owner")
             self._to_use[key] = {"until": self._now() + GO_IN_WITHIN, "who": who, "asked": False}
-        elif (self._offers.get(move["id"]) or {}).get("idle"):
+        elif not brings and (self._offers.get(move["id"]) or {}).get("idle"):
             self._alert("went_back", account=key, label=self.rows.account(key)["label"], provider=provider,
                                main=self.service.name(), mac=self._name(move["giver"]),
                                minutes=self.engine.prefs.get("link_return_minutes"))
@@ -1492,6 +1509,12 @@ class Moves:
             return self.rows.save_account(provider, identity, known["label"], owner="moved", **about)
         label = about["email"].partition("@")[0] or APPS[provider] if main else self._label(provider, record)
         return self.rows.save_account(provider, identity, label, owner="moved", **about)
+
+    @staticmethod
+    def _new_to(mac, row):
+        """There is no row here, or only the frozen one that shows what `mac` holds as its own (§7.4): a sign-in that
+        `mac` puts into it is brought (§6.5)."""
+        return row is None or is_frozen(row) and row["flags"].get(SHOWS) == mac
 
     @staticmethod
     def _brought_by_another(row, mac):
@@ -1628,6 +1651,21 @@ class Moves:
                     self._alert(window, account=key, me=self.service.name(), label=row["label"],
                                        main=self._name(self.store.meta("main")), **about)
 
+    def _swapped(self):
+        """§6.6 S4: a swap's account is live here, so the one it replaces goes back. Read from the rows, not from the
+        move, so a crash in between changes nothing: two accounts of the app held here, the newer one live. While the
+        older one is still live, the switch to the newer hasn't happened yet, and nothing goes."""
+        me = self.store.meta("mac")
+        for provider in (CLAUDE,):                  # Codex has no automatic swap (§6.6)
+            live = self.engine.active_identity.get(provider)
+            held = [link for link in self.store.accounts() if (link["provider"], link["holder"], link["status"]) == (
+                provider, me, "held") and self._holds(self.rows.find(provider, link["identity"]))]
+            newer = next((link for link in held if link["identity"] == live), None)
+            for link in held if newer is not None else ():
+                if link["epoch"] < newer["epoch"] and link["back"] is None:
+                    self.store.set_account(provider, link["identity"], back="swap")
+                    self._changed()
+
     def _resume(self):
         """A return that took the login out of its app came to nothing: the login goes back in, unless another one is
         there by now."""
@@ -1691,15 +1729,17 @@ class Moves:
                 self.store.set_account(provider, identity, idle_s=idle)
 
     def _returns(self):
-        """A Linked Mac gives back what its owner or a swap asked for, and what has been idle long enough."""
+        """A Linked Mac gives back what its owner or a swap asked for, what the Main Mac asked for (§6.7: also when it is
+        kept here), and what has been idle long enough."""
         me, limit = self.store.meta("mac"), self.engine.prefs.get("link_return_minutes") * 60
         for link in self.store.accounts():
             provider, identity = link["provider"], link["identity"]
             row = self.rows.find(provider, identity)
             if link["holder"] != me or row is None or is_frozen(row) or self.store.open_move(provider, identity):
                 continue
-            reason = link["back"] or ("idle" if link["status"] == "held" and not link["keep"]
-                                      and self._idle.get((provider, identity), link["idle_s"] or 0.0) >= limit else None)
+            reason = link["back"] or ("recall" if link["recall"] is not None else None) or (
+                "idle" if link["status"] == "held" and not link["keep"]
+                and self._idle.get((provider, identity), link["idle_s"] or 0.0) >= limit else None)
             if reason is None or reason != "manual" and self._rest(provider, identity, _fingerprint(
                     provider, self._record(row["id"]))):
                 continue
@@ -1871,8 +1911,8 @@ class Moves:
         with self._key_lock:
             current = self._key and self._key["id"]
         made = (self._record(OTK + current) or {}).get("made") if current else None
-        if made is None or 0 <= self.engine.clock() - made < protocol.DECIDE_WITHIN:
-            return
+        if made is None or self.engine.clock() - made < protocol.DECIDE_WITHIN:
+            return                              # a clock that went back keeps them too: a note may be on its way (F5)
         needed = {current, *(move["otk"] for move in self.store.moves(open_only=True)),
                   *(offer["otk"] for offer in list(self._offers.values()))}
         for name in self._ids(OTK):
@@ -1977,7 +2017,17 @@ class Moves:
         """A Linked Mac: who has each account, as the Main Mac says. Step 4: the highest epoch wins (§6.11)."""
 
     def on_recall(self, recall):
-        """A Linked Mac: what the Main Mac asks for. Step 4 (§6.7)."""
+        """A Linked Mac: what the Main Mac asks for now (§6.7). Its own rows copy it, so the wish outlives a restart; one
+        the Main Mac no longer lists was taken back (Never Mind), or is back there."""
+        me, asked = self.store.meta("mac"), {(one["provider"], one["identity"]): one["at"] for one in recall}
+        changed = False
+        for link in self.store.accounts():
+            at = asked.get((link["provider"], link["identity"])) if link["holder"] == me else None
+            if link["recall"] != at and (at is not None or link["recall"] is not None):
+                self.store.set_account(link["provider"], link["identity"], recall=at)
+                changed = True
+        if changed:
+            self._changed()
 
     # ---- each tick ----
     def tick(self, now, machine):
@@ -2019,6 +2069,7 @@ class Moves:
             self._try(self._watch_codex, machine)
             self._try(self._lend_again)
         else:
+            self._try(self._swapped)
             self._try(self._returns)
             self._try(self._use)
             self._try(self._resume)

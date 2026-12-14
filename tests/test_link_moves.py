@@ -1184,9 +1184,163 @@ class DeliverMoreTests(DeliverTestCase):
         self.signed_in(main, WORK)
         add = main.tables().moves[-1]
         link = main.link.store.account("claude_cli", work.identity)
-        self.assertEqual((add["kind"], add["state"], link["epoch"]), ("deliver", "aborted", add["epoch"]))
+        self.assertEqual((add["kind"], add["state"], add["giver"], add["receiver"]), ("deliver", "aborted", main.id, main.id))
+        self.assertEqual((link["holder"], link["epoch"]), (main.id, add["epoch"]))
+        self.assertGreater(add["epoch"], main.tables().moves[0]["epoch"])
         held = main.link.keyring.load_ledger().held
         self.assertEqual(held[protocol.account_ref("claude_cli", work.identity)].move, add["id"])
+
+
+class BroughtTests(DeliverTestCase):
+    """Review F1 (§6.5, §7.4; §0A A18 point 1, A23 point 3): whatever the move's kind, a sign-in that another Mac puts
+    into no row of the Main Mac, or into the frozen row that only shows that Mac's own holding, is brought."""
+
+    def own(self, rig, laptop, email, provider):
+        """An account of the Laptop's own that the Main Mac never had: its delivery was declined `capacity`, so the
+        Laptop holds it `adopted` (§6.2)."""
+        with mock.patch.object(protocol, "BROUGHT_MAX", 0):
+            who = self.signed_in(laptop, email, provider)
+            rig.run()
+            laptop.tick()
+            rig.run()
+        link = laptop.link.store.account(provider, who.identity)
+        self.assertEqual((link["status"], rig.where(who)["on"]), ("adopted", ["Laptop"]))
+        return who
+
+    def test_a_return_of_an_account_the_main_mac_never_had_waits_for_the_owner(self):
+        """The return makes the row: it waits, a switch to it is refused, and one more than BROUGHT_MAX of that Mac is
+        declined `capacity` at R1. The Main Mac's own account that comes back gets no mark."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider), mock.patch.object(protocol, "BROUGHT_MAX", 1):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                rig.give_back(work)
+                rig.run()
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                self.assertNotIn("brought", self.row(main, work)["flags"])
+                lam, mu = self.own(rig, laptop, LAMBDA, provider), self.own(rig, laptop, "mu@example.test", provider)
+                for who in (lam, mu):
+                    rig.give_back(who)
+                    rig.run()
+                self.assertEqual((rig.where(lam)["on"], rig.where(mu)["on"]), (["Main"], ["Laptop"]))
+                row = self.row(main, lam)
+                brought = row["flags"]["brought"]
+                self.assertEqual((brought["mac"], brought["accepted"]), (laptop.id, None))
+                self.assertEqual(main.link.waiting(provider), {lam.identity})
+                with self.assertRaises(DeckError) as refused:
+                    main.engine.action("switch-plan", {"id": row["id"]})
+                self.assertEqual(str(refused.exception), f"Accept {row['label']} on Main first.")
+                self.assertEqual([move["reason"] for move in main.tables().moves if move["kind"] == "return"],
+                                 [None, None, "capacity"])
+                self.assertEqual(laptop.link.store.account(provider, mu.identity)["status"], "adopted")
+                rig.nothing_lost()
+
+    def test_a_return_into_the_row_that_only_shows_the_holding_waits_too(self):
+        """§7.4: the Main Mac's frozen row for what the Laptop holds as its own gets the mark when the sign-in comes,
+        and from then on holds it."""
+        rig, main, laptop, _work = self.two_macs()
+        lam = self.own(rig, laptop, LAMBDA, "claude_cli")
+        held = laptop.link.store.account("claude_cli", lam.identity)
+        key = main.engine.store.save_account("claude_cli", lam.identity, "lambda", owner="moved")
+        main.engine.store.update(key, flags={"shows": laptop.id})
+        main.link.store.set_account("claude_cli", lam.identity, holder=laptop.id, status="adopted",
+                                    epoch=held["epoch"])
+        rig.give_back(lam)
+        rig.run()
+        self.assertEqual(rig.where(lam)["on"], ["Main"])
+        row = self.row(main, lam)
+        self.assertEqual((row["id"], row["owner"], row["flags"]["brought"]["mac"]), (key, "v2", laptop.id))
+        self.assertNotIn("shows", row["flags"])
+        self.assertEqual(main.link.waiting("claude_cli"), {lam.identity})
+        rig.nothing_lost()
+
+
+class TakeTests(DeliverTestCase):
+    """What a receiver does between R1 and R5 (§6.3), from the code review's F5 and F6."""
+
+    def test_a_row_that_became_usable_after_r1_ends_the_take(self):
+        """Review F6: R5 never fills a usable row. Codex's take is declined `busy` after DECIDE_WITHIN, as R1 would have
+        declined it, and the sign-in is back on the Main Mac. Claude Code's was renewed by R4b on the Laptop, so the
+        Main Mac's copy is used up: that take waits for the row, and goes on once it is frozen again. Here the row is
+        made usable by hand, as an adopt might."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                rig.give_back(work)
+                rig.run()
+                key = laptop.account(work)["id"]
+                real = Moves._place
+
+                def place(moves, move, incoming):
+                    if moves is laptop.link.moves and laptop.account(work)["owner"] == "moved":
+                        laptop.engine.store.update(key, owner="v2")
+                    return real(moves, move, incoming)
+
+                with mock.patch.object(Moves, "_place", place):
+                    rig.lend(work, laptop)
+                    rig.run()
+                    self.assertEqual(laptop.tables().moves[-1]["state"], "taking")
+                    rig.live(protocol.DECIDE_WITHIN + protocol.HEARTBEAT + 60, step=60)
+                last = laptop.tables().moves[-1]
+                if provider == "codex":
+                    self.assertEqual((last["state"], last["reason"]), ("declined", "busy"))
+                    self.assertEqual(rig.where(work)["on"], ["Main"])
+                else:
+                    self.assertEqual((last["state"], rig.where(work)["on"]), ("taking", []))
+                    laptop.engine.store.update(key, owner="moved")
+                    rig.live(protocol.HEARTBEAT + 60, step=60)
+                    self.assertEqual((laptop.tables().moves[-1]["state"], rig.where(work)["on"]), ("took", ["Laptop"]))
+                rig.nothing_lost()
+
+    def test_one_that_passed_r1_in_a_race_is_declined_at_r5_only_while_it_wasn_t_renewed(self):
+        """§6.2's `capacity` is R1's. When another account of the same Mac was marked between R1 and R5, R5 declines
+        only while the Laptop's copy is the one that came: Claude Code's was renewed by R4b on the Main Mac, so it is
+        taken, one more than BROUGHT_MAX."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, _work = self.two_macs(provider)
+                real, calls = Moves._brought_full, []
+
+                def full(moves, peer):
+                    calls.append(peer)
+                    return len(calls) > 1 and real(moves, peer)           # R1 finds room, R5 none
+
+                with mock.patch.object(Moves, "_brought_full", full), mock.patch.object(protocol, "BROUGHT_MAX", 0):
+                    lam = self.signed_in(laptop, LAMBDA, provider)
+                    rig.run()
+                    laptop.tick()
+                    rig.run()
+                moves = [(move["state"], move["reason"]) for move in main.tables().moves if move["kind"] == "deliver"]
+                if provider == "codex":
+                    self.assertEqual((rig.where(lam)["on"], moves), (["Laptop"], [("declined", "capacity")]))
+                else:
+                    self.assertEqual((rig.where(lam)["on"], moves), (["Main"], [("took", None)]))
+                    self.assertEqual(main.link.waiting(provider), {lam.identity})
+                rig.nothing_lost()
+
+    def test_a_clock_that_went_back_keeps_the_used_keys(self):
+        """Review F5: a used receive key goes once the newer one is DECIDE_WITHIN old, as a note on its way may be
+        sealed to it. A clock that went back says the newer one is younger still."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        moves = laptop.link.moves
+        keys = set(moves._ids("link-otk-"))
+        self.assertEqual(len(keys), 2)                  # the one the lend used, and the newer one
+        laptop.skew = -3600.0
+        moves._drop_keys()
+        self.assertEqual(set(moves._ids("link-otk-")), keys)
+        laptop.skew = 0.0
+        rig.pass_time(protocol.DECIDE_WITHIN)
+        moves._drop_keys()
+        self.assertEqual(set(moves._ids("link-otk-")), {moves.receive_key()["id"]})
+        rig.nothing_lost()
 
 
 class DeliverCrashTests(DeliverTestCase):
@@ -1261,3 +1415,113 @@ class CodexUnusableTests(TwoMacsTestCase):
             rig.live(240)
         self.assertEqual(rig.where(work)["on"], ["Main"])
         rig.nothing_lost()
+
+
+class RecallTests(TwoMacsTestCase):
+    """§6.7: Ask for It Back sets `recall` in the Main Mac's link row; the Laptop copies it and gives the account back as
+    soon as no session uses it, also when it is kept there. Nothing is taken by force."""
+
+    def lent(self):
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        laptop.link.store.set_account("claude_cli", work.identity, keep=True)
+        return rig, main, laptop, work
+
+    def ask(self, rig, main, work, at):
+        main.link.store.set_account("claude_cli", work.identity, recall=at)      # the service's link-recall
+        main.link.send_soon()
+        rig.run()
+
+    def test_it_goes_back_once_no_session_uses_it(self):
+        rig, main, laptop, work = self.lent()
+        session = laptop.session()
+        self.ask(rig, main, work, main.clock())
+        rig.live(120)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])                     # a session uses it
+        self.assertIsNotNone(laptop.link.store.account("claude_cli", work.identity)["recall"])
+        session.end()
+        rig.live(300)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        self.assertIsNone(main.link.store.account("claude_cli", work.identity)["recall"])
+        rig.nothing_lost()
+
+    def test_never_mind(self):
+        rig, main, laptop, work = self.lent()
+        session = laptop.session()
+        self.ask(rig, main, work, main.clock())
+        self.ask(rig, main, work, None)
+        self.assertIsNone(laptop.link.store.account("claude_cli", work.identity)["recall"])
+        session.end()
+        rig.live(300)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])                     # kept there, and nobody asks
+        rig.nothing_lost()
+
+
+class SwapTests(TwoMacsTestCase):
+    """§6.6: the borrowed account runs out; the Main Mac lends another with `swap_for`, R7 switches to it, and once it is
+    live the old one goes back."""
+
+    def swapped(self, rig):
+        main, laptop = rig["Main"], rig["Laptop"]
+        work = next(one for one in rig.authority.sign_ins if one.email == WORK)
+        answer = main.link.moves.lend(laptop.id, {"provider": "claude_cli", "swap_for": main.account(work)["id"]})
+        self.assertIn("move", answer)
+        rig.live(120)
+
+    def make(self):
+        rig, main, laptop, work = self.two_macs()
+        main.add("claude_cli", "third@example.test")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        return rig
+
+    def test_the_old_one_goes_back_once_the_new_one_is_live(self):
+        rig = self.make()
+        work = next(one for one in rig.authority.sign_ins if one.email == WORK)
+        self.swapped(rig)
+        laptop = rig["Laptop"]
+        new = next(one for one in rig.authority.sign_ins if one.identity == laptop.live("claude_cli"))
+        self.assertNotEqual(new.email, WORK)
+        self.assertEqual((rig.where(work)["on"], rig.where(new)["on"]), (["Main"], ["Laptop"]))
+        self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                         [("lend", "took"), ("lend", "took"), ("return", "took")])
+        rig.nothing_lost()
+
+    def test_a_swap_cut_short_on_the_linked_mac(self):
+        """S1 to S5's crash column on the Laptop: the next tick sees two held accounts, the older one not live. R7's
+        switch cut short is recovered as today; once the new account is live, by the owner's switch if need be, the
+        old one goes back."""
+        def settle(rig):
+            rig.live(300, step=150)
+            rig["Main"].link.send_soon()        # its heartbeat, sooner: an automatic return waits until it is heard
+            rig.run()
+            rig.live(120)
+
+        def then(rig, last):
+            settle(rig)
+            laptop = rig["Laptop"]
+            work = next(one for one in rig.authority.sign_ins if one.email == WORK)
+            self.assertEqual([(mac.name, move["kind"]) for mac in rig.macs for move in mac.tables().moves
+                              if move["closed"] is None], [])
+            others = [link["identity"] for link in laptop.link.store.accounts()
+                      if link["holder"] == laptop.id and link["identity"] != work.identity]
+            new = next((one for one in rig.authority.sign_ins if one.identity in others), None)
+            if last in ("provider:ask", "provider:answer") or last.startswith("vault:cli-stash-"):
+                # §6.13: what a renewal (R7's of the new one, Seal's of the old one) was told died with AccountDeck, or
+                # nobody can say whether it was asked: that account may ask for a sign-in. None is on two Macs.
+                for one in filter(None, (work, new)):
+                    self.assertLessEqual(len(rig.where(one)["on"]), 1)
+                rig.nothing_lost(*filter(None, (work, new)))
+                return
+            if laptop.live("claude_cli") == work.identity:
+                laptop.use(new)
+                settle(rig)
+            self.assertEqual(rig.where(work)["on"], ["Main"])
+            held = [link for link in laptop.link.store.accounts() if link["holder"] == laptop.id]
+            self.assertEqual(len(held), 1)
+            rig.nothing_lost()
+        # Started again at once only: the sweeps of a lend and a return cover the Main Mac going on meanwhile.
+        self.assertGreater(crash_everywhere(self.make, self.swapped, then, on="Laptop", meanwhile=(False,)), 20)
