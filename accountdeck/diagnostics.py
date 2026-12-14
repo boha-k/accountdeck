@@ -20,6 +20,8 @@ import threading
 import time
 import traceback
 
+from .link import protocol      # an invite's shape; it imports nothing of AccountDeck
+
 LOG_FILE = "accountdeck2.log"
 MAX_BYTES = 1_000_000
 BACKUP_COUNT = 5
@@ -28,19 +30,24 @@ MANIFESTS_KEPT = 100
 LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
 
 _REDACTIONS = (
+    (re.compile(protocol.INVITE_TEXT.pattern, re.I), "<invite>"),         # lets a Mac into a link (SPEC §4.6)
     (re.compile(r"eyJ[\w-]*(?:\.[\w-]*){0,2}"), "<jwt>"),                 # JWTs, also unsigned or partial
     (re.compile(r"(?i)\bbearer\s+\S+"), "Bearer <redacted>"),
     # The replacement deliberately avoids the cookie name, so a search for "sessionKey" finds nothing.
     (re.compile(r"sessionKey[^;\s=]*=[^;\s]+"), "<session-cookie>"),
     (re.compile(r"\bsk-[\w-]+"), "<key>"),
-    (re.compile(r"(?i)\b(access_?token|refresh_?token|id_?token|api_?key|client_?secret|password)"
+    (re.compile(r"(?i)\b(access_?token|refresh_?token|id_?token|relay_?token|setup_?token|invite_?token|"
+                r"pairing_?code|api_?key|client_?secret|password)"
                 r"([\"']?\s*[:=]\s*[\"']?)[^\s\"',;&}]+"), r"\1\2<redacted>"),
     (re.compile(r"[\w.+%-]+@[\w-]+(?:\.[\w-]+)*"), "<email>"),
     (re.compile(r"\b([0-9a-fA-F]{8})-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), r"\1"),
 )
 # Values under these field names are never written, whatever they look like.
 SECRET_FIELDS = frozenset({"token", "access_token", "refresh_token", "id_token", "cookie", "cookies",
-                           "authorization", "password", "secret", "api_key", "session_key", "email", "label"})
+                           "authorization", "password", "secret", "api_key", "session_key", "email", "label",
+                           # ... and of a link with other Macs: what joins one, and this Mac's private keys
+                           "invite", "invite_token", "relay_token", "setup_token", "pairing_code", "sealed", "private",
+                           "x25519", "ed25519"})
 
 _logger = logging.getLogger("accountdeck")
 _logger.addHandler(logging.NullHandler())
