@@ -463,6 +463,34 @@ class GhostTests(TwoMacsTestCase):
         rig.nothing_lost()
 
 
+    def test_an_emptied_login_is_not_taken_for_the_end_of_the_account_named_beside_it(self):
+        """§0A A18 point 10, the rig's finding: the old login goes back without its name, and a new terminal renews it
+        before AccountDeck looks: refused, Claude Code empties its store, and `.claude.json` still names Home. Home's
+        saved login is asked once: it works, so it goes in. One that is really over still asks for a sign-in."""
+        for over in (False, True):
+            with self.subTest(over=over):
+                rig, main, laptop, work = self.two_macs()
+                home = rig.authority.sign_ins[0]
+                main.use(WORK)
+                session = main.session()
+                main.tick()
+                main.use(HOME)
+                rig.live(60)
+                rig.lend(work, laptop)
+                rig.run()
+                session.write_back(name=False)
+                self.assertEqual(main.session().renew(), "refused")
+                self.assertIsNone(main.live_login())
+                if over:
+                    rig.authority.next("refused", mac="Main", identity=home.identity)
+                rig.live(120)
+                if over:
+                    self.assertEqual(main.account(HOME)["credential_state"], "reauth_required")
+                else:
+                    self.assertEqual(main.live(), home.identity)
+                rig.nothing_lost(*[home] * over)
+
+
 class WindowTests(OneMacTestCase):
     def test_a_window_stores_its_login_once(self):
         """N13 (2.3.0 has it too): its clean-up fails, and meanwhile the account gets a newer login. The next look at the

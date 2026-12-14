@@ -344,6 +344,11 @@ def _repair(engine):
     checks being paused holds nothing here. A job waiting for sessions gives way only when the terminals' own
     login does not work. True when it was submitted."""
     service = engine.cli
+    if service.ask_wanted is not None and engine.owns_login and not engine.recovering("claude_cli"):
+        try:                    # SPEC §0A A18 point 10: one renewal before an emptied login counts as the end
+            service.ask_saved(service.ask_wanted)
+        except DeckError as exc:
+            diagnostics.log("cli.deferred", code=exc.code)
     wanted = service.repair_wanted
     if wanted is None or not engine.owns_login or service.adapter.readonly_reason:
         return False

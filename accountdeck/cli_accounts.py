@@ -157,6 +157,7 @@ class CLIAccounts:
         # `_marks`: the records' `touched` can be believed (`_settle_marks`).
         self._live, self._marks = self._held_login()
         self.sleep = engine.stopping.wait      # between two tries of one renewal (`_ask`); a quit ends the wait
+        self.ask_wanted = self._asked = None   # an account id, for `ask_saved`; the login it asked about last
         self.repair_wanted = None    # (account id, `_repair_due`'s reason) when `mirror` last found the saved login should go in
         # Recover's work done by itself (switch_cli.auto_recover): when next, tries in a row, what stops it now.
         self.recovery_wait = {"next": 0.0, "count": 0, "problem": None, "needs_you": False, "told": False}
@@ -428,6 +429,13 @@ class CLIAccounts:
         diagnostics.log("cli.login_dropped", lvl="warning", acct=diagnostics.account_ref(key))
         self.engine.bump()
 
+    def ask_saved(self, key):
+        """Claude Code has no login any more. Was this account's refused, or another account's that a session had put
+        back without its name (SPEC §0A A18 point 10)? One renewal of the saved login tells: when it works, it goes in
+        (`_repair_due`); only when it is refused does the account ask for a sign-in. Asked once per saved login."""
+        self._asked = self.vault.get(key)["fingerprint"]
+        self.refresh(key, for_switch=True)
+
     def guard(self):
         self.adapter.guard()
         if not self.engine.owns_login:
@@ -600,7 +608,7 @@ class CLIAccounts:
         self.adapter.guard()
         self._prefetch_owner()
         with self.mutex:
-            self.repair_wanted = None
+            self.repair_wanted = self.ask_wanted = None
             try:
                 live, named = self._current()
                 if live is None:
@@ -620,6 +628,9 @@ class CLIAccounts:
                         # or a newer login kept over the one it had (`older`), stays usable, asks no sign-in, and the
                         # account's first read once the terminals have left clears the row.
                         newer = self._repair_due(known["id"], saved, None) is not None
+                        if not newer and (saved or {}).get("health") == "ok" and self._asked != saved["fingerprint"]:
+                            self.ask_wanted = known["id"]       # the refused one may have been another account's
+                            return known["identity"]
                         if not newer and saved is not None and saved.get("health") != "needs_signin":
                             saved["health"] = "needs_signin"
                             self.vault.put(known["id"], saved)
@@ -869,8 +880,9 @@ class CLIAccounts:
                 live_fingerprint = fingerprint(live_credentials)
             except DeckError:
                 live_fingerprint = None
-            if (live_account.get("accountUuid") == saved["identity"] or
-                    live_fingerprint == saved["fingerprint"]):
+            # With no login at all Claude Code owns none, whatever `.claude.json` names (`ask_saved`).
+            if live_fingerprint is not None and (live_account.get("accountUuid") == saved["identity"] or
+                                                 live_fingerprint == saved["fingerprint"]):
                 raise DeckError("Claude Code owns this active login; AccountDeck will not renew it.", "busy")
             # Asked again: a renewal that got no answer may have held these locks while this one waited.
             if self._quiet(key, saved, for_switch, for_move):
