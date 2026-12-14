@@ -109,14 +109,14 @@
     const say = { ...verbs(ctx, plan.purpose, macOf(flow, ctx)), ...spec.verbs };
     const actions = [];
     if (spec.keep) {                                                // it ends something: the safe answer is the default
-      actions.push({ text: spec.keep, default: true }, { text: busy.length ? say.idle : say.ok, kind: 'destructive', arm: true, run: () => go(flow, busy.length ? 'idle' : 'now') });
+      actions.push({ text: spec.keep, default: true, run: flow.back }, { text: busy.length ? say.idle : say.ok, kind: 'destructive', arm: true, run: () => go(flow, busy.length ? 'idle' : 'now') });
     } else if (busy.length && say.idle) {
       if (plan.provider === 'claude') actions.push({ text: say.now, left: true, run: () => stage(flow, { name: 'sure' }) });
       actions.push({ text: S.cancel }, { text: say.idle, kind: 'primary', default: true, run: () => go(flow, 'idle') });
     } else {
       actions.push({ text: S.cancel }, { text: say.ok, kind: 'primary', default: true, run: () => go(flow, 'now', flow.remember ? { remember_idle: true } : {}) });
     }
-    const unseen = plan.provider === 'claude' && plan.invisible && !busy.length;
+    const unseen = plan.provider === 'claude' && plan.invisible && !busy.length && !/login/.test(plan.purpose);      // at its sign-in screen there are none
     return {
       title: spec.title,
       body: [
@@ -235,6 +235,7 @@
    *   details    show "What stays and what changes"
    *   asking(ctx)   {title, top} for the sheet while another Mac still works the plan out
    *   straight(plan)   true when there is nothing to ask: it is carried out at once
+   *   back       what the safe answer `keep` does; without it the sheet closes
    *   here       it runs on the Mac you sit at, whatever Mac is on the page
    *   then(result)   what follows once it was sent; what it answers is a button's answer
    * `plan` is one that is there already, and `note` what the sheet says about it. */
@@ -266,15 +267,19 @@
     return show(flow);
   }
 
-  /** Google's terms for Antigravity, once, before the first Save, Add or Switch; then the plan is asked for again. */
-  function notice(flow) {
+  /** Google's terms for Antigravity, once, before the first Save, Add or Switch; then `next`. `act` sends to the Mac it is
+   * about; `mac` names it, when it isn't the one you sit at. */
+  function terms(act, next, mac = null) {
     const N = AD.copy.terms;
-    AD.sheet.open((ctx) => ({
-      view: 'terms', title: N.title,
-      body: [el('p', null, N.forbidden), el('p', null, t(N.how, { here: ctx.away && !flow.here ? ctx.mac.name : N.here })), callout(N.risk)],
-      actions: [{ text: sheetWords().cancel, default: true },
-        { text: sheetWords().continue, run: async () => { await flow.act('agy-accept-notice', {}); await open(flow); } }],
-    }));
+    AD.sheet.open({
+      view: 'terms', title: N.title, body: [el('p', null, N.forbidden), el('p', null, t(N.how, { here: mac || N.here })), callout(N.risk)],
+      actions: [{ text: sheetWords().cancel, default: true }, { text: sheetWords().continue, run: async () => { await act('agy-accept-notice', {}); await next(); } }],
+    });
+  }
+
+  function notice(flow) {
+    const { away, mac } = AD.app.context;
+    return terms(flow.act, () => open(flow), away && !flow.here ? mac.name : null);
   }
 
   /** Follow a job this page started on the Mac you sit at: its report once it ended, 'waits' when it waits for sessions to end
@@ -293,5 +298,5 @@
     return null;
   }
 
-  AD.plans = { open, settled, working, ending, verbs, follow };
+  AD.plans = { open, settled, working, ending, verbs, terms, follow };
 })();

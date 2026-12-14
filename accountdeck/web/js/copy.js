@@ -429,7 +429,7 @@
       skip: 'Skip',
       stop: 'Stop',
       addTitle: 'Add an account',
-      addLead: 'Adding an account never switches to it.',
+      addLead: 'Your terminals and Codex keep the account they use now.',
       addClaudeCode: 'Sign in with your browser. Every terminal can use it.',
       addCodex: 'Sign in with ChatGPT.',
       addDesktop: 'Claude opens its own sign-in screen.',
@@ -456,7 +456,7 @@
     // What a plan adds to its sheet: who it is for, what runs, what changed while the sheet was open.
     plan: {
       // {verb} and {doing} in the sheets above: what the job does, on its buttons and in a sentence.
-      verbs: { switch: 'Switch', capture: 'Save', add: 'Continue', recover: 'Recover', 'finish-login': 'Save', 'cancel-login': 'Stop Adding' },
+      verbs: { switch: 'Switch', capture: 'Save', add: 'Continue', recover: 'Recover', 'finish-login': 'Save', 'cancel-login': 'Stop Signing In' },
       doing: { switch: 'Switching', capture: 'Saving', add: 'Adding an account', recover: 'Recovering', 'finish-login': 'Saving', 'cancel-login': 'Stopping' },
       since: 'since {clock}', unknown: 'status unknown',
       kinds: { tui: 'Codex in a terminal', app_server_child: 'Codex in an editor', desktop: 'The Codex app', agy: 'agy', other: 'A session' },
@@ -477,6 +477,58 @@
       givenUp: 'The switch to {label} no longer waits.',
       endCodex: 'End this Codex session?', endCodexOn: 'End this Codex session on {mac}?',
       endCodexBody: 'It stops right away; anything it was doing is interrupted.', endCodexOk: 'End Session'
+    },
+
+    // Signing in: a new account, one again, or a week's sign-ins in one go. It happens on the Mac you sit at.
+    signin: {
+      add: 'Add a {app} account',
+      again: 'Sign in to {label} again',
+      renewOne: 'Choose Open Sign-In Page and sign in as {email}. AccountDeck saves it by itself.',
+      cli: 'Claude Code opens in a Terminal window and sends you to its sign-in page. Sign in with the account you want to add, then close that window.',
+      cliOpen: 'Follow the steps in the Terminal window, then close it.',
+      cliOpenAs: 'Follow the steps in the Terminal window and sign in as {who}, then close it.',
+      cliSigned: 'Signed in as {email}. Close the Terminal window to finish.',
+      cliEnding: 'Close the Terminal window to finish.',
+      cliFailed: 'The Terminal window was closed before the sign-in was complete. Open the sign-in page again.',
+      codex: 'Sign in with the ChatGPT account you want to add, then choose Save Sign-In.',
+      codexAs: 'Sign in to ChatGPT as {who}, then choose Save Sign-In.',
+      codexGetting: 'Getting the sign-in page…',
+      codexCode: 'The page asks for this code:',
+      copyCode: 'Copy Code', code: 'the code',
+      saveSignIn: 'Save Sign-In',
+      desktop: 'Claude closes and opens at its sign-in screen. It stays signed in to the account you add.',
+      desktopAs: 'Claude closes and opens at its sign-in screen. Sign in there as {who}; Claude stays signed in to it.',
+      desktopOpen: 'Sign in to the new account in Claude, then choose Save Account. Claude closes briefly to save it.',
+      desktopOpenAs: 'Sign in as {who} in Claude, then choose Save Account. Claude closes briefly to save it.',
+      desktopNotYet: 'Claude isn’t signed in yet. Sign in there first, then choose Save Account.',
+      saveAccount: 'Save Account',
+      saveTitle: 'Save the account {app} is signed in to?', saveTitleOn: 'Save the account {app} is signed in to on {mac}?',
+      saveDesktop: 'Claude closes to save it and opens again with the same account.',
+      saving: 'Saving the sign-in…',
+      agy: 'agy signs out on this Mac, and its sign-in opens in a Terminal window. Sign in with Google there. AccountDeck saves the account by itself, and agy stays signed in to it.',
+      agyRunning: 'agy is running. Quit it first: adding an account signs agy out, and AccountDeck never stops it.',
+      agyOpen: 'Sign in with Google in the Terminal window.',
+      agyOpenAs: 'Sign in with Google as {who} in the Terminal window.',
+      left: '{countdown} left',
+      privateWindow: 'If the browser picks the wrong account, use a private window.',
+      endsThen: '{label} · ends {when}',
+      wrongOpen: 'You signed in as {got}, not {who}. Close the Terminal window, then open the sign-in page again.',
+      wrong: 'You signed in as {got}, not {who}. That sign-in is saved too, but {label} still needs its own.',
+      wrongSome: 'That was another account. Its sign-in is saved, but {label} still needs its own.',
+      saved: 'Saved {email}.',
+      savedKnown: '{label} was saved already. Its sign-in is renewed.',
+      savedSome: 'The sign-in is saved.',
+      renewed: '{label} is signed in again.',
+      skipped: '{label} was skipped.',
+      stopAsk: 'Stop…',
+      stopTitle: 'Stop signing in?',
+      stopHow: {
+        claude_cli: 'Close the Terminal window to end it. If you have signed in already, the account is saved.',
+        codex: 'If you have signed in already, the account is saved.',
+        claude: 'Claude closes and opens again with the sign-in it had before.',
+        antigravity: 'agy gets its earlier sign-in back once its Terminal window is closed. If you have signed in already, the account is saved.'
+      },
+      keepWaiting: 'Keep Waiting', stopOk: 'Stop Signing In'
     },
 
     // Google's terms, once, before the first Save, Add or Switch in Antigravity.
@@ -714,7 +766,7 @@
     if (!values || values[name] === undefined) return whole;
     const value = String(values[name]);
     return MACS.has(name) && value.length <= 16 ? value.replace(/ /g, '\u00a0') : value.replace(TIME, '$1\u00a0');
-  });
+  }).replace(/\b([Aa]) (?=Antigravity\b)/g, '$1n ');
 
   /** How old something is, for "{age} ago": "1 min", "42 min", "3 h", "2 days". */
   AD.age = (seconds) => {

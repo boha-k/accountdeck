@@ -31,12 +31,12 @@
     return away <= 7 * DAY ? `${DAYS[when.getDay()]} ${time(when)}` : AD.date(at);
   };
 
-  /** The day of a point in time: "Dec 24", with the year when it isn't this one. */
-  AD.date = (at) => {
+  /** The day of a point in time: "Dec 24", with the year when it isn't this one; with `weekday` "Tue Dec 24". */
+  AD.date = (at, { weekday = false } = {}) => {
     const when = dateOf(at);
     if (!when) return '–';
     const year = when.getFullYear();
-    return `${MONTHS[when.getMonth()]} ${when.getDate()}${year === new Date(now() * 1000).getFullYear() ? '' : `, ${year}`}`;
+    return `${weekday ? `${DAYS[when.getDay()]} ` : ''}${MONTHS[when.getMonth()]} ${when.getDate()}${year === new Date(now() * 1000).getFullYear() ? '' : `, ${year}`}`;
   };
 
   /** A length of time, for "in {countdown}": "2d 4h", "1h 12m", "45m", and with seconds under 5 minutes, "4m 59s". The

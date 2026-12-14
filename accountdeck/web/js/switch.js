@@ -6,7 +6,7 @@
   'use strict';
   const AD = window.AD = window.AD || {};
   const { el, maskEmail: mask } = AD.dom;
-  const { swap, callout, account, inUse, list, named, off } = AD.parts;
+  const { swap, callout, account, list, named, off } = AD.parts;
   const t = (...args) => AD.t(...args);
 
   const isOut = (item) => item.primary && item.state === 'out';
@@ -15,7 +15,7 @@
 
   // The page's own row says more than the plan's: Antigravity's limits are only in it.
   function pair(ctx, plan, { provider, id }) {
-    const rows = [plan ? account(ctx.state, provider, (plan.current || {}).id) : inUse(ctx.state, provider), account(ctx.state, provider, id)];
+    const rows = [plan ? account(provider, (plan.current || {}).id, ctx.state) : AD.model.inUse(provider, ctx.state), account(provider, id, ctx.state)];
     return plan ? [rows[0] || plan.current, rows[1] || plan.target] : rows;
   }
 
@@ -72,7 +72,7 @@
   /** The sheet behind Switch, for {provider, id}; with `op` the plan of a switch that waited and asks once more. */
   function open({ provider, id, op }) {
     const ctx = AD.app.context;
-    const to = account(ctx.state, provider, id);
+    const to = account(provider, id, ctx.state);
     // On a Linked Mac's own view the sign-in comes from the Main Mac: linking does that (macs.js).
     if (to && (to.link_actions || []).includes('use_here')) return AD.app.run('borrow', { provider, id });
     const pending = ctx.state.pending;

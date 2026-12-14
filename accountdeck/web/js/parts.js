@@ -1,7 +1,6 @@
 /* AccountDeck 2 — what the sheets and Settings are made of: who a sheet is about, what it does, a warning, a wait, the two
  * accounts of a switch side by side, what is running, and the rows of a form. Plain functions that answer nodes, like the
- * parts of dom.js; and a few questions about accounts that more than one sheet asks. Account names and the server's texts
- * go through the Hide-email mask in here. */
+ * parts of dom.js. Account names and the server's texts go through the Hide-email mask in here. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
@@ -49,15 +48,14 @@
         row.state ? el('span', { class: ['session__state', row.busy && 'tone-warn'] }, row.state) : null, row.action)))) : null;
   }
 
-  /** From the account in use to the one you picked: each as its ring, its name and what it has left in its tightest limit.
-   * `ctx` says what time it is and whether numbers say "left" or "used". */
+  /** From the account in use to the one you picked: each as its ring, its name and the limit that binds it. */
   function swap(ctx, app, before, after) {
     const S = AD.copy.sheet;
     const side = (label, account, name) => {
-      const limit = account ? tightest(app, account, ctx.now) : null;
-      const value = limit && Math.round(ctx.display === 'left' ? limit.left : 100 - limit.left);
+      const limit = account ? AD.model.limits({ ...account, provider: app }, ctx).binding : null;
+      const value = limit && AD.model.shown(limit.left, ctx);
       return el('div', { class: ['swap__side', name, !account && 'swap__side--none'], key: label },
-        ring(value || 0, { size: 36, width: 5, tone: limit ? limit.tone : 'unknown' }),
+        ring(value || 0, { size: 36, width: 5, tone: AD.model.tone(limit && limit.left) }),
         el('div', 'swap__who', el('span', 'swap__label', label), el('span', 'swap__name', account ? mask(account.label) : AD.copy.card.notInUse)),
         limit ? el('div', 'swap__left num', el('span', 'swap__number', `${value}%`), el('span', 'swap__limit', limit.label)) : null);
     };
@@ -116,45 +114,8 @@
 
   // ---- About accounts -------------------------------------------------------------------------------
 
-  /** The accounts of an app in a state. */
-  function accounts(state, app) {
-    if (!state) return [];
-    return app === 'antigravity' ? ((state.providers || {}).antigravity || {}).accounts || [] : (state.accounts || []).filter((one) => one.provider === app);
-  }
-
-  const account = (state, app, id) => accounts(state, app).find((one) => one.id === id) || null;
-  const inUse = (state, app) => accounts(state, app).find((one) => one.active) || null;
-
-  const known = (value) => typeof value === 'number';
-
-  // Every limit of an account that counts, with what is left of it in percent. Antigravity has model groups, and reads them
-  // only when asked: a limit whose reset has passed since is full again.
-  function limits(app, one, now) {
-    if (app === 'antigravity') {
-      const words = AD.copy.windows;
-      return ((one.usage || {}).groups || []).flatMap((group) => (group.buckets || []).map((bucket) => {
-        const full = known(bucket.resets_at) && bucket.resets_at <= now / 1000;
-        if (bucket.disabled || (!full && !known(bucket.remaining))) return null;
-        const label = /gemini/i.test(group.name) ? words.gemini : /claude|gpt/i.test(group.name) ? words.other : group.name;
-        return { label, left: full ? 100 : Math.max(0, Math.min(100, bucket.remaining * 100)), reset: bucket.resets_at };
-      })).filter(Boolean);
-    }
-    return (one.windows || []).filter((item) => item.primary).map((item) => {
-      const left = item.blocked === 'locked' ? 0 : item.state === 'not_started' ? 100 : item.left;
-      return known(left) ? { label: item.kind === 'model' ? item.short : item.label, left, reset: item.reset } : null;
-    }).filter(Boolean);
-  }
-
-  /** The limit that binds an account: {label, left, tone}, or null without a reading. It is the one with the least left; of
-   * two that are out the one that resets last, because only then is the account back. */
-  function tightest(app, one, now) {
-    const all = limits(app, one, now);
-    if (!all.length) return null;
-    const out = all.filter((limit) => limit.left <= 0.5);
-    const later = (limit) => (known(limit.reset) ? limit.reset : Infinity);
-    const found = out.length ? out.reduce((a, b) => (later(b) > later(a) ? b : a)) : all.reduce((a, b) => (b.left < a.left ? b : a));
-    return { ...found, tone: found.left < 5 ? 'bad' : found.left < 20 ? 'warn' : '' };
-  }
+  /** One account of an app, by its id; null when it isn't there. */
+  const account = (app, id, state) => AD.model.accounts(app, state).find((one) => one.id === id) || null;
 
   // ---- Words ----------------------------------------------------------------------------------------
 
@@ -184,6 +145,6 @@
   AD.parts = {
     subject, steps, callout, waiting, quiet, more, sessions, swap,
     row, group, toggle, segments, popup, check, choices,
-    accounts, account, inUse, tightest, named, list, off, offHere,
+    account, named, list, off, offHere,
   };
 })();
