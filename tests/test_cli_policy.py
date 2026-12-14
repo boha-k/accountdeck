@@ -122,7 +122,8 @@ class TerminalPolicyTests(unittest.TestCase):
         self.assertIn("1 needs sign-in", decide([account("alpha", 96, 40, active=True), *others, signin])["hold"])
         stuck = decide([account("alpha", 99, 40, active=True), account("beta", 98, 50), signin])
         self.assertEqual((stuck["exhausted"], stuck["all_low"]), (True, False))
-        self.assertTrue(stuck["reason"].startswith("No terminal account can take over: 1 needs sign-in, 1 is near or past 95%."))
+        self.assertEqual(stuck["title"], "No Claude Code account can take over")
+        self.assertTrue(stuck["reason"].startswith("1 needs sign-in, 1 has under 15% left."))
 
     def test_refill_soon_and_expired_terminal_token_hold_a_threshold_switch_and_an_outage_does_not(self):
         target = account("beta", 10, 10)
@@ -205,9 +206,10 @@ class TerminalPolicyTests(unittest.TestCase):
         # use is not left for another one that is out of Fable too.
         low = decide([fable("alpha", 40, 100, active=True), fable("beta", 30, 100)])
         self.assertEqual((low["action"], low["exhausted"], low["all_low"]), ("none", True, True))
-        self.assertTrue(low["reason"].startswith("All terminal accounts are low on their Fable weekly limit; other models"))
+        self.assertEqual(low["title"], "Every Claude Code account is out of its Fable weekly limit")
+        self.assertTrue(low["reason"].startswith("Other models still work."))
         both = decide([fable("alpha", 99, 99, active=True), fable("beta", 98, 98)])
-        self.assertTrue(both["reason"].startswith("All terminal accounts are low."))
+        self.assertEqual(both["title"], "Every Claude Code account is out")
         # An account whose week is spent works for no model: it is left for one whose week has room.
         spare = decide([fable("alpha", 100, 20, active=True), fable("beta", 30, 100), fable("gamma", 20, 100, health="needs_signin")])
         self.assertEqual((spare["action"], spare["target"], spare["kind"], spare["read_first"]), ("switch", "beta", "out", False))

@@ -22,9 +22,15 @@
   hold or its login is gone) is also left for one whose week has room though a model's own limit there is used
   up (`spare`): other models still work on it. One that is only out of a model's limit is never left for such;
 - once no account qualifies, every account is used up to DRAIN_CEILING (99 %): the active one stays
-  until it reaches it, then a target with DRAIN_ROOM points left below it is used. "Every account is
-  near or past N %" (under 10 points of room) and "All terminal accounts are low" are said only when that
-  is why none qualifies; otherwise the reason names why (`why_none`, e.g. "2 need sign-in, 1 can't be read");
+  until it reaches it, then a target with DRAIN_ROOM points left below it is used. "Every account has under
+  N % left" (under 10 points of room) and "Every Claude Code account is out" are said only when that
+  is why none qualifies; otherwise the reason names why (`why_none`, e.g. "2 need sign-in, 1 can’t be read");
+- `leave`: "login", "out" or "threshold" when the account in use has to be left and no other account here can take
+  over. A Linked Mac then asks its Main Mac for another one (cli_auto.tick); nobody else reads it. None where the
+  policy waits on purpose: for the reading that comes with the next message, a refill within 10 minutes, the user's
+  own choice under DRAIN_CEILING, another account's new reading;
+- words: `reason` and `title` count what is left, as notifications do. `skip` and `hold`, which stand beside the page's
+  own numbers, follow its "Show usage as" (`usage_display`), so a page never says "used" and "left" side by side;
 - holds: an expired idle terminal token (not when out / login), and a 5-hour refill within 10 minutes when only the 5-hour
   window is past. An Anthropic incident never holds: a switch only
   needs the target's own fresh reading;
@@ -40,11 +46,11 @@
   choice.
 """
 from collections import Counter
-from datetime import datetime
 import math
 
 from .core import is_frozen
-from .rules import LOCKED_TEXT, holds_terminals, model_names, watched_model
+from .link.protocol import LEND_LOGIN_MARGIN, LINK_PROVIDERS
+from .rules import LOCKED_TEXT, account_out, clock_text, headroom, holds_terminals, model_names, pct_left, watched_model
 
 HOUR = 3600
 # How long the user's own choice holds, and how long after any automatic switch an early switch waits.
@@ -157,6 +163,24 @@ def duration(seconds):
     return f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes} min"
 
 
+def back_when(ts, now, tz=None):
+    """"at 3:40 PM", from a day ahead on "Thu 9:00 AM": when a limit refills, after "back"."""
+    clock = clock_text(ts, now, tz)
+    return f"at {clock}" if abs(ts - now) < 86400 else clock
+
+
+def _left(used):
+    """What is left of a limit in whole per cent, as the page shows it."""
+    return max(0, pct_left(100 - used))
+
+
+def _near(threshold, shows_left=True):
+    """(one, many): how an account with under 10 points of room below the threshold is named."""
+    if shows_left:
+        return f"has under {110 - threshold:g}% left", f"have under {110 - threshold:g}% left"
+    return f"is near or past {threshold}%", f"are near or past {threshold}%"
+
+
 def ordered(rows, mode, manual=()):
     """`rows` in `mode`'s order. Near-equal values form groups anchored at the group's best value, so the
     order is a plain sort by keys: the same accounts come out in the same order whatever order they came in."""
@@ -184,29 +208,38 @@ def ordered(rows, mode, manual=()):
     return rows
 
 
-# Why a non-active account is not eligible, grouped for "No account can take over (…)": (key, one, many).
-WHY = (("signin", "needs sign-in", "need sign-in"), ("ending", "has a login ending soon", "have logins ending soon"),
-       ("unread", "can't be read", "can't be read"), ("hold", "is on hold", "are on hold"),
-       ("blocked", "is locked by Claude", "are locked by Claude"), ("out", "reached a limit", "reached a limit"),
-       ("failed", "couldn't be switched to", "couldn't be switched to"),
-       ("old", "has an old reading", "have old readings"), ("past", "is near or past {t}%", "are near or past {t}%"),
-       ("left", "is left out", "are left out"))
+# Why a non-active account is not eligible, grouped for "No account can take over (…)": key -> (one, many).
+WHY = {"signin": ("needs sign-in", "need sign-in"), "ending": ("has a sign-in ending soon", "have sign-ins ending soon"),
+       "unread": ("can’t be read", "can’t be read"), "hold": ("is on hold", "are on hold"),
+       "blocked": ("is locked by Claude", "are locked by Claude"), "out": ("reached a limit", "reached a limit"),
+       "failed": ("couldn’t be switched to", "couldn’t be switched to"),
+       "old": ("has an old reading", "have old readings"), "past": None,       # `_near` words it
+       "away": ("is on another Mac", "are on other Macs"), "left": ("is left out", "are left out")}
 
 
-def why_none(rows, threshold):
+def why_none(rows, threshold, shows_left=True):
     """(the accounts in play are all near or past the threshold (under 10 points of room), why the others
-    do not qualify, e.g. "2 need sign-in, 1 can't be read"). Left-out accounts are the user's choice: they
+    do not qualify, e.g. "2 need sign-in, 1 can’t be read"). Left-out accounts are the user's choice: they
     never make the first false."""
     counts = Counter(row["why"] for row in rows if row["why"])
-    parts = [f"{counts[key]} {(one if counts[key] == 1 else many).format(t=threshold)}"
-             for key, one, many in WHY if counts[key]]
+    parts = [f"{counts[key]} {words[counts[key] > 1]}"
+             for key, words in {**WHY, "past": _near(threshold, shows_left)}.items() if counts[key]]
     return counts["past"] > 0 and set(counts) <= {"past", "left"}, ", ".join(parts) or "no other account is saved"
+
+
+def _why_next(target, mode):
+    """Why the first eligible account is the one, by the order in force."""
+    if mode == "most_room":
+        return f"{target['label']} had the most room left"
+    if mode == "manual" or target["weekly_reset"] is None:
+        return f"{target['label']} was next in your order"
+    return f"{target['label']}’s weekly limit resets soonest"
 
 
 def _models_only(active, others, threshold):
     """The per-model limits ("Fable weekly") that alone leave the account in use and the `others` (those past the
-    threshold) without room, or None when a limit every model shares is in the way too: "All terminal accounts are
-    low" then says which limit, as the terminals still work for other models."""
+    threshold) without room, or None when a limit every model shares is in the way too: "Every Claude Code account is
+    out" then says of which limit, as the terminals still work for other models."""
     limiting = [(label, w) for label, used, w in active["values"] if used is not None and used >= threshold]
     if not limiting:
         return None
@@ -223,7 +256,7 @@ DRAIN_CEILING, DRAIN_ROOM = 99, 2
 
 
 def evaluate(accounts, settings, history, now):
-    threshold = settings.get("cli_threshold", 95)
+    threshold, shows_left = settings.get("cli_threshold", 95), settings.get("usage_display") == "left"
     failures = history.get("failures") if isinstance(history.get("failures"), dict) else {}
     rows = []
     for account in accounts:
@@ -239,6 +272,8 @@ def evaluate(accounts, settings, history, now):
         skip, why, reread = None, None, False
         if account.get("active"):
             skip = "in use by your terminals"
+        elif account.get("apart"):
+            skip, why = account["apart"]             # the link's to move (cli_auto._apart)
         elif is_frozen(account) or account.get("excluded"):
             skip, why = "left out", "left"
         elif account.get("health") == "on_hold":
@@ -267,7 +302,7 @@ def evaluate(accounts, settings, history, now):
             skip, why = "weekly reading unknown" if values[1][1] is None else "reading incomplete", "unread"
         elif room < 10:
             label, used, _ = max(values, key=lambda v: v[1])
-            skip, why = f"{label} at {used:g}%", "past"
+            skip, why = f"{_left(used)}% left ({label})" if shows_left else f"{label} at {used:g}%", "past"
         elif age > 900:
             # Room at its last reading, too old to act on: read it again when it is needed.
             skip, why = f"reading {duration(age)} old", "old"
@@ -288,7 +323,7 @@ def evaluate(accounts, settings, history, now):
                      "shared": max(shared, default=None)})
     rows = ordered(rows, settings.get("cli_order", "soonest_reset"), settings.get("cli_manual_order", []))
     result = {"action": "none", "target": None, "kind": None, "reason": "", "hold": None, "refresh": [],
-              "read_first": True, "exhausted": False, "all_low": False,
+              "read_first": True, "exhausted": False, "all_low": False, "models": None, "title": "", "leave": None,
               "next_up": [{key: row[key] for key in ("id", "label", "skip", "room", "weekly_reset")} for row in rows]}
     active = next((row for row in rows if row["account"].get("active")), None)
     if not settings.get("cli_autoswitch", True) or active is None or is_frozen(active["account"]):
@@ -319,6 +354,7 @@ def evaluate(accounts, settings, history, now):
         result["hold"] = "Usage updates after your next message in Claude Code"
         return result
     eligible = [row for row in rows if row["skip"] is None]
+    until = f"until {100 - DRAIN_CEILING}% is left" if shows_left else f"up to {DRAIN_CEILING}%"
     if trigger:
         five_reset = reset(values[0][2])
         if trigger == "threshold" and all(label == "5-hour" for label, _, _ in over) and five_reset is not None and 0 <= five_reset - now <= 600:
@@ -329,27 +365,28 @@ def evaluate(accounts, settings, history, now):
         chose = (history.get("manual_for") == account["id"]
                  and 0 <= now - (number(history.get("manual_at")) or -1e20) < MANUAL_HOLD)
         if trigger == "threshold" and chose and peak < DRAIN_CEILING:
-            result["hold"] = f"You chose {name} — using it up to {DRAIN_CEILING}%"
+            result["hold"] = f"You chose {name} — using it {until}"
             return result
         if account.get("health") == "needs_signin":
             lead = f"{name} needs sign-in"
         elif ending:
-            lead = f"{name}'s login ends in {duration(ends - now)}" if ends > now else f"{name}'s login has ended"
+            lead = f"{name}’s sign-in ends in {duration(ends - now)}" if ends > now else f"{name}’s sign-in has ended"
         elif on_hold:
             lead = f"{name} is on hold"
         elif locked:
             lead = f"{name} is locked by Claude"
         elif out:
             lead = f"{name} reached a limit"
-        elif soon:
-            lead = f"{name} will pass {threshold}% of its {over[0][0]} limit before the next check"
         else:
-            lead = f"{name} reached {threshold}% of its {over[0][0]} limit"
+            # The limit with the least left is the one to name.
+            label, used, _ = max(over, key=lambda item: item[1])
+            lead = (f"{name} would have been down to {_left(used)}% of its {label} limit before the next check" if soon
+                    else f"{name} was down to {_left(used)}% of its {label} limit")
         kind = "refilled" if history.get("exhausted") else trigger
         if eligible:
             target = eligible[0]
             result.update(action="switch", target=target["id"], kind=kind,
-                          reason=f"{lead}; {target['label']} is first in your eligible order.")
+                          reason=f"{lead}; {_why_next(target, settings.get('cli_order', 'soonest_reset'))}.")
             return result
         all_past, summary = why_none(rows, threshold)
         # Read again what may have room: readings too old to act on, and accounts whose last read failed (a 503
@@ -364,7 +401,7 @@ def evaluate(accounts, settings, history, now):
                 target = ordered(roomy, "most_room")[0]
                 result.update(action="switch", target=target["id"], kind=kind, read_first=False,
                               reason=f"{lead}; no account qualifies ({summary}), so {target['label']} is used: "
-                                     f"it has the most room by its last reading.")
+                                     f"it had the most room left at its last reading.")
                 return result
             # The most room again, not the user's order: a soon-resetting account can be the fullest.
             drain, result["refresh"] = ordered(usable, "most_room"), refresh
@@ -373,7 +410,7 @@ def evaluate(accounts, settings, history, now):
                 target = min(spare, key=lambda row: (row["shared"], row["label"].casefold(), row["id"]))
                 result.update(action="switch", target=target["id"], kind=kind, read_first=False,
                               reason=f"{lead}; no account has room in every limit ({summary}), so {target['label']} is "
-                                     f"used: its week has room, though a model's own limit there is used up.")
+                                     f"used: its week has room, though a model’s own limit there has none.")
                 return result
         else:
             result["refresh"] = refresh
@@ -382,31 +419,36 @@ def evaluate(accounts, settings, history, now):
                 result["hold"] = f"Checking {', '.join(row['label'] for row in stale[:3])} before switching"
                 return result
             if peak < DRAIN_CEILING:
-                because = f"Every account is near or past {threshold}%" if all_past else f"No account can take over ({summary})"
-                result["hold"] = f"{because} — using {name} up to {DRAIN_CEILING}%"
+                because = (f"Every account {_near(threshold, shows_left)[0]}" if all_past
+                           else f"No account can take over ({why_none(rows, threshold, shows_left)[1]})")
+                result.update(hold=f"{because} — using {name} {until}", leave=trigger)
                 return result
-            drain, lead = [row for row in rows if row["drainable"]], f"{name} reached {DRAIN_CEILING}%"
+            drain = [row for row in rows if row["drainable"]]
         if drain:
             target = drain[0]
-            why = f"every account is near or past {threshold}%" if all_past else f"no account qualifies ({summary})"
-            pick = ": it has the most room by its last reading" if out or login else ""
+            why = f"every account {_near(threshold)[0]}" if all_past else f"no account qualifies ({summary})"
+            pick = ": it had the most room left at its last reading" if out or login else ""
             result.update(action="switch", target=target["id"], kind=kind, read_first=not (out or login),
-                          reason=f"{lead}; {why}, so {target['label']} is used up to {DRAIN_CEILING}%{pick}.")
+                          reason=f"{lead}; {why}, so {target['label']} is used until {100 - DRAIN_CEILING}% is left{pick}.")
             return result
         resets = []
-        for row in rows:
-            if row["why"] != "past":
-                continue
-            limiting = [w for _, used, w in row["values"] if used is not None and used > threshold - 10]
-            if limiting and all(reset(w) is not None and reset(w) > now for w in limiting):
-                # Every limiting window has to refill before this account has room.
-                resets.append((max(reset(w) for w in limiting), row))
-        first_reset, first = min(resets, key=lambda pair: pair[0]) if resets else (None, None)
-        tail = f" {first['label']} refills first at {datetime.fromtimestamp(first_reset).strftime('%I:%M %p').lstrip('0')}." if first else ""
+        if trigger != "login" and not on_hold and not locked:         # the account in use may be the first one back
+            resets.append(([w for _, used, w in values if used is not None and used >= DRAIN_CEILING], name))
+        resets += [([w for _, used, w in row["values"] if used is not None and used > threshold - 10], row["label"])
+                   for row in rows if row["why"] == "past"]
+        # Every limiting window has to refill before an account has room.
+        known = [(max(reset(w) for w in limiting), label) for limiting, label in resets
+                 if limiting and all(reset(w) is not None and reset(w) > now for w in limiting)]
+        first_reset, first = min(known, default=(None, None))
+        back = f"{first} is back {back_when(first_reset, now)}" if first else None
         only = _models_only(active, [row for row in rows if row["why"] == "past"], threshold) if all_past else None
-        said = (f"All terminal accounts are low on their {only} limit; other models still have room." if only
-                else "All terminal accounts are low." if all_past else f"No terminal account can take over: {summary}.")
-        result.update(exhausted=True, all_low=all_past, reason=said + tail)
+        if all_past and not only:
+            title, said = "Every Claude Code account is out", f"Terminals wait until {back or 'a limit refills'}."
+        else:
+            title = f"Every Claude Code account is out of its {only} limit" if only else "No Claude Code account can take over"
+            said = " ".join(filter(None, ("Other models still work." if only else f"{summary[:1].upper()}{summary[1:]}.",
+                                          back and f"{back}.")))
+        result.update(exhausted=True, all_low=all_past, models=only, title=title, reason=said, leave=trigger)
         return result
     if not settings.get("cli_early_switch", True):
         return result
@@ -430,5 +472,66 @@ def evaluate(accounts, settings, history, now):
         return result
     target = min(early, key=lambda row: (row["weekly_reset"], row["label"].casefold(), row["id"]))
     result.update(action="switch", target=target["id"], kind="early",
-                  reason=f"Using {target['label']}'s weekly allowance before it resets in {duration(target['weekly_reset'] - now)} ({100 - target['values'][1][1]:g}% left).")
+                  reason=f"Using {target['label']}’s weekly allowance before it resets in {duration(target['weekly_reset'] - now)} ({_left(target['values'][1][1])}% left).")
     return result
+
+
+# ---- what the Main Mac lends a Linked Mac (SPEC §7.2) ----
+# Pure, over the accounts of the enriched state (rules.headroom reads what is left). The caller tells what a state does
+# not: `held`, the Codex accounts an old process may still use (§6.10), and `has`, the accounts the asking Mac has a
+# sign-in of. The "never" conditions of §6.1 are for whoever starts the move.
+
+def lend_block(account, now, *, held=()):
+    """Why the Main Mac can't lend an account at all, or None: "app" (this app's sign-ins stay on their Mac), "signin"
+    (it has none that works), "away" (another Mac has it), "in_use" (by the terminals or in `auth.json` here), "held"
+    or "ending". An account the owner names needs no more than this, like a switch they choose."""
+    ends = number(account.get("login_ends_at"))
+    if account.get("provider") not in LINK_PROVIDERS:
+        return "app"
+    if account.get("place") == "nowhere":            # frozen as if another Mac had it, but nobody does
+        return "signin"
+    if is_frozen(account):
+        return "away"
+    if account.get("active"):
+        return "in_use"
+    if account["id"] in held:
+        return "held"
+    if (account.get("health") == "needs_signin" or account.get("switchable") is False
+            or (account.get("credential") or {}).get("state") == "reauth_required"):
+        return "signin"
+    return "ending" if ends is not None and ends - now <= LEND_LOGIN_MARGIN else None
+
+
+# Why the Main Mac has none to give, the first that fits; `{main}` is its name.
+LEND_WHY = {"no_answer": "Claude’s sign-in service isn’t answering. {main} tries again in a few minutes.",
+            "none": "No other account is saved.", "ending": "Every other account’s sign-in ends within 12 hours.",
+            "signin": "Every other account needs a new sign-in.",
+            "full": "Every other account is in use or out of room.",
+            "busy": "{main} is busy with another change. Try again in a minute."}
+
+
+def lend_pick(provider, accounts, settings, now, *, held=(), has=(), busy=False, no_answer=False):
+    """(the id of the account the Main Mac gives when the owner names none, None), or (None, a key of LEND_WHY): the
+    most room first, then the soonest reset, in auto-switch's own order. Never one on hold, left out of auto-switch or
+    out of room, nor one the asking Mac has. `busy`: no move can start on the Main Mac right now. `no_answer`: Claude's
+    sign-in service left a move here unanswered in the last 10 minutes (§6.1), so the Main Mac offers none by itself."""
+    if no_answer:
+        return None, "no_answer"
+    others = [(account, lend_block(account, now, held=held)) for account in accounts
+              if account.get("provider") == provider and account["id"] not in has and not account.get("active")]
+    if not others:
+        return None, "none"
+    blocks = {block for _, block in others}
+    if len(blocks) == 1 and blocks <= {"ending", "signin"}:
+        return None, blocks.pop()
+    rows = []
+    for account, block in others:
+        room = headroom(account, settings.get("pinned_model"))
+        if (block or account.get("excluded") or account.get("health") == "on_hold" or account_out(account)
+                or (room is not None and room <= 0)):
+            continue
+        weekly = next((w for w in account["windows"] if w.get("kind") == "weekly"), {})
+        rows.append({"id": account["id"], "label": account["label"], "room": room, "weekly_reset": reset(weekly)})
+    if not rows:
+        return None, "full"
+    return (None, "busy") if busy else (ordered(rows, "most_room")[0]["id"], None)

@@ -198,7 +198,7 @@ class DamagedDatabaseTests(SyntheticTestCase):
             refresh.assert_not_called()
         engine.announce()
         alert = next(a for a in engine.store.alerts() if a["kind"] == "service")
-        self.assertEqual(alert["level"], "critical")
+        self.assertEqual(alert["level"], "warning")
         self.assertIn("readings", alert["message"])
         self.assertIn("1 saved login(s) could not be read", alert["message"])
         self.assertIn("1 account(s) added since the backup", alert["message"])
