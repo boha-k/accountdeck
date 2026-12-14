@@ -362,6 +362,7 @@
 
     sheet: {
       cancel: 'Cancel', done: 'Done', close: 'Close', continue: 'Continue',
+      and: '{some} and {last}', andMore: '{n} more',
       now: 'Now', after: 'After',
       switchTerminals: 'Switch terminals to {label}?',
       switchTerminalsOn: 'Switch {mac}’s terminals to {label}?',
@@ -384,23 +385,32 @@
       renameHint: 'Only AccountDeck uses this name.', renameHintLinked: 'Only AccountDeck uses this name. Every linked Mac shows it.',
       blocked: 'This can’t start yet.',
       ok: 'OK',
-      desktopWarn: 'Switching now ends the working session. Chat and Cowork can’t be checked, so finish them first.',
-      whenIdle: 'Switch When Claude Is Idle',
-      whenIdleOn: 'Switch on {mac} When Idle',
-      switchNow: 'Switch Now…',
+      desktopWarn: '{doing} now ends the working session. Chat and Cowork can’t be checked, so finish them first.',
+      desktopWarnMany: '{doing} now ends the {n} working sessions. Chat and Cowork can’t be checked, so finish them first.',
+      verbOn: '{verb} on {mac}',
+      whenIdle: '{verb} When Claude Is Idle',
+      whenIdleOn: '{verb} on {mac} When Idle',
+      rightNow: '{verb} Now…',
       interruptTitle: 'End 1 working session?',
-      interruptBody: '“{session}” is working. Switching now stops it; its chat stays in Claude Desktop.',
-      interruptOk: 'Switch Now Anyway',
+      interruptTitleOn: 'End 1 working session on {mac}?',
+      interruptMany: 'End {n} working sessions?',
+      interruptManyOn: 'End {n} working sessions on {mac}?',
+      interruptBody: '“{session}” is working. {doing} now stops it; its chat stays in Claude Desktop.',
+      interruptBodyMany: '{sessions} are working. {doing} now stops them; their chats stay in Claude Desktop.',
+      interruptOk: '{verb} Now Anyway',
+      interruptOkOn: '{verb} on {mac} Anyway',
       reconfirm: 'Something changed since you opened this: {what}. Check it and confirm again.',
       switchCodex: 'Switch Codex to {label}?',
       switchCodexOn: 'Switch Codex on {mac} to {label}?',
       codexHow: 'Codex reads its sign-in when it starts. A running session keeps the old account until it ends.',
       codexWhen: 'Switch When It Finishes',
+      codexWhenOn: 'Switch on {mac} When It Finishes',
       codexEnd: 'End Session…',
       switchAgy: 'Switch Antigravity to {label}?',
       switchAgyOn: 'Switch Antigravity on {mac} to {label}?',
       agyHow: 'agy is running. The switch waits until it ends; AccountDeck never stops agy.',
       agyWhen: 'Switch When agy Closes',
+      agyWhenOn: 'Switch on {mac} When agy Closes',
       agyT3: 'T3 Code keeps its own Antigravity sign-in. This doesn’t change it.',
       sessionsRunning: 'Running now',
       working: 'working', idle: 'idle',
@@ -441,6 +451,41 @@
       whatsNew: 'What’s New',
       skipVersion: 'Skip This Version',
       updateOk: 'Update'
+    },
+
+    // What a plan adds to its sheet: who it is for, what runs, what changed while the sheet was open.
+    plan: {
+      // {verb} and {doing} in the sheets above: what the job does, on its buttons and in a sentence.
+      verbs: { switch: 'Switch', capture: 'Save', add: 'Continue', recover: 'Recover', 'finish-login': 'Save', 'cancel-login': 'Stop Adding' },
+      doing: { switch: 'Switching', capture: 'Saving', add: 'Adding an account', recover: 'Recovering', 'finish-login': 'Saving', 'cancel-login': 'Stopping' },
+      since: 'since {clock}', unknown: 'status unknown',
+      kinds: { tui: 'Codex in a terminal', app_server_child: 'Codex in an editor', desktop: 'The Codex app', agy: 'agy', other: 'A session' },
+      desktopOpens: 'Claude opens as {label}.',
+      desktopOpensOn: 'Claude opens on {mac} as {label}.',
+      codexNext: 'Codex uses {label} the next time it starts.',
+      agyNext: 'agy uses {label} the next time it starts.',
+      agyUnseen: 'Antigravity’s own app and IDE may share this sign-in. AccountDeck can’t see them, so quit them first.',
+      unseen: 'Chat and Cowork can’t be checked, so finish them first.',
+      closing: 'Closing', closingForced: 'If Claude hasn’t closed after 10 seconds, it is closed by force.',
+      out: '{label} is out of its {window} limit until {when}.',
+      outOpen: '{label} is out of its {window} limit.',
+      inUse: '{label} is in use now', noneInUse: 'no account is in use now',
+      started: '{name} started', ended: '{name} ended', workingNow: '{name} is working now', idleNow: '{name} is idle now',
+      changed: 'What is running changed since you opened this. Check it and confirm again.',
+      expired: 'This was open for a while, so AccountDeck checked again. Nothing changed. Confirm again.',
+      waited: 'What is running changed while the switch waited. Check it and confirm again.',
+      givenUp: 'The switch to {label} no longer waits.',
+      endCodex: 'End this Codex session?', endCodexOn: 'End this Codex session on {mac}?',
+      endCodexBody: 'It stops right away; anything it was doing is interrupted.', endCodexOk: 'End Session'
+    },
+
+    // Google's terms, once, before the first Save, Add or Switch in Antigravity.
+    terms: {
+      title: 'Antigravity accounts and Google’s terms',
+      forbidden: 'Google’s terms for Antigravity say that using third-party tools to access it is not allowed, and that automating account rotation is not supported.',
+      how: 'AccountDeck never contacts Google with your sign-in and never switches Antigravity accounts by itself: it stores the sign-in Antigravity keeps on {here} and puts it back when you click Switch.',
+      here: 'this Mac',
+      risk: 'Google could still object to the use of several accounts and suspend an account’s access to Antigravity. Continue only if you accept that.'
     },
 
     link: {
