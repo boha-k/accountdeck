@@ -369,6 +369,7 @@ class Mac:
         self.last, self.commits = None, 0           # its last step
         self.restored = False           # its data folder was put back, and AccountDeck has not started on it since
         self.forgetful = False          # ... or was at any time: its database may miss what it once decided
+        self.unlinked_since = False     # ... and its link has ended since that copy was made
         self.unheard = False            # all of it was put back, and it has not heard from its peers since
         self.unseen = False             # all of it came from another Mac, and AccountDeck has never started on it
         self.original = None            # ... and that Mac's name
@@ -414,6 +415,7 @@ class Mac:
         self.unheard = self.unheard and bool(self.link.store.peers())
         self.rig.note(f"{self.name}: AccountDeck started")
         self.rig.check()
+        self.unlinked_since = False
         return engine
 
     def stop(self):
@@ -701,9 +703,23 @@ class Mac:
             self.original = saved.mac.name
             self._rename_paths(saved.mac)
         self.restored = self.forgetful = True
+        self.unlinked_since = what == "data" and not foreign and self._link_has_ended()
         self.rig.note(f"{self.name}: " + (f"set up from a copy of {self.original}" if foreign and what == "whole" else
                                           f"put back from a copy{' of ' + self.original if foreign else ''} ({what})"))
         self.rig.take_stock()
+
+    def keyring(self):
+        """This Mac's keyring, as AccountDeck opens it."""
+        return Keyring(self.paths.data_dir, keychain=self.keychain,
+                       **({"hw": self.hardware} if KEYRING_KNOWS_THE_HARDWARE else {}))
+
+    def _link_has_ended(self):
+        """What the ledger item says, which outlives the link (SPEC §3.4)."""
+        try:
+            known = self.keyring().load_ledger()
+        except KeychainError:
+            return False
+        return known is not None and known.main is None
 
     def _as_mine(self, saved):
         """The disk and the keychain in `saved`, another Mac's copy, with this Mac's paths. Two real Macs of one person
@@ -1819,9 +1835,7 @@ class Rig:
                 self._name = rig.mac_at(engine.paths.data_dir).name
 
             def open_keyring(self):
-                mac = rig.mac_at(self.engine.paths.data_dir)
-                return Keyring(mac.paths.data_dir, keychain=mac.keychain,
-                               **({"hw": mac.hardware} if KEYRING_KNOWS_THE_HARDWARE else {}))
+                return rig.mac_at(self.engine.paths.data_dir).keyring()
 
             def uptime(self):
                 return rig.mac_at(self.engine.paths.data_dir).uptime()
@@ -1937,23 +1951,31 @@ class Rig:
         """Fails when an account had a login that works at the last look and has none now: it asks for a new sign-in,
         which SPEC §6.13 allows in a few cases only. Those that no AccountDeck brought about excuse themselves: the
         provider ended the sign-in, its answer reached nobody, AccountDeck crashed on that answer, a session keeps the
-        new login to itself, or the test put back a folder without it. For the others, what an owner's click gives up
-        (Forget This Move, Unlink Anyway...), the test says `may_lose` first."""
+        new login to itself, the test put back a folder without it, or one from before the link's end, in which it
+        `_was_on_its_way`. For the others, what an owner's click gives up (Forget This Move, Unlink Anyway...), the test
+        says `may_lose` first."""
         before, self._kept = self._kept, self._places(copies)
         accounts = {sign_in.account for sign_in in self._kept}
         for sign_in, places in before.items():
             if sign_in.account not in accounts and sign_in.works(sign_in.newest) and not (
-                    sign_in in self._may_go or sign_in.stray == sign_in.newest):
-                self._fail(f"{sign_in} is lost. It was still in: {'; '.join(places)}",
+                    sign_in in self._may_go or sign_in.stray == sign_in.newest or self._was_on_its_way(places)):
+                self._fail(f"{sign_in} is lost. It was still in: {'; '.join(map(str, places))}",
                            [one for one in copies if one.sign_in.account == sign_in.account])
+
+    def _was_on_its_way(self, places):
+        """A folder was put back after the end of its link, and records of a move in it are all there is of an account
+        it has no row for. Another Mac may have kept that sign-in at the link's end, so nothing takes it up again, and
+        the account is added anew (SPEC §6.13)."""
+        return all(one.kind == "transit" and (mac := self[one.mac]).unlinked_since and one.sign_in.account not in {
+            (row["provider"], row["identity"]) for row in mac.tables().accounts.values()} for one in places)
 
     @staticmethod
     def _places(copies):
-        """{SignIn: [where AccountDeck has a login of it that works]}"""
+        """{SignIn: [Copy]}: where AccountDeck has a login of it that works."""
         places = {}
         for one in copies:
             if one.kept:
-                places.setdefault(one.sign_in, []).append(str(one))
+                places.setdefault(one.sign_in, []).append(one)
         return places
 
     def may_lose(self, *sign_ins):
@@ -2051,31 +2073,36 @@ class Rig:
         return re.sub(r"([0-9a-f]{6})[0-9a-f]{26}", r"\1…", "\n".join(lines))       # an id's first digits are enough
 
 
-def crash_everywhere(make, act, then, *, on="Main", meanwhile=(False, True)):
+def crash_everywhere(make, act, then, *, on="Main", meanwhile=(False, True), power=False, between=None):
     """Plays one scene over and over, each time with a crash of Mac `on` at another moment of `act`, until every moment
     has had its turn: after each step, and before each step that finds the disk changed without one (a plain unlink).
     Each crash is played twice: the Mac starts again at once, and only after the others went on without it
     (`meanwhile`), as a new note of its own replaces one they have not read.
 
         make()            a Rig in which everything is set up
-        act(rig)          what is cut short
+        act(rig)          what is cut short: a move, a tick, or the start of a Mac whose folder was put back
         then(rig, last)   what has to hold once AccountDeck has started again and the Macs have come to rest; `last` is
                           the last step before the crash
+        between(mac)      what else happens to the Mac before it starts again: `Mac.damage_database`, after which
+                          AccountDeck puts back a backup of its own, or a `put_back` of the database or the folder
 
-    The check runs all along. A failure says where the crash was. Answers how many there were."""
+    With `power` the power goes each time, and takes along what nothing had flushed to the disk (`Mac.crash`). The check
+    runs all along. A failure says where the crash was. Answers how many there were."""
     crashes = 0
-    for done, others in itertools.product((True, False), meanwhile):
+    for done, others in itertools.product((True,) if power else (True, False), meanwhile):
         for nth in itertools.count(1):
             rig = make()
             try:
                 mac = rig[on]
                 where = {} if done else {"before": "*", "when": mac.changed_silently()}
-                with mac.crash(nth=nth, must=False, **where) as crash:
+                with mac.crash(nth=nth, must=False, power=power, **where) as crash:
                     act(rig)
                 if not crash.fired:
                     break
                 crashes, last = crashes + 1, mac.last
                 try:
+                    if between is not None:
+                        between(mac)
                     if others:
                         rig.run()
                     mac.start()

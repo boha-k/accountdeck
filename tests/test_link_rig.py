@@ -1,7 +1,7 @@
 """The rig of made-up Macs (tests/link_rig.py), proven against itself: each thing it is there to catch is planted,
 caught and named, and a run in which nothing is wrong stays quiet. The plants go past AccountDeck's own guards."""
 from tests.link_rig import (        # first: it turns safe mode on
-    CARRIERS, KEYRING_KNOWS_THE_HARDWARE, NoMoves, RigLink, RigTestCase, crash_everywhere)
+    CARRIERS, KEYRING_KNOWS_THE_HARDWARE, Mac, NoMoves, Rig, RigLink, RigTestCase, crash_everywhere)
 
 import base64
 import contextlib
@@ -664,6 +664,20 @@ class MacTests(RigTestCase):
             rename(False)
             self.main.engine.store.update(key, label="again")
 
+    def test_a_power_cut_that_takes_the_database_along(self):
+        def make():
+            rig = self.rig()
+            rig.mac("Main").add("claude_cli", WORK)
+            rig["Main"].engine.store.backup()
+            return rig
+
+        def back(rig, _last):                                       # Home's record is one that the backup doesn't know
+            self.assertTrue(list((rig["Main"].paths.data_dir / "backups").glob("damaged-*")))
+            self.assertEqual({row["label"] for row in rig["Main"].engine.store.accounts()} - {"home"}, {"work"})
+            rig["Main"].renew(WORK)
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].add("claude_cli", HOME), back, power=True,
+                                            meanwhile=(False,), between=Mac.damage_database), 2)
+
     def test_steps_that_fail(self):
         key, item = self.main.account(self.home)["id"], self.main.item()
         self.main.fail("vault:" + key)
@@ -1174,6 +1188,18 @@ class LinkTests(RigTestCase):
         play(RigLink)
         self.caught("codex's Codex sign-in 1 can be used on two Macs", play, Hasty)
 
+        def everywhere(service):                                    # the same, wherever the power goes
+            def make():
+                self.linked(service=service)[1].add("codex", CODEX)
+                return Rig._open
+
+            def lent(rig):
+                rig.lend(rig.authority.sign_ins[0], rig["Laptop"])
+                rig.run()
+            return crash_everywhere(make, lent, lambda rig, _last: rig.nothing_lost(), meanwhile=(True,), power=True)
+        self.assertGreater(everywhere(RigLink), 6)
+        self.caught("codex's Codex sign-in 1 can be used on two Macs", everywhere, Hasty)
+
     def test_folders_and_macs_put_back(self):
         """Moves that put nothing right: what has to be noticed is there to be noticed, and when."""
         class Forgetful(SmallMoves):
@@ -1214,8 +1240,11 @@ class LinkTests(RigTestCase):
                         self.store.set_move(move["id"], "returned")
                         self.store.update_account(row["id"], owner="v2")
                     self.vault.remove(out)
+                known = self.service.keyring.load_ledger()          # and nothing is sent before the two are in line
+                self.store.raise_seq_block(known.seq_block)
+                self.store.set_meta(ledger=known.ledger)
 
-        def play(moves):
+        def put_back(moves):
             rig, main, laptop = self.linked(moves=moves)
             work = main.add("claude_cli", WORK)
             rig.authority.refuse(work.identity, "Laptop")
@@ -1226,11 +1255,53 @@ class LinkTests(RigTestCase):
             main.stop()
             main.put_back(saved)
             self.assertEqual((rig.where(work)["on"], len(rig.where(work)["under way"])), ([], 1))
-            main.start()
-            self.assertEqual(rig.where(work)["on"], ["Main"])
+            return rig
+
+        def back(rig, _last=None):
+            self.assertEqual(rig.where(rig.authority.sign_ins[0])["on"], ["Main"])
+
+        def play(moves):
+            rig = put_back(moves)
+            rig["Main"].start()
+            back(rig)
         play(Careful)
         self.caught("is lost. It was still in: Main: the record link-out-", play,
                     type("Careless", (Careful,), {"without": "keep the only copy"}))
+        # ... and when that start is cut short itself, anywhere.
+        self.assertGreater(crash_everywhere(lambda: put_back(Careful), lambda rig: rig["Main"].start(), back,
+                                            meanwhile=(False,)), 2)
+
+    def test_a_folder_from_before_the_end_of_its_link(self):
+        """What was on its way then, of an account the folder has no row for, is lost as SPEC §6.13 tells. In a link it
+        is a fault, and so it is with a row."""
+        class Moves(SmallMoves):
+            def restore(self, standing):                            # every open move of the folder ends
+                for move in self.store.moves(open_only=True):
+                    self.vault.remove("link-out-" + move["id"])
+                    self.store.set_move(move["id"], "forgotten")
+                if standing.keys == "none":
+                    self.service.keyring.forget(self.store)
+
+        def play(*, ended=True, row=False):
+            rig, _main, laptop = self.linked(moves=Moves)
+            codex = laptop.add("codex", CODEX)
+            rig.give_back(codex)                                    # and the Main Mac never hears of it
+            if not row:
+                laptop.engine.store.remove(laptop.account(codex)["id"])
+            saved = laptop.copy()
+            laptop.link.raise_ledger()
+            if ended:
+                laptop.link.keyring.forget(laptop.link.store)
+            laptop.stop()
+            laptop.put_back(saved)
+            laptop.start()
+            self.assertTrue(rig.where(codex)["lost"])
+            self.assertEqual(laptop.link.role, "standalone")
+        play()
+        for how in ({"ended": False}, {"row": True}):
+            with self.subTest(**how):
+                self.caught("codex's Codex sign-in 1 is lost. It was still in: Laptop: the record link-out-", play,
+                            **how)
 
     def copied(self, **options):
         """A Laptop with two accounts in use, and an Air set up from it, on which AccountDeck has not started yet."""
