@@ -34,6 +34,7 @@ from .config import Paths, SafetyViolation
 from .core import DeckError, Vault, agy_transaction_key, atomic_write, json_bytes
 from .diagnostics import Manifest
 from .engine import Engine
+from .link.service import ACCOUNT_DEFAULTS, LinkService, account_defaults
 from .operations import Operation, OperationCancelled
 from .procs import FakeProcessController, filetime, is_test_owned_path
 from .providers.claude import claim_reset
@@ -329,6 +330,36 @@ class _UnheldLock:
     held = False
 
 
+class _DemoLink(LinkService):
+    """A link scenario's stand-in for the link (SPEC §8.5): the state shows the scenario's `link` block, its link
+    banners and its accounts' link fields, always as at the scenario's first moment, so "Updated 3 s ago" stays true
+    while the demo runs. It only shows: `role` stays "standalone", so the engine runs as an unlinked Mac's, nothing is
+    sent, and a `link-*` action is refused."""
+
+    def __init__(self, engine, scenario, keys):
+        super().__init__(engine)
+        self.scenario, self.ids = scenario, {key: aid for aid, key in keys.items()}     # saved id -> spec id
+
+    def _scene(self, now):
+        return fixtures.example_state(self.scenario, now)
+
+    def state(self, now):
+        prefs = self.engine.prefs
+        return {**self._scene(now)["link"], "return_minutes": prefs.get("link_return_minutes"),
+                "auto_borrow": prefs.get("link_auto_borrow")}
+
+    def banners(self, now):
+        return [b for b in self._scene(now)["banners"] if b["kind"].startswith("link_")]
+
+    def decorate(self, accounts, now):
+        scene = {a["id"]: a for a in self._scene(now)["accounts"]}
+        for account in accounts:
+            shown = scene.get(self.ids.get(account["id"]))
+            account.update(account_defaults() if shown is None else {key: shown[key] for key in ACCOUNT_DEFAULTS})
+            if shown is not None and shown["remote"]:       # frozen in the demo's store (_state); shown as the deck has it
+                account.update({key: shown[key] for key in ("owner", "login_ends_at") if key in shown})
+
+
 # ---- the pending operation and the report ----
 
 class _Showcase(Operation):
@@ -499,6 +530,8 @@ class _Builder:
                 key = engine.store.find("claude_cli", self.ids[a["id"]])["id"]
                 self.keys[a["id"]] = key
                 self._state(engine, key, a)
+            if self.scenario in fixtures.LINK_SCENARIOS:
+                engine.link = _DemoLink(engine, self.scenario, self.keys)
             self._settings(engine)
             self._extras(engine)
             engine.sense_active()
@@ -731,10 +764,17 @@ class _Builder:
                   "paused_until": a["paused_until"]}
         if a["imported_from"]:
             fields.update(imported_from=a["imported_from"], owner=a["owner"])
+        elsewhere = a["place"] not in (None, "here", "checking")    # link scenarios: another Mac holds its sign-in, so
+        if elsewhere:                                               # here it is frozen without one: never read or used
+            fields["owner"] = "moved"
+        elif a["place"] == "checking":                              # ... or paused until the Main Mac says who does
+            flags["restorable"] = False
         if a["error"]:
             flags["error_since"] = a["error"]["since"]
             fields.update(error=a["error"]["message"], error_code=a["error"]["code"])
         store.update(key, **fields)
+        if elsewhere:
+            engine.vault.remove(key)
         for window in a["windows"]:
             if window["refilled"]:
                 refill = window["refilled"]

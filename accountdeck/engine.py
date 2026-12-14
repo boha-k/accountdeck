@@ -39,6 +39,7 @@ from .config import SETTINGS_SCHEMA, Settings, Timings, safe_mode, validate_sett
 from .core import (RESTORED, DeckError, FrozenAccountError, Store, Vault, atomic_write, is_frozen, read_json,
                    recover_transactions, vault_cipher)
 from .diagnostics import Manifest
+from .link.service import LinkService
 from .operations import TERMINAL_PHASES, Operation, OperationRunner
 from .platform import facts_mac
 from .platform.keychain import KeychainError
@@ -178,7 +179,7 @@ class Engine:
         self._wake = threading.Event()       # ends the tick loop's sleep early (`wake`)
         self.rev, self._cache, self._stopped, self.thread = 1, None, False, None
         self.store = Store(paths.data_dir, clock=clock)
-        if self.store.migrated:          # this start added Antigravity's table to an older database
+        if self.store.migrated:          # this start added tables to an older database (Store._migrate)
             diagnostics.log("db.table_added", "info" if self.store.migrated["backup"] != "failed" else "warning",
                             **self.store.migrated)
         self.vault = vault or Vault(paths.data_dir / "vault", protect=vault_cipher(paths.data_dir))
@@ -213,6 +214,9 @@ class Engine:
         self.cli = CLIAccounts(self, self.providers["claude_cli"])
         self.agy = AgyService(self, antigravity or Antigravity(paths, procs=self.procs))
         self.resets = Resets(self)           # limit resets: the count, Claude's resets read, plans and the use
+        # Linked Macs (link/service.py); standalone until linking is set up. Made before the steps below, which settle
+        # saved sign-ins, so that the link's own recovery can come first.
+        self.link = LinkService(self)
         self._restored = self._reconcile_restored()
         if self.owns_login and not self.cli.adapter.readonly_reason:
             self.cli.adopt_stashes()
@@ -975,9 +979,12 @@ class Engine:
         raw["service"] = self.service_state()
         raw["health"], raw["build"] = self._doctor_report, BUILD
         raw["update"] = self.updates.view()
+        raw["link"] = self.link.state(now)
+        raw["banners"] += self.link.banners(now)
         state, picks = intel.enrich_state(raw, now=now, settings=settings,
                                           recommender_state=self.prefs.get("recommender_state"))
         self.prefs.set_internal("recommender_state", picks)
+        self.link.decorate(state["accounts"], now)      # after enrich, which keeps only the account keys it knows
         errors = contract.validate_state(state)
         if errors:
             if safe_mode() or self.mode == "demo":

@@ -353,11 +353,23 @@ SETTINGS_SCHEMA = {
     # limit reset is used by itself once every terminal account auto-switch could use is at 97 % or more
     # (accountdeck/reset_auto.py). Off unless the user turns it on: a limit reset cannot be taken back.
     "auto_reset": Setting("bool", False),
+    # Linked Macs (accountdeck/link): a borrowed account goes back to the Main Mac after this many minutes without a
+    # session on the Mac holding it (kept by the Main Mac, shared by every Linked Mac); and a Linked Mac borrows a
+    # Claude Code account by itself when a terminal session starts there (each Mac's own; off until the owner has
+    # seen a running Claude Code pick up a login written while it runs).
+    "link_return_minutes": Setting("int", 30, low=10, high=240),
+    "link_auto_borrow": Setting("bool", False),
     "recommender_state": Setting("object", {}, internal=True),
     "alert_latches": Setting("object", {}, internal=True),
     "update_memory": Setting("object", {}, internal=True),       # updates.load_memory: what the check remembers
     "agy_notice_seen": Setting("bool", False, internal=True),    # the notice about Google's terms was accepted
 }
+# The public settings each Mac keeps for itself when Macs are linked: the menu bar, opening at login, notifications,
+# quiet hours and appearance, and what only makes sense per Mac (log level, folder, the update check, Claude Desktop's
+# cookie route, Antigravity, auto-borrow). Every other public setting is shared: the Main Mac keeps it.
+LOCAL_SETTINGS = frozenset({"tray", "start_on_login", "notifications", "quiet_hours", "density", "usage_display",
+                            "sort", "log_level", "cwd", "update_check", "agy_usage_on_open", "cookie_route",
+                            "link_auto_borrow"})
 # Stored settings of earlier builds (Windows and AccountDeck 1 era: taskbar_widget, taskbar_widget_gap,
 # claude_aumid, v1_retired_at, first_run_done) stay in the database untouched; Settings ignores any key
 # the schema does not know, so an old data folder loads unchanged and a downgrade still finds them.

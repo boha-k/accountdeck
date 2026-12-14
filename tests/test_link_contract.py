@@ -1,0 +1,142 @@
+"""What the link puts in /api/state (SPEC §8) and in its notes (§4.5): every example state is valid, a Mac that is not
+linked shows what 2.3 showed, the contract refuses a state that would mislead (a button that cannot work here, an
+account held elsewhere offered for use, an invite in the page's reach), and a note is read whole or not at all."""
+import base64
+import copy
+import unittest
+
+from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
+
+from accountdeck import contract
+from accountdeck.config import LOCAL_SETTINGS, SETTINGS_SCHEMA
+from accountdeck.contract import validate_state
+from accountdeck.core import DeckError
+from accountdeck.fixtures import LINK_SCENARIOS, example_state
+from accountdeck.link import protocol
+from accountdeck.link.service import ACCOUNT_DEFAULTS, standalone_state
+
+MAIN, PRO = "a1" * 16, "b2" * 16
+
+
+class LinkStateTests(SyntheticTestCase):
+    def test_every_link_scenario_is_a_valid_state(self):
+        self.assertEqual(len(LINK_SCENARIOS), 13)
+        for name in LINK_SCENARIOS:
+            with self.subTest(name):
+                self.assertEqual(validate_state(example_state(name)), [])
+
+    def test_a_mac_that_is_not_linked_shows_what_it_showed(self):
+        engine = self.make_engine()
+        self.save_terminal(engine, *terminal_login(new_uuid(), "work@example.test"))
+        state = engine.snapshot()                            # safe mode: an invalid state raises AssertionError
+        self.assertEqual(state["link"], standalone_state("Test Mac", return_minutes=30, auto_borrow=False))
+        self.assertEqual({key: state["accounts"][0][key] for key in ACCOUNT_DEFAULTS}, ACCOUNT_DEFAULTS)
+        self.assertFalse([b for b in state["banners"] if b["kind"].startswith("link_")])
+        link = engine.link
+        self.assertEqual({link.route(name, {}) for name in contract.ACTIONS if not name.startswith("link-")}, {"local"})
+        self.assertEqual((link.role, link.pending(), link.in_use(), link.reconciling()), ("standalone", False, True, False))
+
+    def test_the_contract_refuses_a_state_that_would_mislead(self):
+        def account(state, label):
+            return next(a for a in state["accounts"] if a["label"] == label)
+
+        def mac(state, name):
+            return next(m for m in state["link"]["macs"] if m["name"] == name)
+
+        cases = (
+            ("link-offline", "link_offline banner", lambda s: s.update(banners=[])),
+            ("link-offline", "link.remote_actions", lambda s: s["link"].update(remote_actions=True)),
+            ("link-linked", "a row another Mac holds", lambda s: account(s, "Personal").update(switchable=True)),
+            ("link-linked", "link.poll_ms", lambda s: s["link"].update(poll_ms=10_000)),
+            ("link-linked", "only the Main Mac asks", lambda s: account(s, "Personal").update(link_actions=["ask_back"])),
+            ("link-linked", "while lend_block", lambda s: account(s, "Spare").update(link_actions=["use_here"])),
+            ("link-linked", "lk_al_<n>", lambda s: s["alerts"][0].update(id="lk_41")),
+            ("link-linked", "every terminal account this Mac holds",
+             lambda s: s["providers"]["claude_cli"]["autoswitch"].update(next_up=[])),
+            ("link-kept", "link_actions", lambda s: account(s, "Work").update(link_actions=["keep_here"])),
+            ("link-main", "no remote rows", lambda s: account(s, "Spare").update(link_actions=["use_here"])),
+            ("link-main", "Claude Desktop accounts stay", lambda s: account(s, "Desk").update(place="here")),
+            ("link-main", "at most one of them is the Mac in use", lambda s: mac(s, "MacBook Air").update(in_use=True)),
+            ("link-main", "only the Main Mac offers to remove", lambda s: mac(s, "Mac Studio").update(actions=["remove"])),
+            ("link-main", "settings.link_return_minutes", lambda s: s["link"].update(return_minutes=45)),
+            ("link-main", "an invite is a secret", lambda s: s["link"].update(
+                notice={"kind": "invite", "level": "info", "text": "Paste " + protocol.INVITE_PREFIX + "0" * 40})),
+            ("link-unknown", "over 24 hours", lambda s: s["link"]["moves"][0].update(actions=["forget"])),
+            ("link-pair-new", "link.join.code", lambda s: s["link"]["join"].update(code="K7QF3MXP")),
+            ("link-removed", "is off or removed exactly", lambda s: s["link"]["connection"].update(state="ok")),
+            ("typical", "carry no link fields", lambda s: s["accounts"][0].update(place_text="On Mac Studio")),
+            ("typical", "lists no Macs", lambda s: s["link"].update(macs=example_state("link-main")["link"]["macs"])),
+        )
+        for scenario, told, change in cases:
+            with self.subTest(told, scenario=scenario):
+                state = example_state(scenario)
+                change(state)
+                problems = validate_state(state)
+                self.assertTrue(any(told in problem for problem in problems), problems)
+
+    def test_the_link_settings_and_who_keeps_each_setting(self):
+        engine = self.make_engine()
+        for minutes in (9, 241):
+            with self.assertRaises(DeckError):
+                engine.update_settings({"link_return_minutes": minutes})
+        engine.update_settings({"link_return_minutes": 10, "link_auto_borrow": True})
+        block = engine.snapshot()["link"]
+        self.assertEqual((block["return_minutes"], block["auto_borrow"]), (10, True))
+        public = {key for key, setting in SETTINGS_SCHEMA.items() if not setting.internal}
+        self.assertLessEqual(LOCAL_SETTINGS, public)
+        # What decides for every Mac is the Main Mac's alone; what a Mac does by itself is its own.
+        self.assertFalse(LOCAL_SETTINGS & {"cli_autoswitch", "cli_threshold", "auto_reset", "confirm_when_idle",
+                                           "refresh_paused", "link_return_minutes"})
+        self.assertIn("link_auto_borrow", LOCAL_SETTINGS)
+        self.assertEqual(contract._LINK_ACCOUNT_DEFAULTS, ACCOUNT_DEFAULTS)     # two copies: contract imports no service
+
+
+class NotePayloadTests(unittest.TestCase):
+    KEY = base64.b64encode(b"k" * 32).decode()
+
+    def ctl(self, **changes):
+        return {**protocol.base(mac=PRO, name="MacBook Pro", app="2.4.0"), "pv_range": [1, 1],
+                "echo": {"ctl": 7, "deck": 0}, "otk": {"id": "0f" * 8, "pub": self.KEY},
+                "presence": {"watching": True, "idle_s": 1.5}, "moves": [], "answers": [], "holdings": [], **changes}
+
+    def refused(self, slot, payload):
+        with self.assertRaises(protocol.ProtocolError) as caught:
+            protocol.check(slot, payload)
+        return caught.exception
+
+    def test_a_note_is_read_whole_or_not_at_all(self):
+        move = {"id": "c3" * 16, "kind": "lend", "provider": "codex", "identity": "acct-1", "main_id": None, "epoch": 3,
+                "swap_for": None, "fingerprint": None, "otk": "0e" * 8,
+                "sealed": base64.b64encode(b"sealed").decode()}
+        good = self.ctl(moves=[move], requests=[{"id": "1a" * 8, "action": "refresh", "body": {}}], added_in_2_5="x")
+        self.assertIs(protocol.check("ctl", good), good)     # a key a newer build adds is ignored
+        for path, change in (("payload", lambda p: p.pop("holdings")),
+                             ("payload.moves[0].epoch", lambda p: p["moves"][0].update(epoch=True)),
+                             ("payload.moves[0].provider", lambda p: p["moves"][0].update(provider="antigravity")),
+                             ("payload.moves[0].id", lambda p: p["moves"][0].update(id="C3" * 16)),
+                             ("payload.moves[0]", lambda p: p["moves"][0].pop("otk")),     # which key opens `sealed`
+                             ("payload.otk.pub", lambda p: p["otk"].update(pub=base64.b64encode(b"short").decode())),
+                             ("payload.presence.idle_s", lambda p: p["presence"].update(idle_s=float("nan"))),
+                             ("payload.requests[0].body", lambda p: p["requests"][0].update(body=None))):
+            with self.subTest(path):
+                payload = copy.deepcopy(good)
+                change(payload)
+                error = self.refused("ctl", payload)
+                self.assertEqual((error.path, error.code), (path, "payload"))
+                self.assertNotIn(move["sealed"], str(error))
+        self.assertEqual(self.refused("ctl", self.ctl(pv=protocol.PV_MAX + 1)).code, "version")
+
+    def test_a_pairing_note_is_checked_for_its_own_step(self):
+        base = protocol.base(mac=PRO, name="MacBook Pro", app="2.4.0")
+        reveal = {**base, "step": 2, "nonce": self.KEY}
+        self.assertIs(protocol.check("join", reveal), reveal)
+        for step in (1, 3, True, [2], None):                 # step 1 commits to a nonce; nothing else is a step
+            with self.subTest(step=step):
+                self.refused("join", {**reveal, "step": step})
+
+    def test_two_macs_speak_the_highest_version_both_know(self):
+        self.assertEqual([protocol.common_version([1, 3], theirs) for theirs in ([1, 1], [2, 5], [4, 5])], [1, 3, None])
+
+
+if __name__ == "__main__":
+    unittest.main()
