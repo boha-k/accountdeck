@@ -807,19 +807,22 @@ class SessionTests(RigTestCase):
     def test_what_accountdeck_sees_of_each_kind(self):
         seen = {"terminal": "claude_foreign", "vscode": "claude_foreign", "unknown": "claude_unknown",
                 "desktop": "claude_code", "codex": "codex_tui", "codex-daemon": "codex_daemon",
-                "codex-server": "codex_app_server_child", "codex-app": "codex_desktop", "npm": None, "sdk": None}
+                "codex-server": "codex_app_server_child", "codex-app": "codex_desktop", "npm": "claude_script",
+                "sdk": "claude_script"}
         for kind, shown in seen.items():
             with self.subTest(kind=kind):
                 session = self.main.session(kind)
                 rows = [row.kind for row in self.main.processes.snapshot() if row.pid == session.process.pid]
-                if shown is not None:
-                    self.assertEqual(rows, [shown])
+                self.assertEqual(rows, [shown])
                 register = self.main.paths.claude_sessions / f"{session.process.pid}.json"
                 self.assertEqual(register.exists(), kind in ("terminal", "npm", "sdk", "vscode", "desktop"))
                 self.assertEqual(session.login is None, kind == "desktop" or session.provider == "codex")
                 session.end()
                 self.assertFalse(register.exists())
                 self.assertEqual([row for row in self.main.processes.snapshot() if row.pid == session.process.pid], [])
+        others = [self.main.processes.add_row(name, cmdline=f"{name} /srv/{script}").pid
+                  for name, script in (("node", "server.js"), ("bun", "cli.js"), ("vim", "claude-code/cli.js"))]
+        self.assertFalse([row for row in self.main.processes.snapshot() if row.pid in others])
         session = self.main.session("npm")
         session.end(clean=False)
         self.assertTrue((self.main.paths.claude_sessions / f"{session.process.pid}.json").exists())

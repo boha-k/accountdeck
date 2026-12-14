@@ -74,7 +74,7 @@ from accountdeck.link.service import LinkService
 from accountdeck.platform import credstore
 from accountdeck.platform.keychain import VAULT_SERVICE, KeychainError, VaultCipher, vault_account
 from accountdeck.platform.procs_mac import MacProcessController
-from accountdeck.procs import FakeProcessController
+from accountdeck.procs import SCRIPT_RUNTIMES, FakeProcessController
 from accountdeck.providers.claude_cli import ClaudeCLI, profile as cli_profile
 from accountdeck.providers.fake import AuthorityCodex, FakeAntigravity, FakeClaude, NoLogin, TokenAuthority
 
@@ -293,11 +293,12 @@ class _Vault(Vault):
 
 
 class _Processes(FakeProcessController):
-    """A made-up process table that shows what the live one would: a process that MacProcessController passes over is
-    not in it. Today that is every `node`, so Claude Code from npm is missed until P3 teaches `_relevant` (§6.10)."""
+    """A made-up process table that shows what the live one would (MacProcessController.snapshot): other programs are
+    not in it, nor is a script that isn't Claude Code."""
 
     def snapshot(self):
-        return [row for row in super().snapshot() if MacProcessController._relevant(self, row.name, row.path)]
+        return [row for row in super().snapshot() if MacProcessController._relevant(self, row.name, row.path)
+                and not (row.kind == "other" and row.name.lower() in SCRIPT_RUNTIMES)]
 
     def launch_claude_cli(self, claude_exe, config_dir, cwd):
         process = super().launch_claude_cli(claude_exe, config_dir, cwd)
