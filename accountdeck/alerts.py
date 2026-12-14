@@ -130,6 +130,17 @@ def _spends(credit):
     return not (_is_num(percent) and percent >= 100)
 
 
+def _full(account, settings, now):
+    """True when a limit that holds the terminals (cli_policy.considered) is used up."""
+    return any(used is not None and used >= 100 for _, used, _ in considered(account, settings, now))
+
+
+def pays(account, settings, now):
+    """True when a Claude account is past a limit of the terminals and its usage credits can still pay (`_spends`): what
+    they do on it from here on costs real money."""
+    return _full(account, settings, now) and _spends(_credit(account))
+
+
 def _payers(accounts):
     """(account, its Usage credits row) per person: a terminal and a Desktop row of one login report the same
     money, read at different times, so one alert speaks for both: the terminal row's name and id (they
@@ -491,8 +502,7 @@ class _Run:
         account is back under the limit, no longer in use or its credits can pay no more (a pool that changes its
         mind does not end it). It says what `limit` would, so `limit` stays silent for this account meanwhile."""
         latch, credit = self.latches["on_credits"], _credit(account)
-        out = account["active"] and account["provider"] == "claude_cli" and any(
-            used is not None and used >= 100 for _, used, _ in considered(account, self.settings, self.now))
+        out = account["active"] and account["provider"] == "claude_cli" and _full(account, self.settings, self.now)
         if not (out and _spends(credit)):
             if latch.pop(account["id"], None) is not None and out:
                 # Its credits can pay no more: the terminals stop, and `limit` says so after all.
@@ -726,15 +736,18 @@ def database_damaged(has_backup, now):
 
 # ---- linked Macs: kind "link", told apart by `window` (SPEC §8.3) ----
 
-def _swap_title(label, leave, **_):
-    return {"out": f"{label} is out", "login": f"{label} needs a new sign-in"}.get(leave, f"{label} is almost out")
+def _swap_title(label, leave, pays=False, **_):
+    return f"{label} now spends usage credits" if pays else {
+        "out": f"{label} is out", "login": f"{label} needs a new sign-in"}.get(leave, f"{label} is almost out")
 
 
-def _swap_blocked(label, main, leave, reachable, why, **_):
+def _swap_blocked(label, main, leave, reachable, why, pays=False, **_):
     """With the args of the link's notice `keeping`: `why` is what a Main Mac that is `reachable` says when it has none to
-    give (cli_policy.LEND_WHY). `leave` is cli_policy's."""
-    then = f"keeps using {label} up to 99%" if leave == "threshold" else "has no other account to go on with"
-    return _said(why if reachable else f"{main} can’t be reached, so", f"Claude Code here {then}.")
+    give (cli_policy.LEND_WHY). `leave` is cli_policy's; `pays` is cli_auto.pays: it goes on, with real money."""
+    then = ("spends real money" if pays else f"keeps using {label} up to 99%" if leave == "threshold" else
+            "has no other account to go on with")
+    return _said(why if reachable else f"{main} can’t be reached, so", f"Claude Code here {then}.",
+                 pays and f"To stop it, turn {label}’s usage credits off on claude.ai under Settings › Usage.")
 
 
 def _link_down(me, names, age, **_):

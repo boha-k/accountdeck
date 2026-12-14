@@ -69,11 +69,12 @@ class RoleTestCase(SyntheticTestCase):
         self.addCleanup(patch.stop)
         return link
 
-    def week(self, label, used):
-        """The newest reading of an account: so much of its week used."""
+    def week(self, label, used, credits=False):
+        """The newest reading of an account: so much of its week used, and whether its usage credits are turned on."""
         now = self.clock[0]
         self.engine.store.observe(self.keys[label], claude_usage({"five_hour": None, "seven_day": {
-            "utilization": used, "resets_at": "2099-01-01T00:00:00+00:00"}}, now=now), at=now)
+            "utilization": used, "resets_at": "2099-01-01T00:00:00+00:00"},
+            "extra_usage": {"is_enabled": credits, "monthly_limit": 10000, "used_credits": 120}}, now=now), at=now)
 
 
 class SwapTests(RoleTestCase):
@@ -135,6 +136,37 @@ class SwapTests(RoleTestCase):
         self.assertEqual([[at for at, *answers in said if answers[which]] for which in range(3)],
                          [[0, 105, 210, 315], [155], list(range(155, 400, 5))])
         self.assertFalse(need.keeping(440))                              # the account was left, or has room again
+
+    def test_a_blocked_swap_is_told_once_more_when_it_starts_to_cost_money(self):
+        link, need, work = self.link("linked"), cli_auto.SwapNeed(), self.keys["Work"]
+        link.store.set_account("claude_cli", self.work, status="held", holder=BOOK, epoch=2)          # Work is borrowed
+
+        def swap_needed(provider, leave):                    # LinkService's, while the Main Mac can't be reached
+            now, pays = self.clock[0], cli_auto.pays(self.engine, provider, leave)
+            if need.look(now, work, can=False, pays=pays)[1]:
+                self.engine.store.add_alert(alerts.link_alert("swap_blocked", now, label="Work", main="Mac Studio",
+                                                              leave=leave, reachable=False, why=None, pays=pays))
+        link.swap_needed = swap_needed
+
+        def told(used, credits):
+            """What the owner is told in the three minutes after this reading."""
+            known = {alert["id"] for alert in self.engine.store.alerts()}
+            self.week("Work", used, credits)
+            for _ in range(9):
+                self.clock[0] += 20
+                cli_auto.tick(self.engine)
+            return [(alert["title"], alert["level"]) for alert in self.engine.store.alerts() if alert["id"] not in known]
+        blocked, money = ("Work is almost out", "critical"), ("Work now spends usage credits", "critical")
+        self.assertEqual(told(96, True), [blocked])
+        self.assertFalse(cli_auto.pays(self.engine, "claude_cli", "out"))        # on hold, say: no limit is used up
+        self.assertEqual(told(100, False), [])                                   # it just stops: there is nothing to pay
+        self.assertEqual(told(100, True), [money])
+        self.assertFalse(cli_auto.pays(self.engine, "claude_cli", "login"))      # signed out, it can spend nothing
+        self.assertEqual(told(100, False) + told(100, True), [])                 # at most twice ...
+        self.clock[0] += HOUR
+        self.assertEqual(told(96, True) + told(100, True), [blocked, money])     # ... until it was left or had room again
+        self.clock[0] += HOUR
+        self.assertEqual(told(100, True), [money])                               # and once if it costs money from the start
 
     def test_leave_is_there_only_when_no_account_of_this_mac_can_take_over(self):
         def leave(used, *others, history=None, **fields):
@@ -306,6 +338,9 @@ class AlertTests(RoleTestCase):
             "wrong_account": "warning", "by_hand": "info", "put_away": "info"})
         self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
             "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
+        self.assertEqual(alerts.link_alert("swap_blocked", NOW, **{**words, "leave": "out", "pays": True})["message"],
+                         "Mac Studio can’t be reached, so Claude Code here spends real money. To stop it, turn Work’s usage "
+                         "credits off on claude.ai under Settings › Usage.")
         self.assertEqual((link["claimed"]["title"], link["claimed"]["message"]), (
             "MacBook Pro says it has Work", "Mac Studio put its own sign-in for it away. If that’s wrong, remove "
             "MacBook Pro in Settings › Macs."))

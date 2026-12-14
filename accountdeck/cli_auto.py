@@ -68,7 +68,7 @@ class SwapNeed:
     def __init__(self):
         self.account = None                          # the account to be left
         self.since = self.seen = self.asked = None   # the need began, was last there, was last asked about
-        self.can = self.told = False
+        self.can = self.told = self.paid = False     # `told`: that none can come; `paid`: that it costs money now
 
     def lasts(self, now):
         return self.seen is not None and 0 <= now - self.seen <= SWAP_LASTS
@@ -78,14 +78,15 @@ class SwapNeed:
         the next try is under way, so that the list of what needs the owner does not change with each."""
         return self.told and self.lasts(now)
 
-    def look(self, now, account, *, can, trying=False):
+    def look(self, now, account, *, can, trying=False, pays=False):
         """(ask now, tell the owner now). `can`: the Main Mac is heard, has an account to give, and no swap came to nothing
-        within SWAP_EVERY. `trying`: one is under way, so there is nothing to ask or to tell, but the need goes on. Asked
-        at most once a minute, and at once when that can work again; told once, until the account is left or has room
-        again."""
+        within SWAP_EVERY. `trying`: one is under way, so there is nothing to ask or to tell, but the need goes on.
+        `pays`: cli_auto.pays. Asked at most once a minute, and at once when that can work again; told once, and once more
+        when it starts to cost money, until the account is left or has room again."""
         if account != self.account or not self.lasts(now):
             known = account == self.account and self.seen is not None and 0 <= now - self.seen <= SWAP_AGAIN
-            self.account, self.since, self.can, self.told = account, now, can or trying, self.told and known
+            self.account, self.since, self.can = account, now, can or trying
+            self.told, self.paid = self.told and known, self.paid and known
         self.seen = now
         if trying:
             return False, False
@@ -93,8 +94,9 @@ class SwapNeed:
         ask = can and (again or self.asked is None or not 0 <= now - self.asked < SWAP_EVERY)
         if ask:
             self.asked = now
-        tell = not can and not self.told and now - self.since >= SWAP_GRACE
-        self.told = self.told or tell
+        tell = not can and now - self.since >= SWAP_GRACE and (not self.told or pays and not self.paid)
+        if tell:
+            self.told, self.paid = True, self.paid or pays
         return ask, tell
 
 
@@ -125,6 +127,14 @@ def borrowed(engine, identities=None):
     identity = (engine.active_identity if identities is None else identities).get("claude_cli")
     link = store.account("claude_cli", identity) if identity else None
     return link is not None and link["status"] == "held" and link["holder"] == store.meta("mac")
+
+
+def pays(engine, provider, leave):
+    """Whether the account that has to be left goes on with real money: it is out and its usage credits can still pay
+    (alerts.pays). Takes what `LinkService.swap_needed` is given; SwapNeed.look and the alert `swap_blocked` need it."""
+    row = engine.store.find(provider, engine.active_identity.get(provider)) if leave == "out" else None
+    return row is not None and alerts.pays({**row, **(row["last_good_usage"] or {})}, engine.prefs.public(),
+                                           engine.clock())
 
 
 def _apart(engine, identities):
