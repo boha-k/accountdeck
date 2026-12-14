@@ -60,8 +60,7 @@ ALERT_KINDS = ("low", "limit_reached", "reset_confirmed", "reset_soon", "suggest
 WATCHDOG_STATES = ("off", "watching", "braked", "stopping")
 DB_CHECKS = ("ok", "damaged", "error")
 BANNER_KINDS =("outage", "degraded", "read_only", "recovery", "demo", "safe_mode", "paused", "self_protect",
-                "move_import", "link_offline", "link_update", "link_reconcile", "link_unknown", "link_removed",
-                "link_slowed")
+                "move_import", "link_offline", "link_update", "link_unknown", "link_removed", "link_slowed")
 HEALTH_LEVELS = ("ok", "warn", "fail")      # a doctor check (`state.health`)
 PURPOSES = ("switch", "quit", "add", "finish-login", "cancel-login", "recover", "capture")
 CONSENTS = ("idle", "now")
@@ -85,10 +84,12 @@ ACTIONS = ("refresh", "rename", "reorder", "switch-plan", "switch", "quit-claude
            "stop-consumer", "recover", "verify", "open-folder", "test-notification", "cli-exclude", "cli-undo",
            "demo-clock", "import-bundle-preview", "import-bundle", "import-bundle-dismiss",
            "check-update", "skip-update", "start-update", "agy-accept-notice", "reset-plan", "use-reset",
+           "remove-plan", "hide-stopped",
            # Linked Macs (SPEC §8.3; bodies there). LinkService.route sends every one to LinkService.action.
            "link-setup", "link-invite", "link-invite-cancel", "link-join", "link-confirm", "link-merge-plan",
            "link-merge", "link-borrow", "link-give-back", "link-keep", "link-recall", "link-forget-plan",
-           "link-forget", "link-remove-plan", "link-remove", "link-unlink", "link-rename-mac", "link-retry")
+           "link-forget", "link-remove-plan", "link-remove", "link-unlink", "link-stop-plan", "link-stop",
+           "link-relay-again", "link-lend-again", "link-dismiss", "link-rename-mac", "link-retry")
 INTERNAL_SETTINGS = ("recommender_state", "alert_latches", "update_memory", "agy_notice_seen")  # = config's internal keys
 UNSAVED_IDS = {"claude": "unsaved-claude", "codex": "unsaved-codex", "antigravity": "unsaved-antigravity"}
 # Claude switch step ids in order (PLAN §5.4).
@@ -99,7 +100,7 @@ ALERT_ID = re.compile(r"(lk_)?al_\d+")      # store.add_alert's ids; a Linked Ma
 # ---- Linked Macs: the `link` block and the account fields (SPEC §8; accountdeck/link) ----
 LINK_ROLES = link_protocol.ROLES
 LINK_PROVIDERS = link_protocol.LINK_PROVIDERS          # the apps whose sign-ins move between Macs
-LINK_CONNECTION_STATES = ("off", "connecting", "ok", "offline", "update_needed", "reconcile", "removed", "slowed")
+LINK_CONNECTION_STATES = ("off", "connecting", "ok", "offline", "update_needed", "removed", "slowed")
 LINK_CARRIERS = ("relay", "folder")
 LINK_SETUP_STATES = ("off", "main", "linked")
 LINK_MAC_STATES = ("ok", "offline", "update_needed", "removed")
@@ -110,7 +111,7 @@ LINK_INVITE_STATES = ("waiting", "code_needed", "expired", "burned")
 LINK_JOIN_STATES = ("waiting", "show_code", "done", "failed")
 LINK_MERGE_STATES = ("ready", "running", "done")
 LINK_MERGE_OUTCOMES = ("kept", "coming", "staying", "retired", "new")
-PLACES = ("here", "main", "other", "moving", "unknown", "nowhere", "checking")
+PLACES = ("here", "main", "other", "moving", "unknown", "nowhere")
 ACCOUNT_LINK_ACTIONS = ("use_here", "give_back", "keep_here", "stop_keeping", "ask_back", "never_mind", "forget")
 _LINKED_BUTTONS = frozenset({"use_here", "give_back", "keep_here", "stop_keeping"})    # only a Linked Mac shows these
 _MAIN_BUTTONS = frozenset({"ask_back", "never_mind"})                                 # only the Main Mac

@@ -320,7 +320,7 @@ SETTINGS_SCHEMA = {
     "cli_order": Setting("choice", "soonest_reset", ("soonest_reset", "most_room", "manual")),
     "cli_manual_order": Setting("ids", []),
     "cli_early_switch": Setting("bool", True),
-    "usage_display": Setting("choice", "used", ("used", "left")),
+    "usage_display": Setting("choice", "left", ("used", "left")),
     "confirm_when_idle": Setting("bool", True),
     "sort": Setting("choice", "stable", ("stable", "best", "resets", "attention", "name", "manual")),
     "density": Setting("choice", "auto", ("auto", "cards", "rows")),

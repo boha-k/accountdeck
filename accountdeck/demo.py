@@ -343,15 +343,15 @@ class _DemoLink(LinkService):
     def _scene(self, now):
         return fixtures.example_state(self.scenario, now)
 
-    def state(self, now):
+    def state(self, now, *, main=False):
         prefs = self.engine.prefs
         return {**self._scene(now)["link"], "return_minutes": prefs.get("link_return_minutes"),
                 "auto_borrow": prefs.get("link_auto_borrow")}
 
-    def banners(self, now):
+    def banners(self, now, *, main=False):
         return [b for b in self._scene(now)["banners"] if b["kind"].startswith("link_")]
 
-    def decorate(self, accounts, now):
+    def decorate(self, accounts, now, *, main=False):
         scene = {a["id"]: a for a in self._scene(now)["accounts"]}
         for account in accounts:
             shown = scene.get(self.ids.get(account["id"]))
@@ -764,11 +764,9 @@ class _Builder:
                   "paused_until": a["paused_until"]}
         if a["imported_from"]:
             fields.update(imported_from=a["imported_from"], owner=a["owner"])
-        elsewhere = a["place"] not in (None, "here", "checking")    # link scenarios: another Mac holds its sign-in, so
-        if elsewhere:                                               # here it is frozen without one: never read or used
+        elsewhere = a["place"] not in (None, "here")    # link scenarios: another Mac holds its sign-in, so here it is
+        if elsewhere:                                   # frozen without one: never read or used
             fields["owner"] = "moved"
-        elif a["place"] == "checking":                              # ... or paused until the Main Mac says who does
-            flags["restorable"] = False
         if a["error"]:
             flags["error_since"] = a["error"]["since"]
             fields.update(error=a["error"]["message"], error_code=a["error"]["code"])

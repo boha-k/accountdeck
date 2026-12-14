@@ -76,7 +76,8 @@ SCENARIOS = {
     "link-merge": "Main Mac: the merge plan for MacBook Pro, one row of each outcome",
     "link-unknown": "Main Mac: a move unknown for 3 hours, one unknown for over 3 days with Forget This Move and an "
                     "alert",
-    "link-reconcile": "Linked Mac after a restore: the borrowed account paused until Mac Studio says who holds it",
+    "link-restored": "Linked Mac whose data was put back from a copy: its old sign-in of Work, which is on Mac "
+                     "Studio, was put away",
     "link-update": "Main Mac: MacBook Pro runs an AccountDeck too old to talk to it",
     "link-removed": "A Mac that Mac Studio removed from the link: standalone again, with the notice; what it held "
                     "stays",
@@ -95,7 +96,7 @@ PLANS = {
 }
 DEFAULT_SETTINGS = {
     "cli_autoswitch": True, "cli_threshold": 95, "cli_order": "soonest_reset", "cli_manual_order": [], "cli_early_switch": True,
-    "usage_display": "used", "confirm_when_idle": True, "sort": "stable", "density": "auto", "pinned_model": "",
+    "usage_display": "left", "confirm_when_idle": True, "sort": "stable", "density": "auto", "pinned_model": "",
     "use_soon": False, "show_other_limits": False, "cookie_route": True, "alert_low_left": 15, "alerts_enabled": True,
     "quiet_hours": [22, 8], "notify_reset_minutes": 15, "notifications": True, "tray": True, "start_on_login": False,
     "cwd": "/Users/me", "log_level": "info", "refresh_paused": False, "update_check": True, "agy_usage_on_open": True,
@@ -1090,19 +1091,16 @@ def _link_scenario(name, now):
                            "title": f"{AIR} hasn't been heard from in 3 days",
                            "message": f"Side's move to it isn't confirmed. If {AIR} is lost, remove it in Settings.",
                            "at": now - 2 * hours, "snoozed_until": None, "dismissed": False}]
-    elif name == "link-reconcile":
+    elif name == "link-restored":
         spec["accounts"] = [
-            _acct("Work", {**in_use_pro, "place": "checking", "place_text": "Checking where this sign-in is…"},
-                  active=True, switchable=False, credential=_LIVE),
-            _from_main("Personal", used=True), _from_main("Spare"), _from_main("Codex main", used=True),
-            _from_main("Codex team"), desk]
-        spec["link"] = _link_block("linked", PRO, now, remote_actions=False,
-                                   connection={"state": "reconcile", "level": "warning",
-                                               "text": f"Checking with {MAIN_MAC} where each sign-in is."},
-                                   macs=[_mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True,
-                                                                       holds=["Work"])])
-        spec["banners"] = [_banner("link_reconcile", f"Checking with {MAIN_MAC} where each sign-in is",
-                                   "Linked accounts are paused until then.")]
+            _from_main("Personal", used=True, lend_block=terminals), _from_main("Work", use_here=True),
+            _from_main("Spare", use_here=True), _from_main("Codex main", used=True, lend_block=codex_there),
+            _from_main("Codex team", use_here=True), desk]
+        spec["link"] = _link_block("linked", PRO, now, macs=[
+            _mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True)],
+            notice={"kind": "restored", "level": "info",
+                    "text": "AccountDeck's data on this Mac was restored from a copy. "
+                            f"Work is on {MAIN_MAC}, so its copy here was put away."})
     elif name == "link-update":
         spec["accounts"] = [main_rows[0], _lent("Work", {"place": "other", "place_text": f"Held by {PRO}"}),
                             main_rows[1], main_rows[2], desk]
