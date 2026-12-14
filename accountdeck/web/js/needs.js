@@ -8,6 +8,8 @@
   const { el, icon, button, maskEmail } = AD.dom;
   const { t } = AD;
 
+  const N = AD.copy.needs;
+  const NOTE = AD.copy.notify;
   const DAY = 86400;
   const AGAIN_MS = 60000;                      // VoiceOver hears about the same item at most once a minute
 
@@ -30,10 +32,9 @@
 
   /** "Alpha", "Alpha and Theta", "Alpha, Beta and Theta"; of a long list the first three, and how many more. */
   function together(names) {
-    const W = AD.accounts.WORDS.needs;
     const all = (names || []).filter(Boolean);
     if (all.length < 2) return all[0] || null;
-    return all.length > 4 ? t(W.more, { names: all.slice(0, 3).join(', '), n: all.length - 3 }) : t(W.and, { names: all.slice(0, -1).join(', '), last: all[all.length - 1] });
+    return all.length > 4 ? t(N.more, { names: all.slice(0, 3).join(', '), n: all.length - 3 }) : t(N.and, { names: all.slice(0, -1).join(', '), last: all[all.length - 1] });
   }
 
   const labels = (accounts) => together((accounts || []).map((account) => account.label));
@@ -41,7 +42,7 @@
   // The deck's sentences about Claude Desktop, or about the terminals, said of another app.
   const about = (text, app) => text.replace(/Claude (Desktop|Code)/, app);
   // "at 14:20" in a sentence that also takes "Thu 09:00".
-  const back = (at, ctx) => (!at ? null : Math.abs(at - ctx.now / 1000) <= DAY ? t(AD.accounts.WORDS.needs.at, { clock: AD.clock(at) }) : AD.clock(at));
+  const back = (at, ctx) => (!at ? null : Math.abs(at - ctx.now / 1000) <= DAY ? t(N.at, { clock: AD.clock(at) }) : AD.clock(at));
   const clock = (at) => (at ? AD.clock(at) : null);
   const ago = (at, ctx) => (at ? AD.age(ctx.now / 1000 - at) : null);
   const countdown = (at, ctx) => (at && ctx.until(at) > 0 ? AD.countdown(ctx.until(at)) : null);
@@ -50,8 +51,6 @@
 
   // ---- What each kind says: [title, detail] -------------------------------------------------------------------
 
-  const N = AD.copy.needs;
-  const NOTE = AD.copy.notify;
   const app = (item) => AD.copy.app[item.provider] || null;
 
   // One incident can be about both Claude apps.
@@ -62,18 +61,18 @@
 
   const SAYS = {
     keychain: () => [N.keychainTitle, N.keychainDetail],
-    copied: ({ args }) => { const W = AD.accounts.WORDS.needs; return [say(W.copiedTitle, args), tell(W.copiedDetail, args)]; },
+    copied: ({ args }) => [say(N.copiedTitle, args), tell(N.copiedDetail, args)],
     recover: (item) => {
       const { from, to, title, text, reason } = item.args;
-      const words = from && to && app(item) ? [N.recoverTitle, t(about(N.recoverDetail, app(item)), { from, to })] : [title || N.recoverTitle, text];
-      return [words[0], [words[1], reason].filter(Boolean).join(' ')];
+      // Only agy's sign-in is the owner's choice; the other apps get back the one they had.
+      const detail = say(item.provider === 'antigravity' ? about(N.recoverDetail, app(item)) : N.recoverOne, { app: app(item), from, to });
+      return [(detail ? null : title) || N.recoverTitle, [detail || text, reason].filter(Boolean).join(' ')];
     },
     all_out: ({ args }, ctx) => {
-      const W = AD.accounts.WORDS.needs;
       const resets = args.resets || [];
       const title = say(N.allOutTitle, { label: args.label, when: back(args.at, ctx) });
       if (!title) return [AD.copy.toolbar.allOut, null];
-      return [title, tell(plural(resets.length, W.allOutOne, N.allOutDetail), { countdown: countdown(args.at, ctx), resets: labels(resets) })];
+      return [title, tell(plural(resets.length, N.allOutOne, N.allOutDetail), { countdown: countdown(args.at, ctx), resets: labels(resets) })];
     },
     switch_failed: (item) => {
       const { label, in_use: before, reason } = item.args;
@@ -98,7 +97,7 @@
       const ends = (args.accounts || []).map(({ label, ends_at: at }) => (at ? `${label} ${AD.accounts.day(at, ctx)}` : label));
       const [first = {}] = args.accounts || [];
       if (args.n === 1) return [say(N.endsTitle, { label: first.label, when: first.ends_at ? AD.accounts.day(first.ends_at, ctx) : null }), N.endsDetail];
-      return [say(N.batchTitle, args), say(N.batchDetail, { names: ends.length > 5 ? t(AD.accounts.WORDS.needs.more, { names: ends.slice(0, 4).join(', '), n: ends.length - 4 }) : ends.join(', ') })];
+      return [say(N.batchTitle, args), say(N.batchDetail, { names: ends.length > 5 ? t(N.more, { names: ends.slice(0, 4).join(', '), n: ends.length - 4 }) : ends.join(', ') })];
     },
     reconfirm: ({ args }) => [say(N.reconfirmTitle, args), args.text],
     runway: ({ args }) => {
@@ -107,7 +106,7 @@
     },
     stopped: ({ args }) => {
       const names = [...new Set((args.sessions || []).map(({ name, project }) => project || name))];
-      if (args.n === 1) return [N.stoppedOne, say(args.wait ? AD.accounts.WORDS.needs.stoppedOneWait : N.stoppedOneDetail, { name: names[0] })];
+      if (args.n === 1) return [N.stoppedOne, say(args.wait ? N.stoppedOneWait : N.stoppedOneDetail, { name: names[0] })];
       return [say(N.stoppedTitle, args), say(args.wait ? N.stoppedWait : N.stoppedDetail, { names: together(names) })];
     },
     outage: (item) => [say(N.outageTitle, { app: hit(item) }), N.outageDetail],
@@ -116,12 +115,10 @@
     agy_store: () => [N.agyStoreTitle, N.agyStoreDetail],
     link_keys: ({ args }) => [say(N.keysTitle, args), tell(N.keysDetail, args)],
     relay_lost: ({ args }) => [N.relayLostTitle,
-      args.deleted ? (args.main ? t(AD.accounts.WORDS.needs.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
+      args.deleted ? (args.main ? t(N.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
     claimed: ({ args }) => {
-      const W = AD.accounts.WORDS.needs;
-      const one = (args.labels || []).length === 1;
       const values = { ...args, names: together(args.labels) };
-      return [say(W.claimedTitle, values), tell(one ? W.claimedOne : W.claimedMany, values)];
+      return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedOne, N.claimedMany), values)];
     },
     unusable: (item) => {
       const { from: main, to: mac, label } = item.args;
@@ -145,8 +142,7 @@
     },
     adding: (item, ctx) => {
       const left = countdown(item.args.expires_at, ctx);
-      const title = /^[AEIOU]/.test(app(item) || '') ? N.addingTitle.replace('a {app}', 'an {app}') : N.addingTitle;
-      return [say(title, { app: app(item) }), t(left ? N.addingDetail : N.addingDetail.replace(' within {countdown}', ''), { countdown: left })];
+      return [say(N.addingTitle, { app: app(item) }), t(left ? N.addingDetail : N.addingDetail.replace(' within {countdown}', ''), { countdown: left })];
     },
     job: ({ args }) => split(args.text),
     request: ({ args }) => [say(N.requestTitle, args), args.late ? say(N.requestLate, args) : say(N.requestDetail, { what: args.what, clock: clock(args.since) })],
@@ -156,10 +152,7 @@
     suggest_switch: ({ args }) => [say(N.suggestTitle, args), tell(N.suggestDetail, args)],
     paused: ({ args }) => [N.pausedTitle, tell(N.pausedDetail, { clock: clock(args.at) })],
     degraded: (item) => [say(N.degradedTitle, { app: hit(item) }), N.degradedDetail],
-    pc_import: ({ args }) => {
-      const W = AD.accounts.WORDS.needs;
-      return [args.n ? say(plural(args.n, W.importOne, N.importTitle), args) : args.text, args.m ? say(plural(args.m, W.importOneDetail, N.importDetail), args) : null];
-    },
+    pc_import: ({ args }) => [args.n ? say(plural(args.n, N.importOne, N.importTitle), args) : args.text, args.m ? say(plural(args.m, N.importOneDetail, N.importDetail), args) : null],
     link_review: ({ args, actions }) => (actions.length ? [say(N.mergeTitle, args), N.mergeDetail] : [say(N.mergeTitleThere, args), N.mergeDetailThere]),
     recall: ({ args }) => [say(N.recallTitle, args), N.recallDetail],
     by_hand: ({ args }) => [say(N.byHandTitle, args), args.have === true ? say(N.byHandHave, args) : args.have === false ? say(N.byHandNew, args) : null],
@@ -168,7 +161,7 @@
       const [label, ...more] = args.labels || [];
       return [say(N.restoredTitle, args), (!more.length && say(N.restoredDetail, { label, other: args.other })) || tell(N.restoredSeveral, { names: together(args.labels) })];
     },
-    removed: ({ args }) => [args.main ? t(N.removedTitle, args) : AD.accounts.WORDS.needs.removedTitle, N.removedDetail],
+    removed: ({ args }) => [args.main ? t(N.removedTitle, args) : N.removedHere, N.removedDetail],
     slowed: ({ args }) => [say(args.main ? N.slowedTitle : N.slowedOthers, { main: args.main, clock: clock(args.until) }), N.slowedDetail],
     demo: () => [N.demoTitle, N.demoDetail],
     safe_mode: () => [N.safeTitle, N.safeDetail],
@@ -206,14 +199,13 @@
     sign_in: 'signInAgain', renew: 'renew', cancel: 'cancel', finish: 'finish', switch: 'switch', switch_now: 'switchNow', undo: 'undo',
     use_reset: 'useReset', recover: 'recover', check_again: 'checkAgain', resume: 'resume', status_page: 'statusPage', try_again: 'tryAgain',
     dismiss: 'dismiss', hide: 'hide', diagnostics: 'diagnostics', update: 'update', review: 'review', forget: 'forget',
-    open_settings: 'openMacs', relay_again: 'relayAgain',
+    open_settings: 'openMacs', relay_again: 'relayAgain', use_here: 'useHere',
   };
 
   function named({ id }, item) {
     if (id === 'renew') return item.args.n === 1 ? N.renewOne : t(N.renew, { n: item.args.n });
     if (id === 'give_back') return AD.copy.hero.giveBack;
     if (id === 'stop') return AD.copy.settings.stop;
-    if (id === 'use_here') return AD.accounts.WORDS.needs.useHere;
     return N[BUTTONS[id]] || null;
   }
 

@@ -50,7 +50,7 @@
 
   // Real money, at API prices: what Claude charged past the limits this month.
   function extraUsage(account) {
-    const D = AD.accounts.WORDS.detail;
+    const D = AD.copy.detail;
     const credit = (account.credits || []).find((one) => one.label === 'Usage credits' && one.enabled);
     if (!credit) return null;
     const money = (amount) => {
@@ -91,16 +91,16 @@
   // ---- Limit resets ---------------------------------------------------------------------------------------
 
   function resetItem(reset, account, ctx) {
-    const [D, W] = [AD.copy.detail, AD.accounts.WORDS.detail];
+    const D = AD.copy.detail;
     const { provider, id } = account;
     const { usable } = AD.accounts.resetsOf(account, ctx);
     const what = [
-      reset.restores ? t(W.refills, { what: reset.restores }) : null,
-      reset.expires ? t(D.useBy, { date: AD.date(reset.expires) }) : W.never,
+      reset.restores ? t(D.refills, { what: reset.restores }) : null,
+      reset.expires ? t(D.useBy, { date: AD.date(reset.expires) }) : D.never,
       reset.usable ? null : reset.reason,
     ].filter(Boolean).join(' ');
     return el('div', { class: 'reset-item', key: reset.key }, icon('reset'),
-      el('div', null, el('div', 'reset-item__name', reset.count > 1 ? t(W.times, { title: reset.title, n: reset.count }) : reset.title), el('div', 'reset-item__what', what)),
+      el('div', null, el('div', 'reset-item__name', reset.count > 1 ? t(D.times, { title: reset.title, n: reset.count }) : reset.title), el('div', 'reset-item__what', what)),
       button(D.use, () => AD.app.run('use-reset', { provider, ids: [id], key: reset.key }), { disabled: ctx.off || !usable || !reset.usable }));
   }
 

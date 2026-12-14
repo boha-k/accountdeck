@@ -45,15 +45,15 @@
   /** The one thing worth a look from another tab: the next reset within 15 minutes, else how many accounts are out, else an
    * incident; null when there is none. */
   function signal(ctx) {
-    const W = AD.accounts.WORDS.tab;
+    const T = AD.copy.tab;
     const own = home(ctx);
     const accounts = AD.model.accounts(TERMINALS, own.state);
     const [next] = resetsSoon(accounts, own);
     // A hidden tab is drawn once a minute, so its title never promises seconds.
     if (next) return document.hidden && next.left < 300 ? `${Math.ceil(next.left / 60)}m` : AD.countdown(next.left);
     const out = accounts.filter((account) => { const { binding } = AD.model.limits(account, own); return binding && binding.left <= AD.model.OUT; }).length;
-    if (out) return t(W.out, { n: out });
-    return Object.values(own.state.providers || {}).some((app) => app && app.status && /^(outage|degraded)$/.test(app.status.level)) ? W.incident : null;
+    if (out) return t(T.out, { n: out });
+    return Object.values(own.state.providers || {}).some((app) => app && app.status && /^(outage|degraded)$/.test(app.status.level)) ? T.incident : null;
   }
 
   const title = (ctx) => `${signal(ctx)} · ${AD.copy.app.name}`;
@@ -150,7 +150,7 @@
   function show(alerts) {
     const [newest, ...more] = [...alerts].sort((a, b) => b.at - a.at);
     const plain = (text) => String(text || '').replace(EMAIL, '$1');
-    const body = more.length ? t(AD.accounts.WORDS.tab.more, { message: newest.message, n: more.length }) : newest.message;
+    const body = more.length ? t(AD.copy.tab.more, { message: newest.message, n: more.length }) : newest.message;
     const note = new window.Notification(plain(newest.title), { body: plain(body), tag: [newest.kind, newest.account, newest.window].join('|'), icon: '/icon.svg' });
     note.onclick = () => {
       window.focus();
@@ -213,7 +213,7 @@
         const before = heard && heard.mac === ctx.mac.ref ? heard.stages.get(id) : undefined;
         if (!stage || before === undefined || before === stage || ctx.now - (saidAt.get(`${id} ${stage}`) || -Infinity) < AGAIN_MS) continue;
         saidAt.set(`${id} ${stage}`, ctx.now);
-        AD.dom.announce(t(AD.accounts.WORDS.heard[stage], { label: AD.accounts.label(account), window: limit.name, countdown: AD.countdown(soon.get(id)) }));
+        AD.dom.announce(t(AD.copy.heard[stage], { label: AD.accounts.label(account), window: limit.name, countdown: AD.countdown(soon.get(id)) }));
       }
     }
     heard = { mac: ctx.mac.ref, stages };

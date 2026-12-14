@@ -7,47 +7,6 @@
   const { el, icon, button, maskEmail } = AD.dom;
   const { t } = AD;
 
-  // WORDS FOR THE COPY DECK: what copy.js has no text for yet, by the section they belong in. Used by the files of the
-  // cards, the list and Needs you. They move to copy.js; then this object goes.
-  const WORDS = {
-    hero: { locked: 'locked by Claude' },
-    row: {
-      soon: 'in {countdown}', today: 'today', locked: 'locked', lockedBy: 'Locked by Claude', off: 'not available', amount: 'left',
-      noLimitHelpCodex: 'OpenAI gives this account no 5-hour limit. Only its weekly limit applies.',
-      importing: 'Open Claude Desktop once on this Mac to finish importing this account.',
-      incomplete: 'Its sign-in is incomplete', missing: 'Its saved sign-in is missing',
-      onPC: 'Still on the PC', moved: 'Moved to Mac',
-      resetsOn: '{resets} on {label}',
-      terminals: 'terminals', terminalsOn: '{mac}’s terminals', appOn: '{app} on {mac}',
-    },
-    detail: {
-      times: '{title} ×{n}', refills: 'Refills {what}.', never: 'It doesn’t expire.',
-      spent: '{used} of {limit} this month', spentOpen: '{used} this month', extraOn: 'On',
-      extraHelp: 'Past a limit, Claude keeps working at API prices and charges this account.',
-    },
-    card: { onHold: '{label} · on hold' },
-    // The tab's title, the browser's notifications, and VoiceOver.
-    tab: { out: '{n} out', incident: 'Incident', more: '{message} (+{n} more)' },
-    heard: {
-      soon: '{label}’s {window} limit resets in {countdown}', resetting: '{label}’s {window} limit is resetting',
-      refilled: '{label}’s {window} limit refilled',
-    },
-    needs: {
-      at: 'at {clock}', and: '{names} and {last}', more: '{names} and {n} more',
-      allOutOne: 'That’s in {countdown}. {resets} has a limit reset.',
-      stoppedOneWait: '{name} needs you to type continue once a limit refills.',
-      importOne: '1 account came from your PC', importOneDetail: '1 needs a look before it can be used.',
-      removedTitle: 'This Mac was removed from the link',
-      copiedTitle: 'This AccountDeck was copied from {mac}',
-      copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
-      useHere: 'Use Them Here…',
-      relayDeletedThere: 'This link was deleted at the relay. Set linking up again on {main}, then unlink this Mac and link it again. Every account stays where it is.',
-      claimedTitle: '{mac} says it has {names}',
-      claimedOne: '{main} put its own sign-in for it away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and it comes back.',
-      claimedMany: '{main} put its own sign-ins for them away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and they come back.',
-    },
-  };
-
   const NEAR = 6 * 3600;                       // a reset this near is a countdown, a later one a clock time
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const LENT = new Set(['other', 'moving', 'unknown']);  // places (accounts[].place) that leave this Mac without the sign-in
@@ -59,13 +18,13 @@
   /** When something comes, in a few words: "in 40m" when it is near, else "Thu 09:00". Empty when it isn't known or over. */
   function when(at, ctx) {
     const left = at === null || at === undefined ? 0 : ctx.until(at);
-    return left <= 0 ? '' : left <= NEAR ? t(WORDS.row.soon, { countdown: AD.countdown(left) }) : AD.clock(at);
+    return left <= 0 ? '' : left <= NEAR ? t(AD.copy.row.soon, { countdown: AD.countdown(left) }) : AD.clock(at);
   }
 
   /** The day something ends: "Tue", and "today" on the day itself. */
   function day(at, ctx) {
     const then = new Date(at * 1000);
-    return then.toDateString() === new Date(ctx.now).toDateString() ? WORDS.row.today : DAYS[then.getDay()];
+    return then.toDateString() === new Date(ctx.now).toDateString() ? AD.copy.row.today : DAYS[then.getDay()];
   }
 
   /** What stands beside a limit's number: when it resets, or why there is none. `place`: 'row' has room for two or three
@@ -79,9 +38,9 @@
       expected: () => R.refillExpected,
       refilled: () => t(inRow ? R.refilled : H.refilled, { clock: AD.clock(limit.at) }),
       unknown: () => (place === 'card' ? H.noReading : R.noReading),
-      locked: () => (inRow ? WORDS.row.locked : WORDS.hero.locked),
+      locked: () => (inRow ? R.locked : H.locked),
       none: () => R.noLimit,
-      off: () => WORDS.row.off,
+      off: () => R.off,
     }[limit.state];
     if (said) return said();
     const soon = when(limit.reset, ctx);
@@ -101,10 +60,10 @@
 
   /** What a switch changes, for VoiceOver: "terminals", "Mac Studio’s terminals", "Codex on Mac Studio". */
   function target(account, ctx) {
-    const W = WORDS.row;
+    const R = AD.copy.row;
     const app = AD.copy.app[account.provider];
-    if (account.provider === 'claude_cli') return ctx.linked ? t(W.terminalsOn, { mac: ctx.mac.name }) : W.terminals;
-    return ctx.linked ? t(W.appOn, { app, mac: ctx.mac.name }) : app;
+    if (account.provider === 'claude_cli') return ctx.linked ? t(R.terminalsOn, { mac: ctx.mac.name }) : R.terminals;
+    return ctx.linked ? t(R.appOn, { app, mac: ctx.mac.name }) : app;
   }
 
   // ---- Where it can be done ---------------------------------------------------------------------------
@@ -115,17 +74,18 @@
   /** Off, and why, for what is made in an app on the Mac you look at: "Do this on Mac Studio.". Null when it can be done. */
   const onlyThere = (provider, ctx) => (ctx.away && !AD.model.SHARED.has(provider) ? t(AD.copy.picker.doThere, { mac: ctx.mac.name }) : null);
 
-  /** Why this Mac has no Switch for an account, when neither its place, its sign-in nor a hold says it already:
-   * {text, signIn: signing in again mends it}, or null. */
+  /** Why this Mac has no Switch for an account, when neither its place, its sign-in, a hold nor the list's header says it
+   * already: {text, signIn: signing in again mends it}, or null. */
   function obstacle(account, ctx) {
-    const W = WORDS.row;
+    const R = AD.copy.row;
     if (account.active || account.saved === false || account.switchable || account.health === 'on_hold' || AD.model.signedOut(account, ctx)) return null;
-    if (borrowed(account, ctx)) return account.lend_block ? { text: account.lend_block } : null;
-    if (account.owner === 'on_pc') return { text: W.onPC };
+    if (borrowed(account, ctx)) return account.lend_block && !ctx.linkDown ? { text: account.lend_block } : null;
+    if (account.place_text && !account.place) return { text: account.place_text };       // it came here with a copied Mac
+    if (account.owner === 'on_pc') return { text: R.onPC };
     if (LENT.has(account.place)) return null;                         // place_text says it
-    if (account.owner === 'moved') return { text: W.moved };
-    if (importing(account, ctx)) return { text: W.importing };
-    return { text: account.provider === 'antigravity' ? W.missing : W.incomplete, signIn: true };
+    if (account.owner === 'moved') return { text: R.moved };
+    if (importing(account, ctx)) return { text: R.importing };
+    return { text: account.provider === 'antigravity' ? R.missing : R.incomplete, signIn: true };
   }
 
   // Claude Desktop turns the PC's sign-ins into its own when it is opened; until then there is nothing to do with one.
@@ -176,7 +136,7 @@
     const resets = t(count === 1 ? R.resets : R.resetsMany, { n: count });
     const { provider, id } = account;
     return el('button', {
-      type: 'button', class: 'chip num', title: resets, 'aria-label': t(WORDS.row.resetsOn, { resets, label: label(account) }), disabled: ctx.off,
+      type: 'button', class: 'chip num', title: resets, 'aria-label': t(AD.copy.row.resetsOn, { resets, label: label(account) }), disabled: ctx.off,
       on: { click: () => (usable ? AD.app.run('use-reset', { provider, ids: [id] }) : toggle(account, ctx)) },
     }, icon('reset', { small: true }), String(count));
   }
@@ -263,5 +223,5 @@
       { kind: 'icon', icon: 'ellipsis', haspopup: 'menu', label: t(AD.copy.row.moreFor, { label: label(account) }) });
   }
 
-  AD.accounts = { WORDS, label, when, day, timing, spoken, borrowed, onlyThere, obstacle, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
+  AD.accounts = { label, when, day, timing, spoken, borrowed, onlyThere, obstacle, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
 })();

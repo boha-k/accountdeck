@@ -150,13 +150,13 @@
     const label = account ? AD.accounts.label(account) : '';
     const who = coming ? t(C.switching, { label: coming })
       : !account ? (ctx.own && AD.model.SHARED.has(app) ? C.notInUseHere : C.notInUse)
-        : AD.model.signedOut(account, ctx) ? t(C.signedOut, { label }) : account.health === 'on_hold' ? t(AD.accounts.WORDS.card.onHold, { label }) : label;
+        : AD.model.signedOut(account, ctx) ? t(C.signedOut, { label }) : account.health === 'on_hold' ? t(C.onHold, { label }) : label;
     const binding = account && account.health !== 'on_hold' ? AD.model.limits(account, ctx).binding : null;
     const out = !!binding && binding.left <= AD.model.OUT;
     const tone = binding ? AD.model.tone(binding.left) : 'unknown';
     const value = binding ? AD.model.shown(binding.left, ctx) : 0;
     const soon = out ? AD.accounts.when(binding.reset, ctx) : '';
-    const under = !binding ? null : !out ? binding.label : binding.state === 'locked' ? AD.accounts.WORDS.row.locked : soon ? t(C.back, { when: soon }) : binding.label;
+    const under = !binding ? null : !out ? binding.label : binding.state === 'locked' ? AD.copy.row.locked : soon ? t(C.back, { when: soon }) : binding.label;
     const item = asks(app, ctx);
     const said = item ? AD.needs.words(item, ctx) : null;
     return el('button', {

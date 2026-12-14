@@ -115,7 +115,6 @@
   // Under the name: at most two facts, the most important first; nothing when there is nothing to say.
   function notes(account, ctx, binding, next) {
     const R = AD.copy.row;
-    const { WORDS } = AD.accounts;
     const own = AD.accounts.borrowed(account, ctx);
     const signedOut = AD.model.signedOut(account, ctx);
     const parts = [];
@@ -135,7 +134,7 @@
       if (due) add(t(R.ends, { when: AD.accounts.day(due.ends_at, ctx) }), 'warn', 'clock');
     }
     // Of the two that aren't numbers in a column: a lock, and the limit that binds without having one.
-    if (binding && binding.state === 'locked') add(WORDS.row.lockedBy, 'bad');
+    if (binding && binding.state === 'locked') add(R.lockedBy, 'bad');
     else if (binding && binding.alone) add(t(AD.copy.hero.other, { window: binding.name, value: AD.model.shown(binding.left, ctx) }), AD.model.tone(binding.left) || 'muted');
     if (account.id === next) add(R.next, 'accent');
     if (account.excluded && !own) add(R.leftOut, 'muted');
@@ -159,12 +158,12 @@
     const R = AD.copy.row;
     if (ctx.loading) return el('div', 'cell', el('span', 'soon'));
     const unit = ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left;
-    const help = limit.state !== 'none' ? null : ctx.app === 'codex' ? AD.accounts.WORDS.row.noLimitHelpCodex : R.noLimitHelp;
+    const help = limit.state !== 'none' ? null : ctx.app === 'codex' ? R.noLimitHelpCodex : R.noLimitHelp;
     const under = silent ? null : AD.accounts.timing(limit, ctx, 'row');
     if (limit.left === null) {
       // Of an account that is signed out there is nothing to read out.
       return el('div', { class: 'cell', 'aria-hidden': silent ? 'true' : null }, el('span', { class: ['cell__number', limit.state === 'amount' && 'num'] }, el('span', 'visually-hidden', `${limit.label} `), limit.state === 'amount' ? limit.amount.toLocaleString('en-US') : '–'),
-        under || limit.state === 'amount' ? el('span', { class: 'cell__when', title: help }, under || AD.accounts.WORDS.row.amount) : null);
+        under || limit.state === 'amount' ? el('span', { class: 'cell__when', title: help }, under || R.amount) : null);
     }
     const tone = AD.model.tone(limit.left);
     return el('div', { class: ['cell', 'num', binds && 'cell--binds'] },

@@ -1820,7 +1820,7 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 /* ---------- E2: the view ---------- */
 
 /* Needs you above the first-run page is as wide as the page, and set as everywhere else. */
-.welcome > .needs { width: 100%; text-align: left; }
+.welcome > .needs { width: 100%; margin-bottom: var(--space-5); text-align: left; }
 
 /* A button that is a link (Status Page) is still a button. */
 a.btn:hover { text-decoration: none; }
@@ -1840,3 +1840,29 @@ a.btn:hover { text-decoration: none; }
 .need__detail { min-width: 0; overflow-wrap: anywhere; }
 .list__head:not(.list__head--plain) > .list__about { padding-block: 10px; }
 .hero__none .btn { max-width: 100%; height: auto; min-height: 34px; padding-block: 6px; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }
+
+/* ---------- E3: sheets and Settings ---------- */
+
+/* Diagnostics: the log, in a block of its own that scrolls both ways; its text can be selected. */
+.log {
+  max-height: 240px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border-radius: var(--radius-inner);
+  background: var(--well);
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.more > .form__section { padding: 6px 0 2px 17px; }
+
+/* The demo's clock. */
+.sheet input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
+
+@media (prefers-contrast: more) {
+  .log { box-shadow: inset 0 0 0 1px var(--line-strong); }
+}
