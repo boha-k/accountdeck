@@ -10,6 +10,8 @@
 
   const N = AD.copy.needs;
   const NOTE = AD.copy.notify;
+  // Not in the copy deck yet; the words are SPEC §8.1's, notice `copied`.
+  const WORDS = { stillSignedIn: '{app} is still signed in with a sign-in that came along.' };
   const DAY = 86400;
   const AGAIN_MS = 60000;                      // VoiceOver hears about the same item at most once a minute
 
@@ -61,7 +63,11 @@
 
   const SAYS = {
     keychain: () => [N.keychainTitle, N.keychainDetail],
-    copied: ({ args }) => [say(N.copiedTitle, args), tell(N.copiedDetail, args)],
+    copied: ({ args }) => {
+      // What couldn't be signed out there may still be in use on the other Mac too.
+      const still = (args.signed_in || []).map((name) => say(WORDS.stillSignedIn, { app: AD.copy.app[name] }));
+      return [say(N.copiedTitle, args), [tell(N.copiedDetail, args), ...still].filter(Boolean).join(' ')];
+    },
     recover: (item) => {
       const { from, to, title, text, reason } = item.args;
       // Only agy's sign-in is the owner's choice; the other apps get back the one they had.

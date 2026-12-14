@@ -131,8 +131,9 @@
     const H = AD.copy.hero;
     const own = ctx.own && AD.model.SHARED.has(app);
     const best = own ? null : AD.model.best(app, ctx);
+    const able = AD.model.accounts(app, ctx.state).some((account) => AD.model.way(account, ctx));
     const fill = () => [
-      el('p', 'hero__lead', H.noneLead),
+      able ? el('p', 'hero__lead', H.noneLead) : null,
       best ? button(t(H.switchTo, { label: AD.accounts.label(best) }), () => AD.app.run('switch', { provider: app, id: best.id }), { kind: 'primary', large: true, disabled: ctx.off }) : null,
     ];
     return el('section', { class: 'hero hero--empty', 'aria-labelledby': 'open-app', key: `${app} empty` }, top(app),
