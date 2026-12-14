@@ -55,7 +55,8 @@ LINK_FOLDER = "AccountDeck2 Link "             # ... + the group's first 8 hex: 
 
 KEY_SIZE = 32
 TAG_SIZE = 16
-_HEADER = struct.Struct(">4sBBBB16s16s16sQ")   # magic, wire version, slot, flags, reserved, group, sender, recipient, seq
+# magic, wire version, slot, flags, reserved, group, sender, recipient, seq
+_HEADER = struct.Struct(">4sBBBB16s16s16sQ")
 _SEALED = struct.Struct(">12sI")               # nonce, ciphertext length
 _INVITE = struct.Struct(">BB16s8s32s16s32s32sQBBBH")     # §4.6, up to the carrier text; then the 4-byte check
 _CHECK_SIZE = 4
@@ -63,9 +64,9 @@ _INVITE_CHARS_MAX = 2000                       # an invite is about 320 characte
 _FIELD_PRIME = 2 ** 255 - 19
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _CROCKFORD_VALUES = {**{char: value for value, char in enumerate(_CROCKFORD)}, "I": 1, "L": 1, "O": 0}
-_HOST = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
-_RELAY = re.compile(rf"https://{_HOST}(?::[0-9]{{1,5}})?")
-_TEST_RELAY = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")      # the tests' loopback relay, in safe mode only
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_RELAY = re.compile(rf"https://{_LABEL}(?:\.{_LABEL})*(?::([0-9]{{1,5}}))?")
+_TEST_RELAY = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})")    # the tests' loopback relay, in safe mode only
 
 NOT_AN_INVITE = "That isn't an AccountDeck invite. Copy the whole invite from the Main Mac."
 DAMAGED_INVITE = "This invite is incomplete or was changed. Copy it again from the Main Mac."
@@ -279,11 +280,15 @@ def _json(value: dict) -> bytes:
 
 
 def _parsed(data: bytes, reason: str) -> dict:
-    """The JSON object in `data`; NaN and Infinity, which JSON does not have, are refused."""
-    def refuse(_constant):
-        raise ValueError("not JSON")
+    """The JSON object in `data`. Numbers the database could not keep are refused: NaN, infinity (also as 1e999) and
+    anything beyond 64 bits."""
+    def number(text):
+        value = int(text) if text.lstrip("-").isdigit() else float(text)
+        if not -2 ** 63 <= value < 2 ** 63:         # false for NaN as well
+            raise ValueError("not a number a Mac sends")
+        return value
     try:
-        value = json.loads(data.decode("utf-8"), parse_constant=refuse)
+        value = json.loads(data.decode("utf-8"), parse_constant=number, parse_float=number, parse_int=number)
     except (ValueError, RecursionError):
         raise _dropped(reason) from None
     if not isinstance(value, dict):
@@ -341,9 +346,8 @@ def relay_url(text: str) -> str | None:
     """`text` as the relay address that is stored and put into invites, "https://<host>" with an optional port; None
     when it is anything else (another scheme, a path, a query, a name and password)."""
     url = str(text or "").strip().lower().removesuffix("/")
-    if _RELAY.fullmatch(url) or (safe_mode() and _TEST_RELAY.fullmatch(url)):
-        return url
-    return None
+    match = _RELAY.fullmatch(url) or (_TEST_RELAY.fullmatch(url) if safe_mode() else None)
+    return url if match is not None and 0 < int(match[1] or 443) < 65536 else None
 
 
 def link_folder(group: str) -> str:

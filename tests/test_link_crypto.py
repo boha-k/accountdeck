@@ -167,8 +167,11 @@ class NoteTests(CryptoTestCase):
             tracemalloc.stop()
         packed = zlib.compress(b'{"pv":1}')
         for data, flags in ((packed[:-4], 1), (packed + b"x", 1), (b"not packed", 1), (b"[1]", 0), (b'{"n":NaN}', 0),
-                            (b"[" * 200_000, 0), (b'{"n":' + b"9" * 5000 + b"}", 0), (b'"\xff"', 0)):
+                            (b"[" * 200_000, 0), (b'{"n":' + b"9" * 5000 + b"}", 0), (b'"\xff"', 0),
+                            (b'{"n":-Infinity}', 0), (b'{"n":1e999}', 0), (b'{"n":9223372036854775808}', 0)):
             self.refused(lambda: self.open(raw_note(data, flags=flags)), "payload")
+        self.assertEqual(self.open(raw_note(b'{"n":[0,-3,9223372036854775807,1.5,-2e-9]}'))[1],
+                         {"n": [0, -3, 2 ** 63 - 1, 1.5, -2e-9]})
         self.assertEqual(self.open(raw_note(packed, flags=1))[1], {"pv": 1})
         for payload in ({"x": os.urandom(protocol.NOTE_MAX).hex()}, {"x": "0" * protocol.PAYLOAD_MAX}):
             self.refused(lambda: crypto.seal_note(MAIN, note_key(), group=GROUP, recipient=PRO.mac, slot=CTL, seq=1,
@@ -250,13 +253,16 @@ class InviteTests(CryptoTestCase):
     def test_an_invite_names_no_other_place_than_a_relay_or_the_links_own_folder(self):
         for url in ("http://relay.example.test", "https://relay.example.test/x", "https://a:b@relay.example.test",
                     "https://relay.example.test?x", "https://relay.example.test#x", "file:///etc", "https://", "",
-                    "https://Relay.example.test", "https://relay.example.test "):
+                    "https://Relay.example.test", "https://relay.example.test ", "https://relay.example.test:65536",
+                    "https://relay.example.test:0", f"https://{'a' * 64}.example.test"):
             bad = Invite(**{**vars(INVITE), "carrier": {"kind": "relay", "url": url}})
             self.refused(lambda: crypto.decode_invite(crypto.encode_invite(bad), now=self.NOW), "checksum")
         for name in ("../../Library", "/tmp", "AccountDeck2 Link e6e6e6e6", "AccountDeck2 Link e5e5e5e5/..", ""):
             bad = Invite(**{**vars(INVITE), "carrier": {"kind": "folder", "name": name}})
             self.refused(lambda: crypto.decode_invite(crypto.encode_invite(bad), now=self.NOW), "checksum")
         self.assertEqual(crypto.relay_url(" https://Relay.Example.test/ "), "https://relay.example.test")
+        for url in ("https://relay.example.test:65535", "https://relay-1.me.workers.dev", f"https://{'a' * 63}.test"):
+            self.assertEqual(crypto.relay_url(url), url)
         self.assertEqual(crypto.relay_url("http://127.0.0.1:8123"), "http://127.0.0.1:8123")       # the tests' relay...
         with mock.patch.object(crypto, "safe_mode", lambda: False):
             self.assertIsNone(crypto.relay_url("http://127.0.0.1:8123"))                            # ... and only theirs
