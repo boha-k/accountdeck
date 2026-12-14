@@ -1231,3 +1231,33 @@ class DeliverCrashTests(DeliverTestCase):
         for on in ("Laptop", "Main"):
             with self.subTest(on=on):
                 self.assertGreater(self.sweep(on, power=True), 10)
+
+
+class CodexUnusableTests(TwoMacsTestCase):
+    def test_after_codex_unusable_an_automatic_return_waits(self):
+        """§0A A24 point 2, N71: the Main Mac's look refused the Laptop's Codex sign-in. The same return doesn't go out
+        again at every tick: it waits as after `busy`, and the Laptop's own reading of it is due at once."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        laptop.engine.prefs.set_internal("link_return_minutes", 10)
+        moves, real, said = main.link.moves, main.link.moves._refuses, []
+
+        def once(peer, offer):
+            if said:
+                return real(peer, offer)
+            said.append(offer["id"])
+            return "unusable"
+        with mock.patch.object(moves, "_refuses", side_effect=once), mock.patch.object(
+                Moves, "_read_soon", autospec=True, side_effect=Moves._read_soon) as read_soon:
+            rig.live(700)
+            self.assertEqual([(move["kind"], move["state"], move["reason"]) for move in laptop.tables().moves],
+                             [("lend", "took", None), ("return", "returned", "unusable")])
+            self.assertIn(laptop.account(work, "codex")["id"],
+                          [key for one, key in (call.args for call in read_soon.call_args_list) if one is laptop.link.moves])
+            rig.live(protocol.RETURN_RETRY - 120)
+            self.assertEqual(len(laptop.tables().moves), 2)
+            rig.live(240)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
