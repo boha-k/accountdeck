@@ -1,69 +1,848 @@
-"""Setting up linking, inviting a Mac and joining (SPEC §4.6-4.7). P1 fills it.
+"""Setting up linking, inviting a Mac and joining (SPEC §4.6-4.7), and setting the relay up again (§0A A4).
 
-Steps P1-P8 of §4.7: the Main Mac makes an invite (kept in memory only: a restart cancels it) and registers the relay
-member `invite-<id>`; the new Mac commits to its nonce in join step 1; the Main Mac answers with its nonce in welcome
-step 1; the new Mac reveals its nonce in join step 2 and shows the code; the owner types it on the Main Mac (5 tries,
-then the invite is burned); on a match the Main Mac adds the peer and sends welcome step 2; the new Mac writes its
-link data and sends its first ctl with its inventory; the Main Mac deletes the invite member and builds the merge
-plan (§7.4). Payload shapes: protocol.JOIN and protocol.WELCOME.
+The steps of §4.7. The Main Mac makes an invite (P1, kept in memory only: a restart cancels it) and registers the relay
+member `invite-<id>`. The new Mac commits to its nonce in join step 1 (P2), the Main Mac answers with its own nonce in
+welcome step 1 (P3), the new Mac reveals its nonce in join step 2 and shows the code (P4). The owner types it on the
+Main Mac (P5: 5 tries, then the invite is burned). On a match the Main Mac adds the peer and sends welcome step 2 (P6),
+the new Mac writes its link data and sends its first ctl (P7), and that ctl ends the invite's relay member (P8).
 
-Answers are the `link-*` actions' (contract.ACTIONS); refusals are DeckError with the texts of §9 ("This invite has
-expired. Make a new one on Mac Studio.", "Too many wrong codes. Make a new invite on Mac Studio.").
+What the code rests on, beside the bytes in crypto.py: each Mac takes the other's nonce exactly once.
+- The first join note that opens binds the invite to that Mac, its keys and its commitment; every later step 1 is
+  ignored.
+- The first welcome step 1 fixes the Main Mac's nonce; every later one is ignored.
+Someone between the two Macs who could get a second value accepted, after seeing the other side's nonce, could try
+values on their own computer until both codes match: 40 bits stop five guesses, not a search.
+
+Threads: the actions (`setup`, `invite`, `cancel_invite`, `join`, `confirm`, `relay_again`) run on the server's threads,
+one at a time; they wait for the carrier and the keychain. `receive`, `on_note`, `tick` and `carrier_failed` are the
+link thread's, which never waits for an action (an action may be waiting for that thread to end, in
+`LinkService.connect`). `view` may be called from anywhere and never waits for either.
+
+Answers are the `link-*` actions' (contract.ACTIONS); refusals are DeckErrors whose texts are shown as they are.
 """
 from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import os
+from pathlib import Path
+import sqlite3
+import threading
+
+from .. import __version__, diagnostics
+from ..config import LOCAL_SETTINGS
+from ..core import DeckError, is_frozen
+from . import crypto, protocol
+from .carrier import CarrierError
+from .keyring import RESTORED, UNMERGED, KeyringDoc
+
+INVITE_GRACE = 120.0        # the relay keeps the invite's member this much longer than the invite: a code typed in the
+#                             last second still gets its welcome to the new Mac
+SHOWN_FOR = 600.0           # how long an invite or a join that has ended stays in the state
+NAME_MAX = 60               # characters of another Mac's name that are kept
+
+OTHER_OWNER = "Another AccountDeck 2 is managing your sign-ins. Quit it to make changes here."   # = engine.OTHER_OWNER
+NOT_MAIN = "Set up linking on this Mac first."
+IS_SET_UP = "Linking is already set up on this Mac."
+IS_MAIN = "This Mac is the Main Mac. Paste the invite on the Mac you want to link."
+IS_LINKED = "This Mac is already linked. Unlink it first."
+JOINING = "This Mac is joining another Mac. Cancel that first."
+KEYS_GONE = "This Mac's link keys are missing. Set up linking again."
+TOO_MANY = f"A Main Mac can have {protocol.MAX_LINKED} Linked Macs. Remove one first."
+BAD_CARRIER = "Choose your relay or a shared folder."
+BAD_RELAY = "That isn't a relay address. It looks like https://relay.example.workers.dev, without anything after it."
+NO_TOKEN = "Paste the setup token you made when you deployed the relay."
+BAD_TOKEN = "The relay didn't accept this setup token. Check it and the relay address."
+BAD_FOLDER = "Choose a folder that exists on this Mac."
+NEED_FOLDER = "This invite uses a shared folder. Choose that folder on this Mac."
+WRONG_FOLDER = ("That isn't the shared folder of this invite: it has no folder named {name}. If it is still syncing, "
+                "wait for it and try again.")
+NO_INVITE = "No Mac is being linked. Make an invite first."
+NO_CODE_YET = "The other Mac doesn't show a code yet."
+NOT_A_CODE = "The code has 8 characters, like ABCD-EFGH. Type it as the other Mac shows it."
+EXPIRED = "This invite has expired. Make a new one on {main}."
+BURNED = "Too many wrong codes. Make a new invite on {main}."
+CLOSED = "{main} closed this invite. Make a new one there."
+UNFINISHED = "Linking could not be finished yet. AccountDeck tries again by itself."
+MISMATCH = "The answer doesn't fit the invite, so this Mac was not linked. Make a new invite on {main}."
+UPDATE_THIS = "The Main Mac runs a newer AccountDeck. Update AccountDeck on this Mac first."
+UPDATE_MAIN = "The Main Mac runs an older AccountDeck. Update AccountDeck there first."
+UNREACHABLE = {"relay": "Can't reach the relay. Check the connection and try again.",
+               "folder": "Can't use the shared folder. Check that it is there and try again."}
+CARRIER_BUSY = "The relay is busy. Try again in a minute."
+RELAY_FORGOT = "The relay doesn't know this link any more. Set up the relay again."
+RELAY_DELETED = "This link was deleted at the relay. Stop linking, then set it up again."
+OLD_INVITES = "The relay still holds two earlier invites. Try again in a few minutes."
+CARRIER_ODD = "The relay gave an answer AccountDeck doesn't expect. Check the relay address and its version."
+ONLY_A_RELAY = "This link uses a shared folder, so there is no relay to set up."
+THE_MAIN = "the Main Mac"    # until the new Mac has heard its name
+
+WAITING = "Waiting for {main}…"
+ENTER_CODE = "Enter this code on {main}"
+DONE = "Linked. This Mac now shows {main}'s deck."
+
+
+class _Joiner:
+    """The Mac that took the invite, as its first join note said. All of it goes into the code."""
+
+    def __init__(self, header, payload, *, join_key, welcome_key):
+        self.mac, self.seq = header.sender, header.seq
+        self.name, self.app = clean_name(payload["name"]), clean_name(payload["app"], "?")
+        self.x25519, self.ed25519 = _unb64(payload["x25519"]), _unb64(payload["ed25519"])
+        self.pv, self.token_sha256, self.commit = payload["pv_range"], payload["token_sha256"], payload["commit"]
+        self.join_key, self.welcome_key = join_key, welcome_key     # what opens its notes; what seals ours to it
+        self.nonce_main = os.urandom(32)
+        self.code = None            # once it has shown its nonce
+
+
+class _Invited:
+    """An invite of this Main Mac, from P1 until its relay member is gone (P8). `base`: how its payloads start."""
+
+    def __init__(self, invite, identity, base):
+        self.invite, self.identity, self.base = invite, identity, base
+        self.joiner, self.tries_left, self.burned = None, protocol.CODE_TRIES, False
+        self.owed = None            # the welcome payload not delivered yet
+        self.member_gone = False    # its relay member was taken away (or will end by itself)
+
+    @property
+    def member(self):
+        return f"invite-{self.invite.invite_id}"
+
+    def state(self, now):
+        if self.burned:
+            return "burned"
+        if now >= self.invite.expires:
+            return "expired"
+        return "waiting" if self.joiner is None or self.joiner.code is None else "code_needed"
+
+    def note(self, seq, payload):
+        return crypto.seal_note(self.identity, self.joiner.welcome_key, group=self.invite.group, seq=seq,
+                                recipient=self.joiner.mac, slot=protocol.SLOT_NUMBERS["welcome"], payload=payload)
+
+
+class _Joining:
+    """A join under way on the new Mac, from P2 until this Mac is linked (P7) or the join ended."""
+
+    def __init__(self, invite, identity, base, *, settings, relay_token):
+        self.invite, self.identity, self.base = invite, identity, base
+        self.settings, self.relay_token = settings, relay_token
+        self.join_key = crypto.join_key(invite, identity.mac)
+        self.welcome_key = crypto.direction_key(identity, invite.main_x25519, group=invite.group,
+                                                sender=invite.main_mac, recipient=identity.mac)
+        self.nonce, self.nonce_main = os.urandom(32), None
+        self.commit = crypto.commitment(self.nonce)
+        self.seq, self.main, self.carrier = -1, None, None
+        self.code, self.shown = None, False
+        self.owed = None            # the join payload not delivered yet
+        self.welcome = None         # welcome step 2: the Main Mac added this one, what is left is ours (P7)
+        self.state, self.text, self.ended = "waiting", None, None
+
+    def note(self, seq, payload):
+        return crypto.seal_note(self.identity, self.join_key, group=self.invite.group, seq=seq, payload=payload,
+                                recipient=self.invite.main_mac, slot=protocol.SLOT_NUMBERS["join"])
 
 
 class Pairing:
     """The pairing side of one LinkService; what it may use there is listed on LinkService. It seals its own join and
-    welcome notes (crypto.seal_note with `service.next_seq()`) and puts them itself: on the Main Mac through
-    `service.carrier`, on the new Mac through the carrier it opens as the invite's member and hands to
-    `service.connect`. The service's link thread fetches: it asks `keys` how to open a join or welcome note, opens and
-    checks it, and calls `on_note`. Neither side has a peer row for the other before P6 and P7, so the seq check of
-    these notes is Pairing's, in memory."""
+    welcome notes (with `service.next_seq()`) and puts them itself: on the Main Mac through `service.carrier`, on the
+    new Mac through the carrier it opens as the invite's member and hands to `service.connect`. The service's link
+    thread fetches, and gives each join and welcome note to `receive`. Neither side has a peer row for the other before
+    P6 and P7, so the seq check of these notes is here, in memory, until the row exists."""
 
     def __init__(self, service):
         self.service = service
+        self._acting = threading.Lock()     # one action at a time, with its waits for the carrier and the keychain
+        self._lock = threading.Lock()       # the fields below; held for moments only, never while calling anything else
+        self._invited = None                # the Main Mac's open invite
+        self._closing = []                  # _Invited whose Mac is linked, its first ctl not heard yet
+        self._joining = None                # the new Mac's join
+        self.welcomed = None                # {"settings", "return_minutes"} of the Main Mac that just linked this one,
+        #                                     for the service until the first deck
 
+    # ---- the Main Mac's actions ----
     def setup(self, carrier: dict, setup_token: str | None) -> dict:
         """link-setup on the Main Mac. `carrier` is {"kind": "relay", "url": "https://<host>"} or {"kind": "folder",
         "path": <abs path>}; `setup_token` (relay only) creates the group with POST /v1/groups and is never stored.
-        Makes this Mac's identity and keychain item, writes link_meta (role "main"). Answers {}."""
-        raise NotImplementedError("Pairing.setup: P1")
+        Makes this Mac's identity and keychain items, writes link_meta (role "main"). Answers {}. What fails is undone:
+        the Mac is then not linked, as before."""
+        service, store = self.service, self.service.store
+        with self._acting:
+            self._may_link(joining=False)
+            with self._lock:
+                if self._joining is not None and self._joining.ended is None:
+                    raise DeckError(JOINING, "busy")
+                self._joining = None
+            settings, setup_token = _chosen_carrier(carrier), str(setup_token or "").strip()
+            if settings["kind"] == "relay" and not setup_token:
+                raise DeckError(NO_TOKEN)
+            identity, group = crypto.new_identity(), os.urandom(16).hex()
+            token = os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None
+            undo = [lambda: service.keyring.delete(ledger=False)]
+            try:
+                # The secrets first, then the database, then the ledger item: a crash in between never looks like a
+                # data folder put back from a copy (keyring.py).
+                service.keyring.save(KeyringDoc.of(identity, relay_token=token, group=group, role="main",
+                                                   carrier=settings))
+                link = service.open_carrier(settings, group=group, member=identity.mac, token=token)
+                undo.append(link.close)
+                link.create_group(setup_token)
+                undo.append(link.delete_group)
+                with store.transaction():
+                    self._start_link(group=group, role="main", identity=identity, main=identity.mac, carrier=settings)
+                undo.append(store.forget_link)
+                service.raise_ledger()
+            except BaseException as error:
+                for step in reversed(undo):
+                    _try(step, "link.setup_undo")
+                if isinstance(error, CarrierError):
+                    raise _refusal(error, settings["kind"], auth=BAD_TOKEN) from None
+                raise
+            service.connect(link)
+        _log("setup")
+        service.engine.bump()
+        return {}
 
     def invite(self) -> dict:
         """link-invite: {"text": <the invite, a secret: only in this answer>, "expires_at": <unix>}. Refused when
-        linking is not set up, this Mac does not own the sign-ins (read-only) or it has MAX_LINKED Linked Macs."""
-        raise NotImplementedError("Pairing.invite: P1")
+        linking is not set up, this Mac does not own the sign-ins (read-only) or it has MAX_LINKED Linked Macs. A new
+        invite replaces the open one."""
+        service = self.service
+        with self._acting:
+            identity, carrier = self._main()
+            if len(service.store.peers()) >= protocol.MAX_LINKED:
+                raise DeckError(TOO_MANY)
+            with self._lock:
+                # The relay holds two invite members at most: the new one, and one Mac still on its way in.
+                old, self._closing = self._closing[:-1], self._closing[-1:]
+                old += [self._invited] if self._invited is not None else []
+                self._invited = None
+            for invited in old:
+                self._drop_member(invited)
+            settings, group = service.store.meta("carrier"), service.store.meta("group")
+            expires = float(int(service.engine.clock()) + protocol.INVITE_TTL)
+            place = ({"kind": "relay", "url": settings["url"]} if settings["kind"] == "relay"
+                     else {"kind": "folder", "name": crypto.link_folder(group)})
+            invited = _Invited(crypto.Invite(group, os.urandom(8).hex(), os.urandom(32), identity.mac,
+                                             identity.x25519_public, identity.ed25519_public, expires,
+                                             (protocol.PV_MIN, protocol.PV_MAX), place), identity, self._base(identity))
+            try:
+                carrier.add_member(invited.member, _sha256(crypto.invite_relay_token(invited.invite)), invite=True,
+                                   ttl=protocol.INVITE_TTL + INVITE_GRACE)
+            except CarrierError as error:
+                raise _refusal(error, carrier.kind, conflict=OLD_INVITES) from None
+            with self._lock:
+                self._invited = invited
+        _log("invite")
+        service.engine.bump()
+        return {"text": crypto.encode_invite(invited.invite), "expires_at": expires}
 
     def cancel_invite(self) -> None:
-        """link-invite-cancel: forgets the open invite and deletes its relay member."""
-        raise NotImplementedError("Pairing.cancel_invite: P1")
+        """link-invite-cancel: forgets the open invite and deletes its relay member. On a new Mac it ends the join under
+        way, or puts away what is left of one that ended."""
+        with self._acting:
+            with self._lock:
+                invited, self._invited = self._invited, None
+                joining = self._joining
+            if invited is not None:
+                self._drop_member(invited)
+            if joining is not None:
+                if joining.ended is None and self._written(joining):
+                    raise DeckError(IS_LINKED)      # P7 has begun: this is a link now, and ends by Unlink
+                with self._lock:
+                    self._joining = None
+                if joining.ended is None:
+                    self.service.connect(None)
+        _log("cancelled")
+        self.service.engine.bump()
 
+    def confirm(self, code: str) -> dict:
+        """link-confirm on the Main Mac with the code typed: on a match the new Mac becomes a peer. Answers {"ok": bool,
+        "tries_left": int}. Something that is no code at all uses no try. When the code was right but the keychain or
+        the relay failed, this raises and the same code can be typed again."""
+        service = self.service
+        with self._acting:
+            _identity, carrier = self._main()
+            now, typed = service.engine.clock(), crypto.normalize_code(code)
+            with self._lock:
+                invited = self._invited
+                state = None if invited is None else invited.state(now)
+                if state == "code_needed":
+                    if protocol.CODE.fullmatch(f"{typed[:4]}-{typed[4:]}") is None:
+                        raise DeckError(NOT_A_CODE)
+                    right = hmac.compare_digest(typed, crypto.normalize_code(invited.joiner.code))
+                    if not right:
+                        invited.tries_left -= 1
+                        invited.burned = invited.tries_left <= 0
+            if state != "code_needed":
+                raise DeckError({None: NO_INVITE, "waiting": NO_CODE_YET, "expired": EXPIRED, "burned": BURNED}[state]
+                                .format(main=service.name()))
+            if right:
+                self._link(invited, carrier)
+            elif invited.burned:
+                self._drop_member(invited)
+        _log("linked" if right else "burned" if invited.burned else "wrong_code", invited.joiner.mac,
+             tries=invited.tries_left)
+        service.engine.bump()
+        return {"ok": right, "tries_left": invited.tries_left}
+
+    def _link(self, invited, carrier):
+        """P6: the new Mac becomes a peer. Each step can run again, so a confirm cut short is simply typed again.
+        Nothing is sent before the keychain knows of the peer (§0A A2): a data folder put back later still has it."""
+        service, store, joiner = self.service, self.service.store, invited.joiner
+        identity, prefs = invited.identity, service.engine.prefs
+        welcome = {**invited.base, "step": 2, "otk": service.moves.receive_key(),
+                   "main": {"mac": identity.mac, "name": service.name(), "x25519": _b64(identity.x25519_public),
+                            "ed25519": _b64(identity.ed25519_public), "pv_range": [protocol.PV_MIN, protocol.PV_MAX],
+                            "app": __version__},
+                   "settings": {key: value for key, value in prefs.public().items() if key not in LOCAL_SETTINGS},
+                   "return_minutes": prefs.get("link_return_minutes")}
+        # This Mac may have been here before under another id: added by us, but the welcome never got to it. A peer that
+        # has sent no ctl cannot have been lent anything; all it does is take a place and look like a second Mac.
+        earlier = [peer["mac"] for peer in store.peers()
+                   if peer["name"] == joiner.name and peer["mac"] != joiner.mac and "ctl" not in peer["seq_in"]]
+        try:
+            carrier.add_member(joiner.mac, joiner.token_sha256, invite=False, ttl=None)
+        except CarrierError as error:
+            raise _refusal(error, carrier.kind) from None
+        for mac in earlier:
+            _try(lambda: carrier.remove_member(mac), "link.pair_earlier")
+        with store.transaction():
+            for mac in earlier:
+                store.remove_peer(mac)
+            store.add_peer(joiner.mac, name=joiner.name, role="linked", x25519=joiner.x25519, ed25519=joiner.ed25519,
+                           pv_min=joiner.pv[0], pv_max=joiner.pv[1], app=joiner.app)
+            store.update_peer(joiner.mac, info={**store.peer(joiner.mac)["info"], "token_sha256": joiner.token_sha256})
+            store.accept_seq(joiner.mac, "join", joiner.seq)
+        service.raise_ledger()
+        with self._lock:
+            invited.owed, self._invited = welcome, None
+            self._closing.append(invited)
+        for mac in earlier:
+            for one in self._take_closing(mac):
+                self._drop_member(one)
+        self._deliver(invited)
+        service.engine.store.event("link", f"Linked {joiner.name}.")
+
+    def relay_again(self, setup_token: str) -> dict:
+        """link-relay-again (§0A A4): makes the same link again at a relay that lost it, from what the keychain holds:
+        the group, this Mac's relay token and every Linked Mac's token hash. The Linked Macs need nothing new. Answers
+        {"missing": [names]}: Macs whose hash is not known, which must be linked again."""
+        service, setup_token = self.service, str(setup_token or "").strip()
+        with self._acting:
+            identity, _carrier = self._main(connected=False)
+            doc, ledger = service.keyring.load(), service.keyring.load_ledger()
+            if doc.carrier["kind"] != "relay":
+                raise DeckError(ONLY_A_RELAY, "unsupported")
+            if not setup_token:
+                raise DeckError(NO_TOKEN)
+            peers, refused = ledger.peers if ledger is not None else {}, BAD_TOKEN
+            link = service.open_carrier(doc.carrier, group=doc.group, member=identity.mac, token=doc.relay_token)
+            try:
+                try:
+                    link.create_group(setup_token)
+                    with self._lock:
+                        self._invited, self._closing = None, []     # this relay never heard of their members
+                except CarrierError as error:
+                    if error.status != 409:
+                        raise
+                    # The token was right, and the relay has this link, perhaps not every Mac of it, or had it. A call
+                    # only its Main Mac may make, about nobody, tells which, also when there is no Mac to let in.
+                    refused = CARRIER_ODD
+                    link.remove_member(f"invite-{os.urandom(8).hex()}")
+                for mac, peer in peers.items():
+                    if peer.token_sha256:
+                        link.add_member(mac, peer.token_sha256, invite=False, ttl=None)
+            except BaseException as error:
+                _try(link.close, "link.relay_again_undo")
+                if isinstance(error, CarrierError):
+                    raise _refusal(error, "relay", auth=RELAY_DELETED if error.kind == "gone" else refused) from None
+                raise
+            service.connect(link)
+        missing = [peer.name for peer in peers.values() if not peer.token_sha256]
+        service.send_soon()
+        _log("relay_again", macs=len(peers), missing=len(missing))
+        service.engine.bump()
+        return {"missing": missing}
+
+    # ---- the new Mac's action ----
     def join(self, text: str, *, folder: str | None = None) -> dict:
         """link-join on the new Mac with the pasted invite: checks it, makes this Mac's identity and relay token, sends
         join step 1. Answers {"state": "waiting"}; the code follows in the state's `link.join`. `folder` is where the
-        shared folder is on this Mac: an invite for the folder carrier holds only its name, so it is refused
-        without."""
-        raise NotImplementedError("Pairing.join: P1")
+        shared folder is on this Mac: an invite for the folder carrier holds only its name, so it is refused (code
+        "not_found") without it, and when the folder given is not the one the invite means. The same invite again, while
+        its join is under way, changes nothing: the Main Mac takes one join, so a second one would never get a code."""
+        service = self.service
+        with self._acting:
+            self._may_link(joining=True)
+            invite = crypto.decode_invite(text, now=service.engine.clock())
+            with self._lock:
+                if self._joining is not None and self._joining.ended is None and self._joining.invite == invite:
+                    return {"state": "waiting"}
+            if protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), invite.pv) is None:
+                raise DeckError(UPDATE_THIS if invite.pv[0] > protocol.PV_MAX else UPDATE_MAIN, "unsupported")
+            settings = dict(invite.carrier) if invite.carrier["kind"] == "relay" else _joined_folder(invite, folder)
+            # New keys every time, also after a join that came to nothing: the Main Mac may have added the Mac id of
+            # that one and removed it since, and a removed id stays removed.
+            identity = crypto.new_identity()
+            joining = _Joining(invite, identity, self._base(identity), settings=settings,
+                               relay_token=os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None)
+            with self._lock:
+                old, self._joining = self._joining, None
+            if old is not None and old.ended is None:
+                service.connect(None)
+            service.keyring.save(KeyringDoc.of(identity, relay_token=joining.relay_token))
+            joining.carrier = service.open_carrier(
+                settings, group=invite.group, member=f"invite-{invite.invite_id}",
+                token=crypto.invite_relay_token(invite) if settings["kind"] == "relay" else None)
+            payload = {**joining.base, "step": 1, "x25519": _b64(identity.x25519_public),
+                       "ed25519": _b64(identity.ed25519_public), "commit": joining.commit,
+                       # A folder has no tokens, but the note always names a hash: one of nothing anybody holds.
+                       "token_sha256": _sha256(joining.relay_token or os.urandom(crypto.KEY_SIZE)),
+                       "pv_range": [protocol.PV_MIN, protocol.PV_MAX]}
+            try:
+                joining.carrier.put(invite.main_mac, "join", joining.note(service.next_seq(), payload))
+            except BaseException as error:
+                _try(joining.carrier.close, "link.join_undo")
+                if isinstance(error, CarrierError):
+                    raise _refusal(error, settings["kind"], auth=CLOSED.format(main=_capital(THE_MAIN))) from None
+                raise
+            with self._lock:
+                self._joining = joining
+            service.connect(joining.carrier)
+        _log("join1", identity.mac)
+        service.engine.bump()
+        return {"state": "waiting"}
 
-    def confirm(self, code: str) -> dict:
-        """link-confirm on the Main Mac with the code typed: on a match the new Mac becomes a peer. Answers
-        {"ok": bool, "tries_left": int}."""
-        raise NotImplementedError("Pairing.confirm: P1")
-
+    # ---- the state ----
     def view(self, now: float) -> dict:
         """{"invite": ..., "join": ...}: the state's `link.invite` (Main Mac) and `link.join` (new Mac), each in the
         shape of §8.1 or None. Never the invite itself."""
-        raise NotImplementedError("Pairing.view: P1")
+        invite, join, role = None, None, self.service.role
+        with self._lock:
+            invited, joining = self._invited, self._joining
+            if invited is not None and role == "main":
+                invite = {"state": invited.state(now), "expires_at": invited.invite.expires,
+                          "tries_left": invited.tries_left, "joiner": invited.joiner and invited.joiner.name}
+            if joining is not None and (joining.state != "done" or role == "linked"):       # "done" ends with an Unlink
+                code = joining.code if joining.shown and joining.state == "waiting" and joining.text is None and (
+                    now < joining.invite.expires) else None
+                join = {"state": "show_code" if code else joining.state, "code": code,
+                        "text": joining.text or (ENTER_CODE if code else WAITING).format(main=joining.main or THE_MAIN)}
+        return {"invite": invite, "join": join}
+
+    # ---- the link thread ----
+    def receive(self, header, note: bytes) -> bool:
+        """A fetched join or welcome note with this crypto.NoteHeader: opened with `keys`, its signature and payload
+        checked, then acted on (`on_note`). False when nothing here waits for it. LinkCryptoError or ProtocolError when
+        it does not open or check: the caller logs the reason and drops it. The carrier's own sender of a join note is
+        "invite-<id>", not the new Mac's id, which only the note's header has."""
+        found = self.keys(header)
+        if found is None:
+            return False
+        key, verify_key = found
+        header, payload = crypto.open_note(note, key=key, verify_key=verify_key)
+        protocol.check(protocol.SLOT_NAMES[header.slot], payload)
+        if verify_key is None:              # join step 1: signed with the key it brings
+            if payload["step"] != 1:
+                return False
+            crypto.open_note(note, key=key, verify_key=_unb64(payload["ed25519"]))
+        self.on_note(header, payload)
+        return True
 
     def keys(self, header) -> tuple[bytes, bytes | None] | None:
         """(key, verify_key) for crypto.open_note on a join or welcome note with this crypto.NoteHeader, or None when
         no pairing here expects it (the note is dropped). `verify_key` is None only for join step 1, whose signing key
         is in its payload."""
-        raise NotImplementedError("Pairing.keys: P1")
+        slot, now = protocol.SLOT_NAMES.get(header.slot), self.service.engine.clock()
+        with self._lock:
+            invited, joining = self._invited, self._joining
+            if slot == "join" and invited is not None and invited.state(now) == "waiting" and (
+                    (header.group, header.recipient) == (invited.invite.group, invited.invite.main_mac)):
+                if invited.joiner is None:
+                    return crypto.join_key(invited.invite, header.sender), None
+                if header.sender == invited.joiner.mac:
+                    return invited.joiner.join_key, invited.joiner.ed25519
+            if slot == "welcome" and joining is not None and joining.ended is None and (
+                    (header.group, header.sender, header.recipient) == (joining.invite.group, joining.invite.main_mac,
+                                                                        joining.identity.mac)):
+                return joining.welcome_key, joining.invite.main_ed25519
+        return None
 
     def on_note(self, header, payload: dict) -> None:
         """A join (Main Mac) or welcome (new Mac) note, opened and checked against protocol.JOIN or protocol.WELCOME;
-        `header` is the crypto.NoteHeader. While an invite is open the Main Mac's service hands it every accepted ctl
-        too: the first from the Mac just added closes the invite (P8)."""
-        raise NotImplementedError("Pairing.on_note: P1")
+        `header` is the crypto.NoteHeader. The Main Mac's service hands it every accepted ctl too: the first from a Mac
+        just linked ends its invite's relay member (P8)."""
+        slot = protocol.SLOT_NAMES[header.slot]
+        if slot == "join":
+            self._on_join(header, payload)
+        elif slot == "welcome":
+            self._on_welcome(header, payload)
+        elif slot == "ctl":
+            for invited in self._take_closing(header.sender):
+                self._drop_member(invited)
+
+    def _on_join(self, header, payload):
+        """P3 and P5 on the Main Mac."""
+        now = self.service.engine.clock()
+        if payload["step"] == 1:
+            joiner = self._joiner(header, payload)
+            with self._lock:
+                invited = self._invited
+                if joiner is None or invited is None or invited.joiner is not None or invited.state(now) != "waiting":
+                    return                  # the first one binds the invite, for good
+                invited.joiner = joiner
+                invited.owed = {**invited.base, "step": 1, "nonce": _b64(joiner.nonce_main)}
+            self._deliver(invited)
+        else:
+            nonce = _unb64(payload["nonce"])
+            with self._lock:
+                invited = self._invited
+                joiner = None if invited is None else invited.joiner
+                if joiner is None or invited.state(now) != "waiting" or header.sender != joiner.mac or (
+                        header.seq <= joiner.seq):
+                    return
+                joiner.seq, invited.owed = header.seq, None     # it has our nonce, whatever the carrier said of it
+                if hmac.compare_digest(crypto.commitment(nonce), joiner.commit):
+                    joiner.code = _code(invited.invite, joiner.mac, joiner.x25519, joiner.ed25519, joiner.commit,
+                                        nonce_new=nonce, nonce_main=joiner.nonce_main)
+                else:                       # not what it committed to: this invite proves nothing any more
+                    invited.burned = True
+            if invited.burned:
+                self._drop_member(invited)
+        _log("burned" if invited.burned else f"join{payload['step']}", header.sender)
+        self.service.engine.bump()
+
+    def _joiner(self, header, payload):
+        """The Mac behind a join step 1, or None when it can't be linked: then the invite stays open for the right one.
+        Each join comes with a new Mac id, so a known one, removed or not, is somebody else's."""
+        with self._lock:
+            invited = self._invited
+        if invited is None or payload["mac"] != header.sender or header.sender == invited.invite.main_mac or (
+                protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), payload["pv_range"]) is None) or (
+                self.service.store.peer(header.sender) is not None):
+            return None
+        try:
+            welcome_key = crypto.direction_key(invited.identity, _unb64(payload["x25519"]), group=invited.invite.group,
+                                               sender=invited.invite.main_mac, recipient=header.sender)
+        except crypto.LinkCryptoError:
+            return None
+        return _Joiner(header, payload, welcome_key=welcome_key,
+                       join_key=crypto.join_key(invited.invite, header.sender))
+
+    def _on_welcome(self, header, payload):
+        """P4 and, with step 2, P7 on the new Mac."""
+        with self._lock:
+            joining = self._joining
+            if joining is None or joining.ended is not None or header.seq <= joining.seq or (
+                    payload["mac"] != joining.invite.main_mac):
+                return
+            if payload["step"] == 1:
+                if joining.nonce_main is not None:
+                    return                  # the first one counts, for good
+                identity = joining.identity
+                joining.seq, joining.main = header.seq, clean_name(payload["name"])
+                joining.nonce_main = _unb64(payload["nonce"])
+                joining.code = _code(joining.invite, identity.mac, identity.x25519_public, identity.ed25519_public,
+                                     joining.commit, nonce_new=joining.nonce, nonce_main=joining.nonce_main)
+                joining.owed = {**joining.base, "step": 2, "nonce": _b64(joining.nonce)}
+            else:
+                if joining.code is None or joining.welcome is not None:
+                    return
+                joining.seq = header.seq
+                main, invite = payload["main"], joining.invite
+                fits = (main["mac"], _unb64(main["x25519"]), _unb64(main["ed25519"])) == (
+                    invite.main_mac, invite.main_x25519, invite.main_ed25519)
+                if fits:
+                    joining.welcome = payload
+        if payload["step"] == 1:
+            self._deliver(joining)
+            _log("join2", joining.identity.mac)
+        elif fits:
+            self._finish(joining)
+        else:
+            self._end(joining, MISMATCH)
+        self.service.engine.bump()
+
+    def tick(self, now: float) -> None:
+        """The link thread calls this on each of its turns, also after a failed fetch: sends what a carrier or keychain
+        error held back, ends what has expired, finishes a join that could not be finished yet. It may wait for the
+        carrier, so the engine's own tick must not call it."""
+        with self._lock:
+            invited, joining = self._invited, self._joining
+            closing = list(self._closing)
+        if invited is not None:
+            if invited.state(now) in ("expired", "burned"):
+                self._drop_member(invited)
+            else:
+                self._deliver(invited)
+            if now >= invited.invite.expires + SHOWN_FOR:
+                with self._lock:
+                    if self._invited is invited:
+                        self._invited = None
+        for linked in closing:
+            self._deliver(linked)
+            if now >= linked.invite.expires + INVITE_GRACE:         # its relay member has ended by itself
+                self._take_closing(linked.joiner.mac)
+        if joining is None:
+            return
+        if joining.ended is not None:
+            if now >= joining.ended + SHOWN_FOR:
+                with self._lock:
+                    if self._joining is joining:
+                        self._joining = None
+        elif joining.welcome is not None:
+            self._finish(joining)
+        elif now >= joining.invite.expires + INVITE_GRACE:
+            self._end(joining, EXPIRED)
+        else:
+            self._deliver(joining)
+
+    def carrier_failed(self, error: CarrierError) -> bool:
+        """The link thread's fetch failed. True when that ended a join: the relay no longer knows the invite's member,
+        so the Main Mac closed the invite (cancelled, or burned by wrong codes). A join is not a link yet; a Mac that is
+        linked keeps everything on such an error (§0A A4)."""
+        with self._lock:
+            joining = self._joining
+            if joining is None or joining.ended is not None or joining.welcome is not None or (
+                    error.kind not in ("auth", "gone")):
+                return False
+        self._end(joining, EXPIRED if self.service.engine.clock() >= joining.invite.expires else CLOSED)
+        return True
+
+    # ---- P7 ----
+    def _finish(self, joining):
+        """P7: this Mac is linked. The Main Mac has added it, so this must end well: what fails now (a locked keychain,
+        a full disk) shows its reason and is tried again by `tick`. Each step can run again, in the order that a crash
+        never makes look like a data folder put back (keyring.py): the secrets, the database, the ledger item."""
+        if not self._acting.acquire(blocking=False):
+            return                          # an action runs: the next tick
+        service, store, invite, identity = self.service, self.service.store, joining.invite, joining.identity
+        try:
+            with self._lock:
+                if self._joining is not joining or joining.ended is not None:
+                    return                  # cancelled meanwhile
+            main = joining.welcome["main"]
+            name = clean_name(main["name"])
+            try:
+                service.keyring.save(KeyringDoc.of(identity, relay_token=joining.relay_token, group=invite.group,
+                                                   role="linked", carrier=joining.settings))
+                with store.transaction():
+                    self._start_link(group=invite.group, role="linked", identity=identity, main=invite.main_mac,
+                                     carrier=joining.settings)
+                    store.add_peer(invite.main_mac, name=name, role="main", app=clean_name(main["app"], "?"),
+                                   x25519=invite.main_x25519, ed25519=invite.main_ed25519,
+                                   pv_min=main["pv_range"][0], pv_max=main["pv_range"][1])
+                    store.update_peer(invite.main_mac, otk=joining.welcome["otk"], heard=service.engine.clock())
+                    store.accept_seq(invite.main_mac, "welcome", joining.seq)
+                    for row in service.engine.store.accounts():
+                        if row["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row):
+                            store.set_account(row["provider"], row["identity"], holder=identity.mac, status=UNMERGED)
+                service.raise_ledger()
+                carrier = service.open_carrier(joining.settings, group=invite.group, member=identity.mac,
+                                               token=joining.relay_token)
+            except (DeckError, CarrierError, OSError, sqlite3.Error) as error:
+                diagnostics.log_exception("link.pair_unfinished", error)
+                with self._lock:
+                    joining.text = str(error) if isinstance(error, DeckError) else UNFINISHED
+                return
+            self.welcomed = {key: joining.welcome[key] for key in ("settings", "return_minutes")}
+            service.connect(carrier)        # this Mac is itself now, no longer the invite's member
+            with self._lock:
+                joining.state, joining.text = "done", DONE.format(main=name)
+                joining.ended = service.engine.clock()
+        finally:
+            self._acting.release()
+        service.send_soon()                 # the first ctl, which ends the invite's relay member (P8)
+        service.engine.store.event("link", f"Linked to {name}.")
+        _log("done", identity.mac)
+        service.engine.bump()
+
+    def _written(self, joining):
+        """True once the database holds the link this join makes."""
+        store = self.service.store
+        return (store.meta("group"), store.meta("mac")) == (joining.invite.group, joining.identity.mac)
+
+    def _start_link(self, *, group, role, identity, main, carrier):
+        """Writes this link's meta rows, inside the caller's transaction, over whatever an earlier link left. The note
+        counter's block is this Mac's, not the link's: a join has already used numbers from it."""
+        store, seq_block = self.service.store, self.service.store.seq_block()
+        store.forget_link()
+        store.set_meta(group=group, role=role, mac=identity.mac, name=self.service.name(), main=main, carrier=carrier,
+                       status="active", created=self.service.engine.clock(), seq_block=seq_block or None)
+
+    def _end(self, joining, text):
+        """A join that came to nothing: this Mac stays as it was."""
+        with self._lock:
+            if self._joining is not joining or joining.ended is not None:
+                return
+            joining.state, joining.ended = "failed", self.service.engine.clock()
+            joining.text = _capital(text.format(main=joining.main or THE_MAIN))
+        self.service.connect(None)
+        _log("failed", joining.identity.mac)
+        self.service.engine.bump()
+
+    # ---- helpers ----
+    def _may_link(self, *, joining):
+        """Refuses when this Mac is linked. A link whose keys are gone can't be used again, so its Mac may start over: a
+        Linked Mac either way, a Main Mac only by setting linking up again."""
+        if not self.service.engine.owns_login:
+            raise DeckError(OTHER_OWNER, "read_only")
+        role = self.service.store.role()
+        if role == "main" and joining:
+            raise DeckError(IS_MAIN)
+        if role != "standalone" and self._identity() is not None:
+            raise DeckError(IS_SET_UP if role == "main" else IS_LINKED)
+        if self.service.keyring.check(self.service.store).data == "restored":
+            raise DeckError(RESTORED, "recovery")       # the keychain knows of a link: its keys are not written over
+
+    def _identity(self):
+        """The identity this Mac's link was made with, or None when its keys are gone (a join since then may have made
+        others)."""
+        identity = self.service.identity()
+        return identity if identity is not None and identity.mac == self.service.store.meta("mac") else None
+
+    def _main(self, *, connected=True):
+        """(identity, carrier) of this Main Mac, or why it can't link another."""
+        if not self.service.engine.owns_login:
+            raise DeckError(OTHER_OWNER, "read_only")
+        if self.service.store.role() != "main":
+            raise DeckError(NOT_MAIN)
+        identity, carrier = self._identity(), self.service.carrier
+        if identity is None:
+            raise DeckError(KEYS_GONE, "vault")
+        if connected and carrier is None:
+            raise DeckError(UNREACHABLE[self.service.store.meta("carrier")["kind"]], "network")
+        return identity, carrier
+
+    def _base(self, identity):
+        return protocol.base(mac=identity.mac, name=self.service.name(), app=__version__)
+
+    def _deliver(self, side):
+        """Seals and puts the note `side` (an _Invited or _Joining) still owes. When the carrier or the keychain does
+        not work just now it stays owed, and `tick` tries again."""
+        with self._lock:
+            payload = side.owed
+        if payload is None:
+            return
+        try:
+            note = side.note(self.service.next_seq(), payload)
+            if isinstance(side, _Joining):
+                side.carrier.put(side.invite.main_mac, "join", note)
+            elif self.service.carrier is not None:
+                self.service.carrier.put(side.member, "welcome", note)
+            else:
+                return
+        except (CarrierError, DeckError) as error:
+            diagnostics.log_exception("link.pair_owed", error, step=payload["step"])
+            return
+        with self._lock:
+            if side.owed is payload:
+                side.owed = None
+            if isinstance(side, _Joining) and payload["step"] == 2:
+                side.shown = True           # the Main Mac can check the code now, so it may be typed
+        self.service.engine.bump()
+
+    def _take_closing(self, mac):
+        """The closing invites of Mac `mac`, which are then no longer waited for."""
+        with self._lock:
+            taken = [invited for invited in self._closing if invited.joiner.mac == mac]
+            self._closing = [invited for invited in self._closing if invited.joiner.mac != mac]
+        return taken
+
+    def _drop_member(self, invited):
+        """Takes the invite's relay member away, once; if the relay can't be reached it ends by itself soon."""
+        with self._lock:
+            gone, invited.member_gone = invited.member_gone, True
+        if not gone and self.service.carrier is not None:
+            _try(lambda: self.service.carrier.remove_member(invited.member), "link.invite_member")
+
+
+def clean_name(text, otherwise="Another Mac") -> str:
+    """A Mac's name (or version) from a note, safe to show: one line of printable characters, at most NAME_MAX."""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
+    return text[:NAME_MAX].strip() or otherwise
+
+
+def _code(invite, new_mac, new_x25519, new_ed25519, commit, *, nonce_new, nonce_main):
+    transcript = crypto.pair_transcript(invite, new_mac=new_mac, new_x25519=new_x25519, new_ed25519=new_ed25519,
+                                        commit=commit)
+    return crypto.pairing_code(nonce_new=nonce_new, nonce_main=nonce_main, invite_token=invite.invite_token,
+                               transcript=transcript)
+
+
+def _chosen_carrier(carrier):
+    """link_meta's `carrier` from what the owner chose in Set Up Linking."""
+    carrier = carrier if isinstance(carrier, dict) else {}
+    if carrier.get("kind") == "relay":
+        url = crypto.relay_url(carrier.get("url"))
+        if url is None:
+            raise DeckError(BAD_RELAY)
+        return {"kind": "relay", "url": url}
+    if carrier.get("kind") == "folder":
+        path = _folder(carrier.get("path"))
+        if path is None:
+            raise DeckError(BAD_FOLDER, "not_found")
+        return {"kind": "folder", "path": str(path)}
+    raise DeckError(BAD_CARRIER)
+
+
+def _joined_folder(invite, folder):
+    """The same for a join: the shared folder on this Mac. The link's own folder inside it, easily chosen instead, means
+    the folder around it."""
+    if not folder:
+        raise DeckError(NEED_FOLDER, "not_found")
+    path, name = _folder(folder), invite.carrier["name"]
+    if path is not None and path.name == name:
+        path = path.parent
+    if path is None or not (path / name).is_dir():
+        raise DeckError(WRONG_FOLDER.format(name=name), "not_found")
+    return {"kind": "folder", "path": str(path)}
+
+
+def _folder(path):
+    try:
+        path = Path(path).expanduser() if isinstance(path, str) and path else None
+    except RuntimeError:                # "~somebody" who isn't there
+        return None
+    return path if path is not None and path.is_absolute() and path.is_dir() else None
+
+
+def _refusal(error, kind, *, auth=RELAY_FORGOT, conflict=CARRIER_ODD):
+    """What a carrier error says to the owner who waits for the action's answer."""
+    if error.kind == "unreachable" or kind == "folder":
+        return DeckError(UNREACHABLE.get(kind, UNREACHABLE["relay"]), "network")
+    if error.kind == "rate_limited":
+        return DeckError(CARRIER_BUSY, "rate_limited", retry_after=error.retry_after)
+    if error.kind in ("auth", "gone"):
+        return DeckError(auth, "network")
+    return DeckError(conflict if error.status == 409 else CARRIER_ODD, "network")
+
+
+def _try(step, event):
+    """Runs a clean-up step whose failure must not hide what came before it."""
+    try:
+        step()
+    except Exception as error:
+        diagnostics.log_exception(event, error)
+
+
+def _log(step, mac=None, **fields):
+    """link.pair: which step, never whose name, a code, a key or the invite (§4.9)."""
+    diagnostics.log("link.pair", step=step, **({"mac": protocol.short_ref("mac", mac)} if mac else {}), **fields)
+
+
+def _capital(text):
+    return text[:1].upper() + text[1:]
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def _unb64(text):
+    return base64.b64decode(text, validate=True)
