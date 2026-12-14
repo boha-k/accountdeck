@@ -787,18 +787,20 @@ class Engine:
             latches = self.prefs.get("alert_latches")
             was_down = "down" in ((latches or {}).get("report") or {})
             # When each terminal login ends (CLIAccounts keeps it on the row): announced ahead and once over.
+            # With linked Macs the Main Mac also speaks for what a Linked Mac has (`lent`), and that Mac doesn't (`elsewhere`).
+            lent, elsewhere = alerts.link_parts(self)
             logins = {row["id"]: login_ends(row["flags"]) for row in self.store.accounts()
-                      if row["provider"] == "claude_cli" and not is_frozen(row)}
+                      if row["provider"] == "claude_cli" and (not is_frozen(row) or row["id"] in lent)}
             new, latches = self.alert_engine.evaluate(
                 self._previous_state, state, latches, now, low_left=self.prefs.get("alert_low_left"),
                 reset_minutes=self.prefs.get("notify_reset_minutes"), logins=logins,
                 # Whether auto-switch is on or not: nothing could take over from the active terminal account.
                 stranded=cli_auto.decision(self, {**state["settings"], "cli_autoswitch": True})["exhausted"],
-                report=report_status(self.store.setting("usage_shapes"), now))
+                report=report_status(self.store.setting("usage_shapes"), now), lent=lent, elsewhere=elsewhere)
             self.prefs.set_internal("alert_latches", latches)
             if was_down and "down" not in latches["report"]:       # readings returned: the alert is over
                 for alert in self.store.alerts():
-                    if alert["window"] == alerts.USAGE_REPORT_WINDOW and alert["level"] == "critical":
+                    if alert["window"] == alerts.USAGE_REPORT_WINDOW:
                         self.store.update_alert(alert["id"], dismissed=True)
                 self.store.event("usage", "AccountDeck can read Claude's limits again")
                 self.bump()
@@ -965,7 +967,7 @@ class Engine:
         providers["claude_cli"]["auto_reset"] = reset_auto.state(self)
         providers["claude_cli"]["runway"] = self._runway
         providers["claude_cli"]["watch"] = self.watch.state(now)
-        providers["claude_cli"]["signin_due"] = alerts.signin_due(accounts, now)
+        providers["claude_cli"]["signin_due"] = alerts.signin_due(accounts, now, alerts.link_parts(self)[0])
         providers["antigravity"] = self._agy_block(machine, pending, now)
         raw = {"app": "accountdeck2", "version": __version__, "rev": rev, "mode": self.mode, "safe_mode": safe_mode(),
                "ready": not holds and self._ready(rows, now), "read_only": self.read_only, "settings": settings,
@@ -1195,7 +1197,7 @@ class Engine:
             raise DeckError("That action is not available.", "invalid")
         if name in ("switch-plan", "switch", "cli-exclude", "refresh", "use-reset") and isinstance(body.get("id"), str):
             row = self.store.account(body["id"])
-            if is_frozen(row):
+            if is_frozen(row) and not (name == "use-reset" and self.link.role == "main"):      # resets.py says who has it
                 raise FrozenAccountError(row)   # every provider's switch and read path, before any planner runs
         if move_import.check_action(self, name, body):      # accounts still on the PC, Desktop waiting to convert
             self.bump()
@@ -1450,22 +1452,27 @@ class Engine:
             told = (self.watch.switched(op, now) if op.provider == "claude_cli" and report["outcome"] == "success"
                     and auto_kind != "repair" else "")       # a repair stays on the account: its limit episode goes on
             if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed:
-                alert = alerts.switch_result(op.label or "your account", op.provider, verified, now)
-                if auto_kind == "repair" and report["outcome"] == "failed":
-                    alert.update(title=f"Couldn't give your terminals {op.label}'s newest login")
+                waits = bool(environment) and auto_kind not in ("manual", "repair") and not (interrupted or settled)
+                reason = None
                 if op.provider == "claude_cli" and getattr(op, "reason", "") and verified == "verified":
-                    alert.update(title="Terminal login updated" if auto_kind == "repair" else "Switched terminals",
-                                 message=op.reason + told)
+                    reason = op.reason + told
                 elif interrupted:
-                    alert.update(message=self.recovery_words()[1])
+                    reason = self.recovery_words()[1]
                 elif settled and report["error"]:
-                    alert.update(message=f"{report['error']['message'].rstrip('.')}. {settled}")
-                elif environment and auto_kind not in ("manual", "repair"):
-                    alert.update(title="Terminal auto-switch can't switch right now", message=environment, level="warning")
+                    reason = f"{report['error']['message'].rstrip('.')}. {settled}"
                 elif report["verified"] is None and report["error"]:
                     # It failed before any sign-in was checked (a stale confirmation, say): its own reason, not
                     # "opened a different account".
-                    alert.update(message=report["error"]["message"])
+                    reason = report["error"]["message"]
+                now_on = None if self.recovering(op.provider) else self.store.find(
+                    op.provider, self.active_identity.get(op.provider))
+                alert = alerts.switch_result(op.label or "your account", op.provider, verified, now, reason=reason,
+                                             before=now_on["label"] if now_on else None)
+                if waits and verified != "verified":
+                    alert.update(title="Terminal auto-switch can't switch right now", message=environment, level="warning")
+                elif auto_kind == "repair":
+                    alert["title"] = (f"Couldn't give your terminals {op.label}'s newest login"
+                                      if report["outcome"] == "failed" else "Terminal login updated")
                 self.store.add_alert(alert)
 
     # ---- what the server asks for ----
@@ -1525,7 +1532,8 @@ class Engine:
                 self.store.set_setting(RESTORED, None if note["checked"] else note)   # unchecked: the next start goes on
             restart = self.watchdog.take_pending() if self.watchdog is not None else None
             if restart is not None:
-                told.append(alerts.restarted_itself(restart.get("reason"), now, interrupted=restart.get("op")))
+                told.append(alerts.restarted_itself(restart.get("reason"), now, interrupted=restart.get("op"),
+                                                    stalled=restart.get("stalled_s")))
             if moved is not None:
                 alert = alerts.port_moved(*moved, now)
                 if not any(old["title"] == alert["title"] and now - old["at"] < 86400 for old in self.store.alerts()):
