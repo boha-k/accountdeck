@@ -2404,6 +2404,28 @@ class OfferBackTests(EpochTestCase):
         self.assertEqual((rig.where(again)["on"], moves._ids("link-retired-")), (["Laptop"], []))
         rig.nothing_lost()
 
+    def test_kept_here_a_codex_one_that_a_retire_put_away(self):
+        """P8-5: N58 for Codex, the put-away sign-in being the Laptop's own, which a retire put away (the merge's rule 1).
+        The Laptop borrows the Main Mac's Work, whose sign-in then ends while Codex is on another account here. T6's
+        delivery of the put-away one is saved here as T7 brings one back (`back`): this Mac's retire gave that sign-in
+        to nobody, so `left` doesn't hold it. Before, the save was refused at every pass, the delivery stayed `freezing`
+        for good, and both Macs asked for a sign-in."""
+        rig, main, laptop, work, mine = self.own("codex")
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live("codex"), work.identity)
+        laptop.add("codex", "solo@example.test", live=True)
+        work.ended = "by its owner"
+        rig.live(9 * 3600, step=3600)           # Work isn't in use here, so its renewal is tried, and refused
+        self.settle(rig, main, laptop)
+        (offer,) = self.offers(laptop)
+        self.assertEqual(offer["state"], "aborted")
+        self.assertEqual((rig.where(mine)["on"], laptop.link.moves._ids("link-retired-"), laptop.asks(), main.asks()),
+                         (["Laptop"], [], set(), set()))
+        rig.nothing_lost()
+
     def test_nothing_while_the_plan_waits_or_the_deck_is_old(self):
         """T6 runs on a Linked Mac whose merge plan is confirmed, by the current deck (`deck_is_current`)."""
         for why in ("plan", "deck"):

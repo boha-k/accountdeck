@@ -2725,12 +2725,13 @@ class Moves:
         """This Mac holds the account by now: the new sign-in replaces the record here, as Sign In Again does. One that
         came with a folder put back by hand is never saved here: it is put away (§0A A16), and one that T6 made of a
         put-away sign-in with the mark stays where it lay. One that T6 made of any other takes that `link-retired` with
-        it, right after its record is saved (§6.14, N58)."""
+        it, right after its record is saved (§6.14, N58), and comes back as T7 brings one: the retire that put it away
+        gave it to no other Mac, so `left` doesn't hold it (P8-5)."""
         provider, identity, key = move["provider"], move["identity"], None
         if out.get("rebuilt") and not out.get("retired"):
             self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
         elif not out.get("rebuilt"):
-            key = self._sign_in_here(provider, out["record"], later=True)
+            key = self._sign_in_here(provider, out["record"], later=True, back=bool(out.get("retired")))
             if out.get("retired") and _fingerprint(provider, self._record(key)) == _fingerprint(provider, out["record"]):
                 self.vault.remove(RETIRED + out["retired"])     # T6 made it of that one, which is in its row now (N58)
         self._end_delivery(move)
