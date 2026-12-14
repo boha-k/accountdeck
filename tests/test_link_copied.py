@@ -181,6 +181,24 @@ class FreezeTests(CopiedTestCase):
                          (["Main"], ["Laptop"], home.identity))
         self.assertEqual(self.said(rig, mini), [])
 
+    def test_a_login_without_a_row(self):
+        """N42: Claude Code on the Laptop has a login that AccountDeck there hasn't seen yet when the copy is made. The
+        copy gives it a row first, frozen and with the mark, saves it there and signs Claude Code out."""
+        rig, main, laptop = self.linked()
+        new = laptop.type_login("claude_cli", "new@example.test")
+        rig.excused.add(new)            # until the first pass: Claude Code has it here as every copied login, but no
+        air = rig.mac("Air", copy_of=laptop.copy())     # record here has it, so the rig can't tell that it rests
+        air.tick()
+        rig.excused.discard(new)
+        rig.check()
+        row = air.account(new)
+        self.assertEqual((row["owner"], row["flags"].get("copied"), air.live("claude_cli")), ("moved", "Laptop", None))
+        self.assertEqual([one.kind for one in air.copies() if one.sign_in is new], ["waiting"])
+        laptop.tick()
+        rig.live(60)
+        self.assertEqual(rig.where(new)["on"], ["Laptop"])
+        self.assertEqual(self.said(rig, air), [])
+
 
 class UseTests(CopiedTestCase):
     """Use Them Here, C1 to C5: the other Mac is gone."""

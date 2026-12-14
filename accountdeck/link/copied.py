@@ -169,10 +169,17 @@ def freeze_copy(moves, standing) -> None:
 def _freeze(moves, standing):
     """F1, in one transaction: every Claude Code and Codex row that is `v2` becomes `moved` and gets the mark, the other
     Mac's name or true; one that `standing.rows` calls away, old or signin is frozen without it, as the folder was
-    itself an older copy. And `link_meta.copied`. No later start changes a row (§0A A13)."""
+    itself an older copy. And `link_meta.copied`. No later start changes a row (§0A A13).
+
+    First the account that Claude Code's login is of gets a row, if the folder has none (N42): mirror() saves a login
+    without a row as a new account of this Mac's, at the start, before F3 could judge it. Made `v2` and empty, so that
+    the transaction freezes it with the rest, also after a crash in between."""
     store = moves.store
     name = store.meta("name")
     older_copy = {key for key, verdict in (standing.rows or {}).items() if verdict in ("away", "old", "signin")}
+    named = _named_in_claude_code(moves)
+    if named is not None:
+        _new_row(moves, CLAUDE, named["identity"], named, owner="v2")
     frozen = 0
     with store.transaction():
         for row in moves.rows.accounts():
@@ -298,10 +305,10 @@ def _row(moves, provider, identity, record):
     return row["id"] if row["owner"] == "moved" else None
 
 
-def _new_row(moves, provider, identity, record):
+def _new_row(moves, provider, identity, record, owner="moved"):
     """A frozen row for an account the folder has no row of, named as CLIAccounts.save and Accounts.save name a new
     one; its id. The mark follows (`_mark`): a crash in between leaves a frozen row without it, which the step that
-    made it marks when it runs again."""
+    made it marks when it runs again. F1's is `v2` until its transaction a moment later (`_freeze`)."""
     if provider == CODEX:
         try:
             says = codex.Codex.identity(record)
@@ -313,7 +320,29 @@ def _new_row(moves, provider, identity, record):
         email = record.get("email") or ""
         label = record.get("label") or email.partition("@")[0] or "Terminal account"
         plan, org = record.get("plan") or "", record.get("organizationUuid") or ""
-    return moves.rows.save_account(provider, identity, label, email, plan, org, owner="moved")
+    return moves.rows.save_account(provider, identity, label, email, plan, org, owner=owner)
+
+
+def _named_in_claude_code(moves):
+    """For F1: the account that `.claude.json` names beside Claude Code's login, as {"identity", "email",
+    "organizationUuid"}, when the folder has no row of it; else None. A login that can't be read counts as one: only
+    Claude Code without any login has nothing that mirror() could save."""
+    cli = moves.cli
+    try:
+        account = credstore.object_file(cli.paths.claude_user_config, missing=True).get("oauthAccount")
+    except DeckError:
+        return None                             # mirror() can't read it either
+    if not isinstance(account, dict) or not isinstance(account.get("accountUuid"), str) or not account["accountUuid"]:
+        return None
+    if moves.rows.find(CLAUDE, account["accountUuid"]) is not None:
+        return None
+    try:
+        if not cli.adapter.store.read(missing=True):
+            return None
+    except (DeckError, KeychainError):
+        pass
+    return {"identity": account["accountUuid"], "email": account.get("emailAddress") or "",
+            "organizationUuid": account.get("organizationUuid") or ""}
 
 
 def _undecided(moves):
