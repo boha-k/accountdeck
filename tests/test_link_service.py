@@ -268,6 +268,25 @@ class BroughtTests(DemoCase):
         alone = self.demo("link-main-alone")
         self.assertEqual(self.act(alone, "link-stop"), {})
 
+    def test_the_owner_is_told_what_another_mac_added_and_removed(self):
+        """The scenario `link-added` (§11): the alert `added` of each account that waits, by its e-mail, and the alert
+        `removed_afar` with its history line. A running demo shows `removed_afar` at once and leaves `added` to the
+        alert engine, which raises it from the state once for each account another Mac added."""
+        made_up = fixtures.example_state("link-added")
+        self.assertEqual(contract.validate_state(made_up), [])
+        self.assertEqual([(alert["window"], alert["title"]) for alert in made_up["alerts"]], [
+            ("added", "MacBook Pro added an account"), ("added", "MacBook Pro added lambda@example.test"),
+            ("removed_afar", "MacBook Pro removed Mu")])
+        self.assertEqual([event["message"] for event in made_up["events"]][:3], [
+            "MacBook Pro added lambda@example.test.", "MacBook Pro added an account.", "MacBook Pro removed Mu."])
+        engine = self.demo("link-added")
+        self.assertEqual([alert["window"] for alert in self.valid(engine)["alerts"]], ["removed_afar"])
+        for _ in range(3):                                  # past the alert engine's quiet start (alerts.HOLD)
+            state = self.later(engine, alerts.HOLD)
+        self.assertEqual(sorted(alert["title"] for alert in state["alerts"] if alert["window"] == "added"), [
+            "MacBook Pro added an account", "MacBook Pro added iota@example.test",
+            "MacBook Pro added lambda@example.test"])
+
     def test_the_mac_that_added_it_may_borrow_it(self):
         engine = self.demo("link-brought")
         state, main = self.valid(engine), fixtures.mac_ref(fixtures.MAIN_MAC)
@@ -513,6 +532,31 @@ class StartTests(SyntheticTestCase):
         freeze.assert_called_once_with(standing)
         self.assertTrue(engine.started and engine.link.copied)
         self.assertEqual(engine.link.role, "standalone")
+
+    def test_what_a_restore_put_away_is_said_until_the_owner_puts_it_away(self):
+        """§6.11 step 7: Moves.restore writes the history line and raises the alert; the notice `restored` is the
+        service's, from what the restore answers, and stays after a restart until `link-dismiss` puts it away. Here the
+        link had ended before the folder was put back ("After the end of a link"), so a Mac on its own says it."""
+        def restored(engine):
+            state = engine.snapshot()
+            self.assertEqual(contract.validate_state(state), [])
+            return [(notice["args"], notice["actions"]) for notice in state["link"]["notice"] if notice["kind"] == "restored"]
+
+        told = {"away": ["Work"], "signin": ["Spare"], "other": "MacBook Pro"}
+        with mock.patch.object(moves.Moves, "restore", create=True, return_value=told) as restore:
+            engine = self.start(Ring(Standing("none", "restored")))
+        restore.assert_called_once()
+        said = [({"mac": engine.link.name(), "labels": ["Work"], "other": "MacBook Pro"}, ["dismiss"])]
+        self.assertEqual((engine.link.role, restored(engine)), ("standalone", said))
+        engine.stop()
+        engine = self.start()                               # a restart: nothing to put right this time
+        self.assertEqual(restored(engine), said)
+        self.assertEqual(engine.action("link-dismiss", {"kind": "restored"}), {})
+        self.assertEqual(restored(engine), [])
+        engine.stop()
+        with mock.patch.object(moves.Moves, "restore", create=True, return_value={"away": [], "signin": [], "other": None}):
+            engine = self.start(Ring(Standing("none", "restored")))
+        self.assertEqual(restored(engine), [])              # nothing put away: nothing to say (§6.11's last line)
 
     def test_what_a_restore_of_the_database_lost_comes_back_first(self):
         """The rows of accounts added since the backup come back before the ledger item is asked (`_readopt`). One the

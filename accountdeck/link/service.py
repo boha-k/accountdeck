@@ -259,6 +259,7 @@ class LinkService:
             return
         if standing.data == "restored":        # whatever its `status` says: a folder put back is put right first
             self.told = self._moves_step("restore", standing)
+            self._keep_restored(self.told)
         elif standing.data == "ahead":         # the item, then the barrier: no note before both (§0A A27 point 2)
             self.raise_ledger()
         meta = self.store.all_meta()
@@ -278,6 +279,26 @@ class LinkService:
                 self._moves_step("copy_gone")   # J3, cut short after the ledger item (§6.11)
             self.moves.recover()
         self._doc = standing.doc if standing.keys == "ok" else None
+
+    def _keep_restored(self, told):
+        """§6.11 step 7: what a restore put away is said by the notice `restored` until the owner puts it away, also after
+        a restart (the engine's `link_restored`). Moves.restore writes the history line and raises the alert itself; a
+        restore that put nothing away leaves an earlier notice as it is."""
+        told = told if isinstance(told, dict) else {}
+        away = [label for label in told.get("away") or () if isinstance(label, str) and label]
+        if away:
+            other = told.get("other")
+            self.engine.prefs.set_internal("link_restored", {
+                "labels": away, "other": other if isinstance(other, str) and other else None, "at": self.engine.clock()})
+
+    def _restored(self, role, name, now):
+        """The notice `restored` (§8.1) while the owner hasn't put it away, or None. `mac` is this Mac by its name now."""
+        kept = self.engine.prefs.get("link_restored")
+        labels = kept.get("labels") if isinstance(kept, dict) else None
+        if not labels:
+            return None
+        return words.notice("restored", role=role, me=name, now=now, mac=name, labels=list(labels),
+                            other=kept.get("other"))
 
     def _moves_step(self, name, *args):
         """One of Moves' steps of a start. One that the moves engineer hasn't built yet is logged and left out, so that
@@ -498,6 +519,8 @@ class LinkService:
             block["connection"] = _connection_block("removed", words.connection("removed", role="standalone", main=main),
                                                     None, None)
             block["notice"] = [words.notice("removed", role="standalone", me=name, now=now, main=main)]
+        if not self.copied and (restored := self._restored("standalone", name, now)) is not None:
+            block["notice"] = [*block["notice"], restored]      # after the end of a link too (§8.1)
 
     def _connection(self, role, now):
         """(connection.state, heard_at) of a linked Mac, the first that fits (§8.1)."""
@@ -829,6 +852,8 @@ class LinkService:
                                               account=key, main=main, label=label))
             for one in merge_module.by_hand(self, self.deck):     # a sign-in of this Mac's own waits (§7.4)
                 found.append(words.notice("by_hand", role=role, me=name, now=now, **one))
+        if (restored := self._restored(role, name, now)) is not None:
+            found.append(restored)
         if block["slowed_until"] is not None:
             found.append(words.notice("budget", role=role, me=name, now=now, main=main, until=block["slowed_until"]))
         levels = ("bad", "warn", "wait", "info", "good")
@@ -1769,6 +1794,8 @@ class LinkService:
                                                                for ref, gone in claimed.items()})
         elif kind == "swap" and self.role == "linked":
             self.store.note_peer(self.store.meta("main"), swap_seen=now)
+        elif kind == "restored":
+            self.engine.prefs.set_internal("link_restored", {})
         elif kind == "removed":
             left = self.store.meta("left")
             if self.role == "standalone" and isinstance(left, dict) and left.get("why") == "removed":

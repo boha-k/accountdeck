@@ -1748,8 +1748,8 @@ class _Builder:
             for notice in spec["notices"]:
                 engine.notice(notice["message"], notice["level"], sticky=notice["sticky"])
         for alert in reversed(spec["alerts"]):
-            if (alert["kind"], alert["window"]) == ("link", "copied"):
-                continue        # the alert engine raises it itself, from the state's link block (alerts.py)
+            if alert["kind"] == "link" and alert["window"] in ("copied", "added"):
+                continue        # the alert engine raises these itself, from the state (alerts.py, `_Run.afar`)
             engine.store.add_alert({**{k: alert[k] for k in ("kind", "level", "title", "message", "at", "window")},
                                     "account": keys.get(alert["account"]), "snoozed_until": alert["snoozed_until"]})
         if spec["pending"] is not None:

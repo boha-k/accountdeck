@@ -1080,7 +1080,10 @@ _WORLDS = {
         "Codex spare": {"holder": MAIN_MAC, "move": {"to": AIR, "since": 3 * HOUR}}}},
     "link-pair-main": {"at": MAIN_MAC, "macs": {}, "invite": {
         "state": "code_needed", "expires_at": 540, "tries_left": 4, "joiner": PRO, "text": None}},
-    "link-added": {"at": MAIN_MAC, "brought": _BROUGHT},
+    # Two hours ago MacBook Pro also removed Mu from afar (§5.3): Mu is gone, with its sign-in. The history line is
+    # the third, after the two accounts that wait (`_link_events` puts an hour between lines).
+    "link-added": {"at": MAIN_MAC, "brought": _BROUGHT,
+                   "alerts": [("removed_afar", 2 * HOUR + 120, None, {"mac": PRO, "label": "Mu"})]},
     "link-claimed": {"at": MAIN_MAC, "seats": {**_BORROWED, "Codex spare": {"holder": PRO}},
                      "notices": [("claimed", None, {"mac": PRO, "labels": ["Beta", "Codex spare"]})]},
     "link-relay-lost": {"at": MAIN_MAC, "seats": _BORROWED, "macs": {PRO: {"heard": 2400, "state": "offline"}},
@@ -1285,17 +1288,35 @@ def _on_main(world, now):
                 (f"moving to {seat['move']['to']}", "away") if seat.get("move") else None)
         if away:
             row.update(active=False, owner="moved", switchable=False, apart=away)
-    block, banners = main_scene(world, now, {(row["provider"], row["label"]): row["id"] for row in rows})
+    ids = {(row["provider"], row["label"]): row["id"] for row in rows}
+    block, banners = main_scene(world, now, ids)
     named = {row["label"]: row["email"] for row in rows}
+    told = _main_alerts(world, now, ids, named) if here else []
     events = [f"{seat['holder']} is using {label}." for label, seat in world["seats"].items()
               if seat.get("in_use") and seat["holder"] != MAIN_MAC] + [
         words.added(mark["mac"], named[label]) for label, mark in waiting(world).items()] + [
+        words.did("remove", args["mac"], label=args["label"]) for window, _ago, _label, args in world["alerts"]
+        if here and window == "removed_afar"] + [
         line for label, mark in world["brought"].items() if mark["accepted"]
         for line in (words.accepted(named[label], mark["mac"]), words.added(mark["mac"], named[label]))] + [
         f"Linked {mac}." for mac in world["macs"]]
     return {"accounts": rows, "link": block, "antigravity": _design_agy(now), "version": world["version"],
             "steady": True, "settings": {"cli_order": "most_room"}, "events": _link_events(events, now),
-            "silent": silent, "pending": _waiting_for_claude(now) if world["waiting"] else None, "banners": banners}
+            "silent": silent, "pending": _waiting_for_claude(now) if world["waiting"] else None, "banners": banners,
+            "alerts": told}
+
+
+def _main_alerts(world, now, ids, named):
+    """The alerts of the Main Mac you sit at, newest first: `added` for each account a Linked Mac added that waits, as
+    the alert engine raises it from the state (`_Run.afar`; the running demo leaves these to it), and the world's
+    `alerts` (`removed_afar` as the service tells it). (window, how long ago, the label of its account or None, its
+    words' arguments with `provider` when it isn't Claude Code), as in `_on_linked`."""
+    told = sorted([("added", mark["since"], label, {"provider": mark["provider"], "mac": mark["mac"], "main": MAIN_MAC,
+                                                     "email": named[label], "accepted": False})
+                   for label, mark in waiting(world).items()] + world["alerts"], key=lambda one: one[1])
+    return [_link_alert(len(told) - index, window, now - ago,
+                        label and ids[(args.get("provider", "claude_cli"), label)], args)
+            for index, (window, ago, label, args) in enumerate(told)]
 
 
 def main_scene(world, now, ids):

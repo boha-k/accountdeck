@@ -364,6 +364,8 @@ SETTINGS_SCHEMA = {
     "link_accept_new": Setting("bool", True),
     "recommender_state": Setting("object", {}, internal=True),
     "alert_latches": Setting("object", {}, internal=True),
+    # What a restore put away (§6.11 step 7: `labels`, `other`, `at`), said by the notice `restored` until it is put away.
+    "link_restored": Setting("object", {}, internal=True),
     "update_memory": Setting("object", {}, internal=True),       # updates.load_memory: what the check remembers
     "agy_notice_seen": Setting("bool", False, internal=True),    # the notice about Google's terms was accepted
 }

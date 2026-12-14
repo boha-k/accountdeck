@@ -467,8 +467,7 @@ class ActionTests(RigTestCase):
         main, laptop = rig.mac("Main"), rig.mac("Laptop")
         main.add("claude_cli", "home@example.test", live=True)
         work = main.add("claude_cli", "work@example.test")
-        rig.link(main, laptop)
-        laptop.link.store.set_meta(merge={"state": "waiting", "outcomes": {}})      # as P7 writes it (the merge's ask 6)
+        rig.link(main, laptop, review=True)                 # P7 wrote the plan `waiting`; the owner confirms it below
         for mac in (main, laptop):
             mac.tick()
         rig.run()
@@ -487,7 +486,6 @@ class ActionTests(RigTestCase):
         self.assertIn("move", rig.lend(work, laptop))
         rig.run()
         self.assertEqual(rig.where(work)["on"], ["Laptop"])
-
 
 
 class TellingTests(RigTestCase):
@@ -679,6 +677,31 @@ class TellingTests(RigTestCase):
         self.assertEqual(laptop.engine.action("link-dismiss", {"kind": "swap"}), {})
         self.assertEqual(self.notices(laptop, "swap"), [])
         self.assertEqual(self.notices(main, "swap"), [])
+
+    def test_a_restore_on_the_main_mac_is_said_there_and_in_its_view(self):
+        """§6.11 step 7 and §8.1's table: the notice `restored` on the Mac whose folder was put back, and the Main Mac's
+        own in the view a Linked Mac has of it (its item comes with the deck), not in that Mac's own list. Put away on
+        the Main Mac, it goes from both."""
+        rig, main, laptop, work = self.linked()
+        label = main.account(work)["label"]
+
+        def in_view():
+            rig.pass_time(protocol.DECK_GAP)
+            main.engine.bump()
+            rig.run()
+            view = laptop.engine.snapshot(main=True)
+            self.assertEqual(contract.validate_state(view), [])
+            return [(item["args"]["mac"], item["args"]["labels"]) for item in view["needs"]["items"]
+                    if item["kind"] == "restored"]
+        main.link._keep_restored({"away": [label], "signin": [], "other": "Laptop"})
+        main.engine.bump()
+        self.assertEqual(self.notices(main, "restored"), [("info", None, {
+            "mac": "Main", "labels": [label], "other": "Laptop"}, ["dismiss"])])
+        self.assertEqual(in_view(), [("Main", [label])])
+        self.assertEqual(self.notices(laptop, "restored"), [])
+        self.assertEqual(main.engine.action("link-dismiss", {"kind": "restored"}), {})
+        self.assertEqual(self.notices(main, "restored"), [])
+        self.assertEqual(in_view(), [])
 
 
 class TickTests(RigTestCase):
