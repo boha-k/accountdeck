@@ -2339,7 +2339,7 @@ class KeyringTests(LinkTestCase):
         self.assertEqual((mac.store.role(), self.ring(mac).load(), self.ring(mac).stamped()), ("standalone", None, False))
         mac.keyring.forget(mac.store)
         self.assertEqual((keyring.stamp(mac.folder), self.ring(mac).stamped()), (number, True))
-        mac.store.set_meta(ledger=number + 3)               # a set-up cut short after its database's write, say
+        mac.store.set_meta(ledger=number + 3)               # as a set-up's undo leaves it while the keychain is locked
         mac.keyring.forget(mac.store)
         self.assertEqual(keyring.stamp(mac.folder), number)
 
