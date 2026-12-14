@@ -1022,8 +1022,9 @@ class LinkTests(RigTestCase):
 
     def test_claude_code_goes_on_with_a_copied_login(self):
         """The second review's N41: on a copied Mac Claude Code renews the login that came along, before AccountDeck is
-        opened there. Nobody can keep it from that, so it is nobody's fault, and the copy then has the only one."""
-        def played(saves):
+        opened there. Nobody can keep it from that, so it is nobody's fault, and the copy then has the only one. SPEC
+        §6.11: that is the copied Mac's own sign-in now, saved, and it works."""
+        def played(forgets=None):
             rig, laptop, air, work, codex = self.copied()
             session = air.session()
             self.assertEqual(session.renew(), "saved")
@@ -1033,16 +1034,22 @@ class LinkTests(RigTestCase):
                 air.start()
             self.freeze(air, work, codex)
             (air.paths.codex_home / "auth.json").unlink()
-            if not saves:                                           # that start had put the live login into the record
+            if forgets == "to save it":                             # that start had put the live login into the record
                 air.plant(air.account(work)["id"], laptop.record(work))
             keychain.delete(ITEM, "casey", keychain=air.keychain)
             rig.check()
             self.assertEqual(len(rig.where(work)["put away"]), 1)
             self.assertEqual(session.renew(), "kept")               # it still remembers it, and goes on
             session.write_back(name=False)
+            if forgets != "that it may come back":
+                row = air.account(work)
+                air.engine.vault.put(row["id"], {**air.record(work), "credentials": air.item()})
+                air.engine.store.update(row["id"], owner="v2", flags={})
             rig.live(60)
-        self.caught("Claude Code on Air still has login", played, True)
-        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, False)
+            self.assertEqual((rig.where(work)["on"], laptop.account(work)["owner"]), (["Air"], "v2"))
+        played()
+        self.caught("Claude Code on Air still has login", played, forgets="that it may come back")
+        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, forgets="to save it")
 
     def test_notes_held_back_refused_and_repeated(self):
         rig, main, laptop = self.linked()

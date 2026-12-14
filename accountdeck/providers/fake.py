@@ -340,7 +340,7 @@ class SignIn:
     """One sign-in at a provider, and every login renewed from it. Only the refresh token of login number `newest` still
     works, and none once the provider `ended` the sign-in (why, in a few words). `stray` is the number of a login that
     AccountDeck never got, so that it can't have lost it: its answer reached nobody, or a session keeps it. Logins up
-    to number `untold` were used up where no other AccountDeck could hear of it."""
+    to number `untold` were used up by a session on a copied Mac, and the original's AccountDeck can't know (the rig)."""
     number: int
     provider: str               # "claude_cli" | "codex"
     identity: str
@@ -549,8 +549,6 @@ class TokenAuthority:
             others = [copy for copy in copies if copy.mac != mac and copy.usable and copy.login == login]
             if others and not excused:
                 self._refuse(use, f"{by} on {mac} used login {login} of {line}, which another Mac holds too", others)
-            if others:
-                line.untold = login
             answer = (line, *self._issue(line, keep=token if step == "kept" else None))
             line.stray = None if impatient else line.newest
         self.wait(seconds)

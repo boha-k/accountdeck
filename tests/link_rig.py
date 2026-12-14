@@ -998,12 +998,14 @@ class Session:
             self.login = self.mac.rig.authority.renewed(self.mac.name, before, by=str(self))
         except NoLogin:
             return "refused"
+        (line, login), = self.mac.rig.authority.found(self.login)
+        if self.copied:
+            line.untold = login - 1
         stored = self.mac.live_login(self.provider)
         saved = stored is not None and _refresh_token(stored) == _refresh_token(before)
         if saved:
             self.mac.store_login(self.provider, {**stored, **self.login})
         else:
-            (line, login), = self.mac.rig.authority.found(self.login)
             line.stray = login
         self.mac.rig.note(f"{self.mac.name}: {self} renewed its login"
                           + (" and saved it" if saved else ", and nobody else has the new one"))
@@ -1116,7 +1118,7 @@ class RigLink(LinkService):
             self.carrier.close()
 
     def tick(self, now, machine):
-        if (self.ready or self.recover()) and not self.copied and self.store.role() != "standalone":
+        if (self.ready or self.recover()) and (self.copied or self.store.role() != "standalone"):
             self.moves.tick(now, machine)
 
     def woke(self):
@@ -1578,7 +1580,8 @@ class Rig:
         - the authority found a fault, whoever caught its exception;
         - a sign-in that works is usable on two Macs;
         - a Mac that gave a sign-in away can still use it, before the other Mac has it;
-        - a Mac has an account in use with a login that is used up, while another Mac has the one that works;
+        - a Mac has an account in use with a login that is used up, while another Mac has the one that works (unless a
+          session on a copied Mac used it up);
         - an account's saved record has another account's login;
         - an account is lost: AccountDeck had a login of it that works, and has none any more (`_look_for_losses`).
         Names the account, the places and the last steps. But for a loss it passes over the sign-ins in `excused`."""
@@ -1592,7 +1595,8 @@ class Rig:
             holders = {one.mac for one in copies if one.usable and one.works}
             if len(holders) > 1:
                 self._fail(f"{sign_in} can be used on two Macs", copies)
-            behind = {one.mac for one in copies if one.usable and one.kind == "record"} - holders
+            behind = {one.mac for one in copies if one.usable and one.kind == "record"
+                      and one.login > sign_in.untold} - holders
             if holders and behind:
                 self._fail(f"{behind.pop()} goes on with a used-up login of {sign_in}, which {holders.pop()} has now",
                            copies)
