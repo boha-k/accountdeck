@@ -23,6 +23,7 @@ for your problem below. Each entry says what you see and what to do.
 - [No update prompt](#no-update-prompt)
 - [Update… is disabled](#update-is-disabled)
 - [An update was rolled back](#an-update-was-rolled-back)
+- [Linked Macs](#linked-macs)
 - [Reporting a problem](#reporting-a-problem)
 
 ## The health report
@@ -37,7 +38,8 @@ In Terminal:
 It prints one line per check (`OK`, `WARN` or `FAIL`) and, under a line that needs it, what to do. It
 covers the service, the runtime, the database, Claude Code's files and Keychain item, each terminal
 account, auto-switch, Antigravity (`agy`, its Keychain item by its attributes only, the saved accounts),
-notifications, disk space and the last hour's log warnings. It only reads: it changes nothing, shows no
+notifications, disk space and the last hour's log warnings, and on a linked Mac the link: its keys, the relay
+or the folder, the other Macs, moves not yet confirmed and the versions. It only reads: it changes nothing, shows no
 secret and no email address, and works whether AccountDeck is running or not.
 It exits 0 when healthy and 1 when something fails. Add `--json` for the same report as JSON.
 
@@ -234,7 +236,7 @@ What the **Limit Resets** list, the **Use a Limit Reset…** sheet or its report
 | Automatic limit resets stopped | With **Use a limit reset when every terminal account is out** on, a reading taken 10 minutes or more after a reset AccountDeck used by itself still showed that limit out (or what AccountDeck remembered of its last automatic reset could not be read). No further reset is used automatically. Look at the account's usage on claude.ai, then turn the setting off and on in Settings → Auto-Switch to start again. |
 | A limit reset could not be used automatically | Every terminal account was out and the try used nothing; the reason follows, as in "No limit reset was used: …". AccountDeck tries again by itself after 10 minutes, then later each time (an hour at most), and takes another account's reset first after two tries. |
 | Limit reset on …: outcome not known | An automatic use got no answer. As with your own use, the account is read again; until a reading settles it, AccountDeck uses no other limit reset by itself. |
-| Every terminal account is out and no limit reset is used by itself | Check, in this order: the setting, **Switch accounts automatically** and **Read Claude limit resets** are on; every account auto-switch could use shows 97 % or more of its weekly or Fable weekly limit (the account in use: your switch point, if that is higher) in a reading under 15 minutes old (one with room, or one that cannot be read, holds it back, and so does a reading from before a limit reset used on that account or from the 10 minutes after it); no such limit refills by itself within 10 minutes; an account that is out holds a reset its list would let you use now and that refills the limit that is out (a reset that needs a limit reached first shows as usable only after the next hourly read; accounts left out of auto-switch are never reset); the last automatic reset was over an hour ago and a reading has shown its refill; no other action is running. The health report says whether automatic limit resets are on or stopped. |
+| Every terminal account is out and no limit reset is used by itself | Check, in this order: the setting, **Switch accounts automatically** and **Read Claude limit resets** are on; every account auto-switch could use has 3 % or less left of its weekly or Fable weekly limit (the account in use: your switch point, if you set that below 3 % left) in a reading under 15 minutes old (one with room, or one that cannot be read, holds it back, and so does a reading from before a limit reset used on that account or from the 10 minutes after it); no such limit refills by itself within 10 minutes; an account that is out holds a reset its list would let you use now and that refills the limit that is out (a reset that needs a limit reached first shows as usable only after the next hourly read; accounts left out of auto-switch are never reset); the last automatic reset was over an hour ago and a reading has shown its refill; no other action is running. The health report says whether automatic limit resets are on or stopped. |
 
 ## Port 53157 is busy
 
@@ -334,6 +336,39 @@ put the previous version back and exited with status 1. AccountDeck keeps runnin
 data as it was. After a failed health check the message names the logs; when accounts were missing it names
 the snapshot folder in `update-backups/` instead. [UPGRADING.md](UPGRADING.md#rollback) explains what happened
 and how a snapshot can be put back by hand.
+
+## Linked Macs
+
+What AccountDeck can say about [linked Macs](GUIDE.md#linked-macs), and what to do. Mac Studio stands for your Main
+Mac, MacBook Pro for a Linked Mac and Work for an account. The health report on either Mac checks the link too.
+
+| It says | What to do |
+|---|---|
+| That isn't a relay address. … / The relay didn't accept this setup token. … | Setting up the Main Mac: the address is your Worker's own, `https://` and its host with nothing after it, and the setup token is the one you made when you deployed it ([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md)). Nothing was set up. |
+| This invite has expired. Make a new one on Mac Studio. / Mac Studio closed this invite. Make a new one there. | An invite works once, for 15 minutes. Choose **Add a Mac…** on the Main Mac again. |
+| Too many wrong codes. Make a new invite on Mac Studio. … | Five wrong codes end an invite. If you typed the code as the new Mac showed it, the invite was changed on its way: send the new one another way. |
+| The other Mac has not answered this invite yet. … | The Main Mac is still waiting for the new Mac. If the new Mac shows a code and this stays for a minute, the invite may have been changed on its way: cancel it and make a new one. |
+| This Mac was not linked. The Mac that answered doesn't know the code shown here, … / The answer doesn't fit the invite, … | The new Mac stopped, because the invite didn't come from the Mac its code was typed on, or was changed on its way. Nothing about your accounts was sent. Make a new invite on your Main Mac, send it another way, and type the code there. |
+| That isn't the shared folder of this invite: … / Can't use the shared folder. … | Choose the folder the Main Mac links through, where it is on this Mac. If it is still syncing, wait for it and try again. AccountDeck makes no missing folder. |
+| The Main Mac runs a newer AccountDeck. … / Update AccountDeck on MacBook Pro | The two Macs run versions that can't talk. Moves, decks and actions from afar stop and open moves wait until you update the older one; nothing is lost meanwhile. |
+| Can't reach Mac Studio (on a Linked Mac) | The Main Mac is asleep, off or offline, or the relay doesn't answer. The account in use here keeps working; Mac Studio's buttons are off, and giving accounts back and new sign-ins made here wait. Once the Macs reach each other again they settle everything by themselves. |
+| Linked Macs can't reach this Mac: the relay doesn't answer. (on the Main Mac) | The Main Mac works fully on its own meanwhile. The health report says what the relay answered (`link.carrier`). |
+| Mac Studio didn't confirm in time. Look again in a moment. | What you did on a Linked Mac wasn't confirmed within 60 seconds (10 minutes over a shared folder). It may still have run: look at the deck before you do it again. It never runs hours later. |
+| Work's move to MacBook Pro isn't confirmed | The other Mac hasn't answered yet, and neither Mac uses Work until it does. Wake that Mac or open AccountDeck there: the two settle it as soon as they reach each other. If that Mac won't come back, the Mac that gave Work away offers **Forget This Move…** after 24 hours; Work then shows Sign In Again there. |
+| Work's new sign-in is waiting for Mac Studio | It stays sealed on this Mac and goes to the Main Mac when that is back. Don't sign in again. |
+| No account can move here now. … | The reason follows: the Main Mac can't be reached or is busy, Claude's sign-in service isn't answering, no other account is saved, or every other one is in use, out of room, about to lose its sign-in or in need of a new one. |
+| Claude Code sign-ins from Mac Studio didn't work on MacBook Pro | The provider refused the moved sign-in on that Mac. Nothing was lost: Work is still on the Main Mac. No more accounts of that app go to that Mac until you choose **Try Again** in Settings → Macs. |
+| AccountDeck is waiting for the keychain | The login keychain is locked, or macOS is asking for access. Nothing reads, switches, renews or moves a sign-in until it opens ([Keychain access](#macos-asks-for-keychain-access)). |
+| This Mac's link keys are missing | The keychain no longer has this Mac's keys for the link. What is here keeps working, and the Mac sends nothing. On the Main Mac choose **Set Up Again…** in Settings → Macs. On a Linked Mac choose **Link to a Main Mac…** there, with a new invite: the Main Mac then lists it twice, and once the review is done the older entry holds nothing and can be removed. |
+| The relay doesn't know this link any more | The relay answered that it has no such link. Nothing is deleted on any Mac, and every account stays where it is. On the Main Mac choose **Set Up Again…** in Settings → Macs and paste the relay's setup token. A Mac the relay doesn't know any more then has to be unlinked and linked again. |
+| This link was deleted at the relay. … | On the Main Mac choose **Stop Linking…**: it works with Linked Macs left too, and its plan says which accounts they have. Then set up linking again, and on each Linked Mac unlink and link again. |
+| Updates from Mac Studio are slower until … | This Mac has used up its share of the relay's daily requests, so it asks less often until the day ends (UTC). What you do still goes through at once. The free plan's daily limits belong to the whole Cloudflare account ([What the relay costs](GUIDE.md#what-the-relay-costs)). |
+| MacBook Pro hasn't been heard from in 3 days | That Mac holds the accounts named. Open AccountDeck on it. If it is lost, choose **Remove…** for it on the Main Mac, then end its sessions where the providers allow it ([If a Mac is lost](GUIDE.md#if-a-mac-is-lost)). |
+| MacBook Pro added work@example.com | An account that Mac brought waits for you. Accept it on the Main Mac with **Use It Here** or `run.py --link-accept`. If you don't know it, remove that Mac: the accounts it added that you didn't accept go with it. |
+| MacBook Pro says it has Work | That Mac says it holds an account that the Main Mac never lent it, so the Main Mac put its own sign-in away. That is right after the Main Mac was put back from a copy. If it's wrong, remove that Mac: Claude Code sign-ins come back, and a Codex account asks for a new sign-in. |
+| Mac Studio removed this Mac from the link | This Mac works on its own again and keeps what it held. To link it again, make a new invite on the Main Mac. |
+| This AccountDeck was copied from MacBook Pro | The Mac was set up from another one: see [A Mac set up from another one](GUIDE.md#a-mac-set-up-from-another-one). |
+| AccountDeck's data on MacBook Pro was restored from a copy | It was put right before anything used an account: the old sign-ins of accounts that are on another Mac now were put away. An account that changed hands since the copy may ask for a sign-in ([what a restore can't cover](UPGRADING.md#restoring-a-mac-that-is-or-was-linked)). |
 
 ## Reporting a problem
 

@@ -1,7 +1,8 @@
 # Architecture
 
 One page for a new contributor: the pieces, how a usage read and a switch move through them, how
-Antigravity sits apart from both, the rules nothing may break, and where the design notes fit. Working
+Antigravity sits apart from both, how linked Macs share one deck, the rules nothing may break, and where the
+design notes fit. Working
 rules, the test suite and the demo are in [CONTRIBUTING.md](../CONTRIBUTING.md); what the app does for its
 user is in [GUIDE.md](GUIDE.md).
 
@@ -23,6 +24,9 @@ runs read-only.
 | `ad2-agy-usage` | one run of Antigravity's usage command, started by **Refresh Usage** or for the user opening AccountDeck, never on a timer (`agy_accounts.py`) |
 | `ad2-agy-version` | `agy --version` when the user opens AccountDeck or acts on Antigravity, at most once per installed `agy` file during a service run (`agy_accounts.py`) |
 | `ad2-menubar` | the menu bar's content and commands, re-read from the snapshot every 5 s (`platform/menubar.py`) |
+| `ad2-link` | on a linked Mac: the carrier, a long poll of the relay or a look into the shared folder, and the notes that come and go (`link/service.py`) |
+| `ad2-link-act` | on the Main Mac: the actions that Linked Macs ask for, one at a time (`link/service.py`) |
+| `ad2-link-move` | the steps of a sign-in that moves between two Macs, one at a time (`link/moves.py`) |
 | `ad2-update` | the update check: one bodiless HEAD to GitHub every 5 minutes and when the user opens the menu or the dashboard (longer apart after failures), only in an installed copy (`updates.py`) |
 
 A watchdog (`engine.py`, started by `run.py`) restarts the process when the tick loop or every usage
@@ -43,6 +47,7 @@ check hangs.
  |                                switch_codex.py /                       |
  |                                switch_antigravity.py ── operations.py  |
  |  agy ───────── agy_accounts.py (Antigravity: not a provider)           |
+ |  link ──────── link/service.py ── moves.py, deck.py, pairing.py        |
  +----------+-----------------------+-----------------------+------------+
             |                       |                       |
      providers/                 core.py                 procs.py
@@ -55,21 +60,22 @@ check hangs.
 
 | Piece | Files | Role |
 |---|---|---|
-| Entry point | `run.py` | the app, `--serve`, `--demo`, `--doctor`, `--version`, `--set-autostart`, the PC import (`--import-from-pc`, `--move-status`) |
+| Entry point | `run.py` | the app, `--serve`, `--demo`, `--doctor`, `--version`, `--set-autostart`, the PC import (`--import-from-pc`, `--move-status`), the `--link-*` commands (through the running service) |
 | Service and API | `server.py`, `contract.py`, `rules.py`, `fixtures.py` | HTTP on 127.0.0.1 with a session cookie, an Origin check and a strict CSP; the `/api/state` contract and its validator; the display rules (mirrored in `web/js/model.js`); example states |
-| Engine | `engine.py`, `scheduler.py`, `intel.py`, `alerts.py`, `notify.py`, `runway.py`, `pool.py`, `doctor.py`, `diagnostics.py` | the cached state snapshot, the tick loop, the action facade; when to read each account; windows, refills and recommendations; alerts and their delivery; the forecast; the menu bar totals; the health report; the log |
+| Engine | `engine.py`, `scheduler.py`, `intel.py`, `alerts.py`, `notify.py`, `needs.py`, `runway.py`, `pool.py`, `doctor.py`, `diagnostics.py` | the cached state snapshot, the tick loop, the action facade; when to read each account; windows, refills and recommendations; alerts and their delivery, and which Mac shows them; the Needs-you list, built once for the window, the menu and the picker; the forecast; the menu bar totals; the health report; the log |
 | Updates | `updates.py`, `get.sh` | whether a newer release exists (`state.update`), Skip This Version, and Update…, which opens a Terminal window running the installed `get.sh`; the installer then stops and restarts the service by itself |
 | Providers | `providers/claude.py`, `claude_cli.py`, `codex.py`, `http.py`, `status.py`, `chromium_crypto.py`, `errors.py`, `fake.py` | reading usage and identity for Claude Desktop, Claude Code and Codex; one HTTP request with classification; the status pages; Claude Desktop's `Claude Safe Storage` encryption; synthetic providers, and a stand-in for `agy`, for tests and the demo |
 | Accounts | `accounts.py`, `cli_accounts.py` | saving the signed-in account, reading usage, the unsaved signed-in row; terminal vault ownership, passive capture and isolated enrollment |
-| Antigravity | `agy_accounts.py`, `providers/antigravity.py`, `web/js/antigravity.js` | the fourth app, kept apart from the providers ([below](#antigravity)): its saved accounts, usage on request, Add, Sign In Again, Rename, Remove and Recover; `agy`'s Keychain item, its usage answer and where `agy` is installed; its section of the dashboard |
+| Antigravity | `agy_accounts.py`, `providers/antigravity.py` | the fourth app, kept apart from the providers ([below](#antigravity)): its saved accounts, usage on request, Add, Sign In Again, Rename, Remove and Recover; `agy`'s Keychain item, its usage answer and where `agy` is installed |
 | Switching | `switching.py`, `operations.py`, `switch_cli.py`, `cli_locks.py`, `switch_claude.py`, `stop_ladder.py`, `claude_verify.py`, `switch_codex.py`, `switch_antigravity.py` | plan, consent and dispatch shared by all apps; the operation runner; one flow per app |
 | Terminal auto-switch | `cli_policy.py`, `cli_auto.py`, `cli_watch.py` | the decision (pure), acting on it, and reading Claude Code's transcripts for limit errors (read-only) |
 | Limit resets | `resets.py`, `reset_auto.py` | what each account holds, Claude's resets read and the one operation that uses a reset; when a reset is used automatically (off by default, [below](#limit-resets)) |
 | Storage | `core.py`, `config.py` | user-facing errors, atomic writes, the encrypted vault with its generation ring, the SQLite store (schema 2, Antigravity's own table, integrity check, daily backups, restore), write-ahead file transactions, the owner lock; paths, settings and safe mode |
 | Processes | `procs.py`, `platform/libproc.py`, `platform/procs_mac.py`, `activity.py` | process rows, classification and consent, and AccountDeck's own runs of `agy`, each ended at its time limit; read-only libSystem facts; the one place a signal is sent to a program AccountDeck did not start, and the Terminal windows it opens; which of Claude Desktop's Code sessions are working |
-| Platform | `platform/appkit.py`, `menubar.py`, `statusbar_mac.py`, `dashboard_window.py`, `notify_mac.py`, `autostart_mac.py`, `keychain.py`, `credstore.py`, `facts_mac.py`, `locks.py` | the ctypes Objective-C bridge, the menu bar, the WKWebView window, notifications, the LaunchAgent, the Keychain through `/usr/bin/security`, Claude Code's login store, Mac facts |
+| Platform | `platform/appkit.py`, `menubar.py`, `statusbar_mac.py`, `dashboard_window.py`, `notify_mac.py`, `autostart_mac.py`, `keychain.py`, `credstore.py`, `facts_mac.py`, `locks.py`, `idle.py`, `hwid.py` | the ctypes Objective-C bridge, the menu bar, the WKWebView window, notifications, the LaunchAgent, the Keychain through `/usr/bin/security`, Claude Code's login store, Mac facts; the time since the last input (which Mac is in use) and a hash of the hardware id (which tells a copied Mac) |
+| Linked Macs | `link/`, `relay/worker.js` | one deck on several Macs ([below](#linked-macs)): the protocol, sealed notes, the carriers, the link's keychain items and tables, moves, pairing, the deck, the service and its words; the relay the owner deploys |
 | PC import | `move_bundle.py`, `move_import.py`, `web/js/move.js` | reading an `.adeck` bundle from the retired Windows build |
-| Dashboard | `web/index.html`, `web/css/`, `web/js/` | `app.js` polls `/api/state` and renders each module; `format.js` holds the words; `model.js` the rules |
+| Dashboard | `web/index.html`, `web/css/`, `web/js/` | `app.js` follows the state of the Mac you sit at and of the one the picker shows, and draws each part; `copy.js` holds the words, `format.js` the times, `model.js` the rules; `needs.js` words the server's Needs-you list |
 
 ## How a usage read flows
 
@@ -218,7 +224,8 @@ and the `accounts` rows, so none of them can reach it. The state shows it as one
 - **An automatic use.** `reset_auto.py` (the setting `auto_reset`, off by default, and only with
   `cli_autoswitch` and `claude_resets` on) runs on the tick just before auto-switch. `due` (pure) takes the rows
   auto-switch decides on (`cli_auto.inputs`) and says whether every account of the terminal pool is at the bar
-  (97 %; for the account in use the switch point when higher) in its weekly or Fable weekly limit, by readings
+  (3 % or less left, `BAR` = 97 % used; for the account in use the switch point when higher) in its weekly or
+  Fable weekly limit, by readings
   at most 15 minutes old; an unknown reading means no, and that account is read again. A reading that shows an
   account out is unknown too when it was taken before a reset used on that account through AccountDeck
   (`used` in the memory, the user's own included) or under 10 minutes after it, and a limit that refills by
@@ -250,6 +257,45 @@ and the `accounts` rows, so none of them can reach it. The state shows it as one
   `used` and `auto` unread. No table, no vault record; it never reaches the state or
   `/api/settings`.
 
+## Linked Macs
+
+Linking is off until the owner sets it up, and a Mac that is not linked behaves as 2.3: `LinkService`
+(`link/service.py`) is the engine's one handle on the link, and on such a Mac its answers change nothing.
+`link/__init__.py` lists the modules.
+
+- **Roles.** The Main Mac keeps every Claude Code and Codex sign-in, the account list, the shared settings, the
+  readings, the alerts and the limit-reset decisions. A Linked Mac holds a sign-in only while it uses one. Claude
+  Desktop and Antigravity stay each Mac's own. A Mac is in one link at most.
+- **Notes.** The Macs talk only through notes that a carrier keeps: the owner's relay (`relay.py`, HTTPS to the
+  Worker in `relay/`) or a shared folder (`carrier.py`). A carrier keeps one current note per sender, recipient
+  and slot (`ctl`, `deck`, `join`, `welcome`), and a new one replaces the last. Each note is sealed and signed
+  (`crypto.py`: X25519, Ed25519, HKDF-SHA256, AES-256-GCM) and numbered, so a carrier can neither read nor change
+  one, and an old one is dropped. Each note says everything again, so a lost one costs only time.
+- **The deck.** The Main Mac publishes its state as the deck (`deck.py`): at most every 2 seconds while a Linked
+  Mac watches, every 30 otherwise. A Linked Mac shows it as the Main Mac's view beside its own state. What
+  somebody does in that view rides in the Linked Mac's `ctl` as a request, which the Main Mac runs once, with its
+  own plans and checks, or refuses (`route`); one not confirmed within 60 seconds is dropped.
+- **Moves.** A sign-in moves by "freeze, then send; take, then confirm" (`moves.py`). The giver makes its own
+  copy unusable (owner `moved`) before the sign-in leaves, sealed to a one-time key of the receiver. The
+  receiver checks it (a Claude Code sign-in with one renewal), puts it in place, and only then answers. Silence
+  is never an answer: until the two Macs settle a move, or the owner forgets it, neither uses the account. Each
+  step is written in the order vault record, database, ledger item, note, on one thread.
+- **What a copy must not wind back.** The keychain item `AccountDeck2 link ledger` (`keyring.py`) says again,
+  outside the data folder, which sign-ins this Mac gave away and which it holds, with epochs that only grow. It
+  outlives the link. So a data folder put back from a copy finds at its start what it no longer holds, and a Mac
+  set up from another one tells itself apart by a hash of its hardware id (`platform/hwid.py`) and uses none of
+  the sign-ins that came along before its owner decides
+  ([UPGRADING.md](UPGRADING.md#restoring-a-mac-that-is-or-was-linked)).
+- **Pairing.** `pairing.py`: the invite (a secret for 15 minutes), the code that the new Mac shows and the owner
+  types on the Main Mac, and the review of what linking does with the new Mac's own sign-ins (`merge.py`), before
+  which nothing changes there. An account that a Linked Mac adds waits for the owner at the Main Mac
+  (`link-accept`, which never runs for a request from another Mac).
+- **Notifications.** The Main Mac gives each of its alerts to one Mac, the one used last (`notify.Router`, with
+  `platform/idle.py`), so an alert is shown once.
+- **Tests.** `tests/link_rig.py` links two or three Macs, each the real engine on a synthetic home, and checks
+  after every step that no two hold a usable copy of one sign-in. `link/fake_relay.py` passes the same
+  conformance items as the Worker (`tests/test_link_relay.py`).
+
 ## Rules nothing may break
 
 These hold across every change (`AGENTS.md` keeps the full list):
@@ -264,15 +310,18 @@ These hold across every change (`AGENTS.md` keeps the full list):
   Python runtime therefore never changes who may read the vault key.
 - No token, cookie, key, email or secret-bearing URL is printed or logged by AccountDeck. `agy`'s own
   log of a usage read (`logs/agy-usage.log`, readable only by the user) can name the email address.
-- No telemetry. Besides Claude's and OpenAI's endpoints and their status pages, the only request is the
-  update check, from an installed copy only and off with the `update_check` setting: every 5 minutes and
-  when the user opens the menu or the dashboard, one HEAD of `github.com/<REPO>/releases/latest` with no body
-  either way and nothing in it but the version in the User-Agent (longer apart after checks that fail, up to
-  an hour, or GitHub's Retry-After up to 6 hours), and GitHub's API only when that answer cannot be read, at
-  most once a day. It runs on its own thread, so it can never fail or delay a tick, a read, a switch, the
-  menu or the page, and of GitHub's answer only a checked version is kept. A check that found nothing new
-  writes nothing to the database. Antigravity's usage comes from running the user's own `agy`, which talks
-  to Google itself; AccountDeck sends Google nothing.
+- No telemetry. Besides Claude's and OpenAI's endpoints and their status pages, and on a linked Mac the owner's
+  own relay, the only request is the update check, from an installed copy only and off with the `update_check`
+  setting: every 5 minutes and when the user opens the menu or the dashboard, one HEAD of
+  `github.com/<REPO>/releases/latest` with no body either way and nothing in it but the version in the
+  User-Agent (longer apart after checks that fail, up to an hour, or GitHub's Retry-After up to 6 hours), and
+  GitHub's API only when that answer cannot be read, at most once a day. It runs on its own thread, so it can
+  never fail or delay a tick, a read, a switch, the menu or the page, and of GitHub's answer only a checked
+  version is kept. A check that found nothing new writes nothing to the database. Antigravity's usage comes from
+  running the user's own `agy`, which talks to Google itself; AccountDeck sends Google nothing.
+- At most one Mac holds a usable copy of a Claude Code or Codex sign-in at any moment. A giver makes its own copy
+  unusable before the sign-in leaves, an answer counts only when it is authentic and fresh, and a clock decides
+  no order of notes and no holder. AccountDeck ends no sign-in at a provider.
 - Nothing automatic reaches Antigravity: no switch by itself and no usage read in the background. A running
   `agy` is never stopped, moved or signed out, AccountDeck ends only its own runs of `agy`, and nothing under
   `~/.gemini/` is written.
@@ -280,8 +329,9 @@ These hold across every change (`AGENTS.md` keeps the full list):
   processes, the network outside registered loopback test servers and the live service.
 - The names, paths and formats an existing install depends on are frozen: the app name and bundle id,
   the support folder, the vault key's Keychain service and account, the vault record format, the
-  database schema and the service port, and from 2.2.0 Antigravity's table, record names and settings,
-  which stay apart from everything an older build reads. [UPGRADING.md](UPGRADING.md#for-contributors)
+  database schema and the service port, from 2.2.0 Antigravity's table, record names and settings, and
+  from 2.4.0 the link's keychain items, tables and record names, all of which stay apart from everything an
+  older build reads. [UPGRADING.md](UPGRADING.md#for-contributors)
   lists them and the tests that guard them.
 
 ## The design notes in `docs/mac/`
@@ -291,4 +341,5 @@ are a historical record, not a description of the current app: where they and th
 is right. They are still useful for the why: the Keychain and process facts behind `platform/`, the
 provider formats behind `providers/`, and the import contract. Code comments cite their sections (for
 example `docs/mac/PLATFORM-MAC.md §8`); a bare `PLAN §…` points to the original design plan of the
-Windows build, which is not part of this repository.
+Windows build, which is not part of this repository. Nor are the 2.4 specification and design of linked Macs
+and the dashboard, which a bare `SPEC §…` or `DESIGN §…` names.

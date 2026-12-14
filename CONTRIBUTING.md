@@ -40,15 +40,14 @@ ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m unittest discover -s tests -t .   # the t
 "$PY" -E -s tools/menubar_preview.py --scenario typical                  # the real menu bar item on demo data
 ```
 
-`tools/check.sh` runs lint, the unit tests in safe mode, a syntax check of the shell scripts, the
-dashboard's JavaScript and the workflow files, every demo scenario's state against the contract, and the
+`tools/check.sh` runs lint, the unit tests in safe mode, a syntax check of the shell scripts, the dashboard's
+JavaScript, the relay Worker and the workflow files, every demo scenario's state against the contract, and the
 shape of the `run.py --doctor` report. The JavaScript check uses `node` when it is on your `PATH`, else the
 JavaScriptCore shell macOS has, and the workflow check needs `ruby` (macOS has one); without them, check.sh
-reports that part as skipped (CI runs both). It
-also checks that older releases can still open data this build used (see below) when their builds are at
-hand; 2.0.0 and 2.1.0 were released before this repository's history begins, so in a clone of it check.sh
-checks the available public releases and skips those two old builds. Extra arguments go to `unittest`, for example
-`bash tools/check.sh -k test_vault`.
+reports that part as skipped (CI runs both). It also checks that older releases can still open data this build
+used (see below) when their builds are at hand; 2.0.0 and 2.1.0 were released before this repository's history
+begins, so in a clone of it check.sh checks the available public releases and skips those two old builds.
+Extra arguments go to `unittest`, for example `bash tools/check.sh -k test_vault`.
 
 Pull requests also run `tools/upgrade_test.sh` (old versions installed and updated in a temporary folder) and
 `tools/mac_package_test.sh` (the release package installs and `get.sh` installs it). Both install under a
@@ -56,8 +55,9 @@ temporary prefix, never over your own AccountDeck; the comment at the top of eac
 
 Demo scenarios include `typical`, `terminal`, `ultra`, `mixed`, `runway`, `resets-soon`, `outage`, `fifty`,
 `first-run`, `update-available` (the update prompt, with a stand-in for GitHub), `antigravity` (a running `agy`,
-an unsaved sign-in and one needing a new sign-in) and `antigravity-recover` (a switch waiting for Recover);
-`accountdeck/fixtures.py` lists them all. A demo runs the real service on synthetic accounts in a temporary
+an unsaved sign-in and one needing a new sign-in), `antigravity-recover` (a switch waiting for Recover) and
+the `link-*` scenarios, each Mac's view of a link (`link-main`, `link-linked`, `link-merge`, `link-copied` and
+more); `accountdeck/fixtures.py` lists them all. A demo runs the real service on synthetic accounts in a temporary
 folder; its `agy` is a stand-in too.
 
 ## Safety rules
@@ -75,7 +75,13 @@ folder; its `agy` is a stand-in too.
   keychain and real processes.
 - **Never install over your own AccountDeck to test a change.** Run `install.sh`, `uninstall.sh` and `get.sh`
   with `--prefix DIR` or `--dry-run` while developing. `install.sh --prefix DIR` installs below `DIR` and
-  never opens the app (it implies `--no-launch`), which is what makes it safe for testing.
+  never opens the app (it implies `--no-launch`), which is what makes it safe for testing. No shell runs text
+  taken out of these scripts; `tools/upgrade/lock_check.py` is the one exception, and AGENTS.md says why it is
+  safe.
+- **Never link a real Mac or use a real relay while developing.** Tests use `link/fake_relay.py` on a loopback
+  port (safe mode refuses every other host) or an in-memory carrier, and temporary keychains instead of the
+  `AccountDeck2 link` items in your login keychain. No test or script deploys the relay: each owner deploys
+  their own, on their own Cloudflare account ([relay/README.md](relay/README.md)).
 - **Never print tokens, cookies or secret-bearing URLs**, in code, logs, tests, issues or pull requests. The
   dashboard URL carries a session token after `#token=`.
 - **No new runtime packages.** Python 3.14 and `cryptography` only; the dashboard has no build step and loads
@@ -115,6 +121,19 @@ record. Its names are frozen in the same way from the release that ships them (2
 | App id | `antigravity`: the app's name in the state and the API. The vault records above carry no app id; their names tell them apart |
 | Settings | `agy_usage_on_open`, `agy_notice_seen` |
 
+Linked Macs keep what says which Mac has which sign-in. Its names are frozen in the same way from 2.4.0: a later
+build that read any of it differently could let two Macs use one sign-in, or take every Mac for a copy of itself.
+
+| What | Value |
+|---|---|
+| Keychain items | services `AccountDeck2 link` (this Mac's link keys) and `AccountDeck2 link ledger` (what a data folder put back from a copy must not wind back), account as the vault key's |
+| Tables | `link_meta`, `link_peers`, `link_accounts` and `link_moves` in `accounts.sqlite3` (still schema 2), their columns as `link/store.py` creates them |
+| Vault records | `link-out-<move id>`, `link-in-<move id>`, `link-retired-<name>`, `link-otk-<id>`, `link-epoch-<account id>` |
+| Keys in records | `link_epoch` in a Claude Code sign-in's record (for Codex the record `link-epoch-<id>`), `touched` in it, which `cli-live`'s `"v": 2` vouches for, and `link_move` in a `transaction-` record that belongs to a move |
+| Account flags | `copied`, the mark of an account that came along with a copied Mac |
+| Data folder | the file `link-sync`, which `core.full_sync` writes |
+| Hardware hash | sha256 of `AD2 link hw v1` and the Mac's hardware UUID (`platform/hwid.py`), in both Keychain items |
+
 An installed copy can update itself only because its own `get.sh` finds each new release where it expects it.
 These are frozen in the same way:
 
@@ -130,26 +149,28 @@ hold the promise:
 
 - `tests/test_data_compat.py`: a data folder saved by each released version (`tests/fixtures/`, made by
   `tests/fixtures/make_baseline_data.py`) loads in this build with every account, secret, setting and import
-  record, and the schema stays as it was but for Antigravity's table, added after a backup. In reverse,
-  the old builds named by `ACCOUNTDECK_BASELINES` (checkouts, `:`-separated; `tools/check.sh` makes them from
-  the tags `v2.0.0`, `v2.1.0` and `v2.2.0` where a checkout has them; the first two releases
-  predate this repository's history) still open the folder after this build used it, with every kind of
-  Antigravity data in it. Pre-2.2 builds leave that data alone; newer builds preserve its saved sign-ins
-  while recovering any unfinished operations, which is what a rollback needs.
+  record, and the schema stays as it was but for Antigravity's table and the link's tables, added after a
+  backup. In reverse, the old builds named by `ACCOUNTDECK_BASELINES` (checkouts, `:`-separated;
+  `tools/check.sh` makes them from the tags `v2.0.0` to `v2.3.0` where a checkout has them; the first two
+  releases predate this repository's history) still open the folder after this build used it, with every kind
+  of Antigravity data and of linked Macs' data in it. Pre-2.2 builds leave Antigravity's data alone, newer ones
+  preserve its saved sign-ins while recovering any unfinished operations, and every old build leaves the
+  link's tables alone and uses no sign-in that another Mac has: what a rollback needs.
 - A frozen-identifiers test: the values above that live in code, with a message that says what changing one
   costs.
 - `tools/upgrade_test.sh`: each old version installed with saved data, this build installed over it, then the
   data files must be unchanged byte for byte and every account and secret readable; an unhealthy update must
   roll back with the data untouched, an update that loses a saved account or sign-in (an Antigravity one
-  included) must roll back too, and a downgrade must be refused.
+  included) must roll back too, a downgrade must be refused, and an update of a linked Mac must go through
+  while a sign-in moves to another Mac.
 
 When a release starts writing something new to the data folder, add a data fixture for it, made with that
-release's own code once its tag is pushed. For 2.2.0, the first release with Antigravity's data, the recipe is
-ready:
+release's own code once its tag is pushed. `tests/fixtures/make_baseline_data.py` has a recipe for each release
+up to 2.3.0; 2.4.0, the first release with linked Macs' data, needs one beside `build_2_3`. Then, for example:
 
 ```sh
-mkdir /tmp/ad-2.2.0 && git archive v2.2.0 | tar -x -C /tmp/ad-2.2.0
-ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s tests/fixtures/make_baseline_data.py /tmp/ad-2.2.0   # writes tests/fixtures/baseline-data-2.2.0.zip
+mkdir /tmp/ad-2.4.0 && git archive v2.4.0 | tar -x -C /tmp/ad-2.4.0
+ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s tests/fixtures/make_baseline_data.py /tmp/ad-2.4.0   # writes tests/fixtures/baseline-data-2.4.0.zip
 ```
 
 Then add the release to `RELEASES` in `tests/test_data_compat.py`, to the old builds `tools/check.sh` makes from

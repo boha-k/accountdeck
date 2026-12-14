@@ -98,14 +98,16 @@ you can afford to sign in to again.
   saved account still there, and `update-backups/` holds a snapshot readable only by you (folder 0700).
   `get.sh --check` exits 0 afterwards.
 - **Update prompt** (once a release newer than the installed one is published): within 5 minutes, or at once
-  when you open the menu bar menu or the dashboard (or choose **Check Now** in Settings → About), the
-  dashboard shows "AccountDeck X is available. You have Y.", the menu bar menu shows **Update to X…**, and one
+  when you open the menu bar menu or the dashboard (or choose **Check Now** in Settings → About), the dashboard
+  shows "AccountDeck X is available. You have Y.", the menu bar menu shows **Update to X…**, and one
   notification arrives (it waits for the end of quiet hours). **What's New** opens that release's page in the
   browser; **Skip This Version** hides it until a later version or **Check Now**. **Update…** with no switch
   running: the confirmation, then a Terminal window running `get.sh --version X` that ends with "All N saved
-  accounts are still here" (or "The saved account is still here"), and the new version in the dashboard footer
-  once you open it again. With **Check for updates automatically** off, the log gets no `update.checked` or
-  `update.check_failed` line. While nothing changes, a running copy adds no `update.` line to the log.
+  accounts are still here" (or "The saved account is still here"; on a linked Mac whose sign-in went to another
+  Mac meanwhile, followed by "(1 more, whose sign-in is on another Mac, is no longer listed here)"), and the new
+  version in the dashboard footer once you open it again. With **Check for updates automatically** off, the log
+  gets no `update.checked` or `update.check_failed` line. While nothing changes, a running copy adds no
+  `update.` line to the log.
 - **After an update:** `run.py --doctor` exits 0 and the dashboard footer names the installed build; every
   terminal account reads **Ultra**, **Max** or **Pro** as on claude.ai; an Ultra account without a 5-hour
   limit shows none; nothing shows a codename such as "Iguana necktie".

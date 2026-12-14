@@ -642,8 +642,8 @@ last deck can stay in that Mac's backups.
 
 **Stop Linking…** on the Main Mac, once no Linked Mac is left, deletes the link from the relay or the folder; every
 account stays. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac: choose
-**Set Up the Relay Again**. If the link was deleted there for good, Stop Linking works with Linked Macs left too, and
-its plan says which accounts they have.
+**Set Up Again…** there and paste the relay's setup token. If the link was deleted there for good, Stop Linking works
+with Linked Macs left too, and its plan says which accounts they have.
 
 A move that isn't confirmed after 2 minutes says so, and neither Mac uses the sign-in meanwhile. After 24 hours the Mac
 that gave the account away offers **Forget This Move…**: the account then shows Sign In Again there, and if the other
