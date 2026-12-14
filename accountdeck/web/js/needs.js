@@ -53,6 +53,13 @@
 
   const app = (item) => AD.copy.app[item.provider] || null;
 
+  /** Whether the Mac you sit at added this account: its row's `brought.mac` is a Mac's ref, set against this Mac's own,
+   * never a name. */
+  function broughtHere(provider, id, ctx) {
+    const row = ctx.state && AD.model.accounts(provider, ctx.state).find((one) => one.id === id);
+    return !!(row && row.brought && ctx.me.ref && row.brought.mac === ctx.me.ref);
+  }
+
   // One incident can be about both Claude apps.
   function hit({ args, provider }) {
     const apps = args.providers && args.providers.length ? args.providers : [provider];
@@ -124,8 +131,10 @@
       const values = { ...args, names: together(args.labels) };
       return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedOne, N.claimedMany), values)];
     },
-    // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose.
-    added: ({ args }) => [t(N.addedTitle, { mac: args.mac || N.someMac, email: args.email || N.someAccount }), tell(args.mac ? N.addedDetail : N.addedDetailAlone, args)],
+    // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose. Read on
+    // the Mac that added it, the detail is only what the Add sheet said there (DESIGN §0 point 22): its buttons are off.
+    added: ({ args, provider, account }, ctx) => [t(N.addedTitle, { mac: args.mac || N.someMac, email: args.email || N.someAccount }),
+      broughtHere(provider, account, ctx) ? t(AD.copy.signin.addedWaits, { main: ctx.main }) : tell(args.mac ? N.addedDetail : N.addedDetailAlone, args)],
     unusable: (item) => {
       const { from: main, to: mac, label } = item.args;
       return [say(N.unusableTitle, { app: app(item), main, mac }), tell(N.unusableDetail, { label, main })];

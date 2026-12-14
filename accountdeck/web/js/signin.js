@@ -27,6 +27,12 @@
     return found;
   }
 
+  // What the server says of a sign-in saved here, as 2.3 did (cli_accounts.py, switch_codex.py). Any other sentence after
+  // a save on a linked Mac is the link's, about where the sign-in went (SPEC §6.5, DESIGN §0 point 22): it stands for the
+  // page's own "Saved {email}.". link/moves.py has five: DELIVERING, DELIVER_WAITS, HOLDER_HAS_IT, HOLDER_SILENT, ELSEWHERE.
+  const SAVED_HERE = /^(Saved \S+\.|Already saved\b.*|Codex account saved\.)$/;
+  const placed = (text, mine) => !!text && (((mine || {}).link || {}).role || 'standalone') !== 'standalone' && !SAVED_HERE.test(text);
+
   /** The report of a job; its failure is a refusal. */
   async function finished({ op }) {
     const report = op ? await AD.plans.follow(op) : null;
@@ -150,7 +156,8 @@
     const agy = flow.provider === 'antigravity';
     if (now.phase === 'saved' || (now.phase === 'failed' && now.email)) {                   // failed: as somebody else than asked
       const before = flow.known.find((one) => same(one.email, now.email));
-      arrived(flow, { email: now.email, text: agy ? now.message : before ? t(W().savedKnown, { label: before.label }) : t(W().saved, { email: now.email }) });
+      const theirs = agy || (now.phase === 'saved' && placed(now.message, mine));
+      arrived(flow, { email: now.email, text: theirs ? now.message : before ? t(W().savedKnown, { label: before.label }) : t(W().saved, { email: now.email }) });
       return;
     }
     flow.begun = false;
@@ -304,13 +311,14 @@
   // Whose sign-in it was, only the list of accounts can say: a new one is in it, or the one asked for isn't signed out now.
   async function saveCodex(flow) {
     const { plan_id: id } = await plan({ provider: 'codex', purpose: 'finish-login' });
-    await finished(await act('finish-login', { provider: 'codex', plan_id: id, consent: 'now' }));
+    const report = await finished(await act('finish-login', { provider: 'codex', plan_id: id, consent: 'now' }));
     const ctx = AD.app.context;
     const rows = AD.model.accounts('codex', ctx.state);
     const added = rows.find((one) => !flow.known.some((old) => old.id === one.id));
     const asked = current(flow) && rows.find((one) => one.id === current(flow).id);
+    const theirs = report && placed(report.summary, ctx.mine) ? report.summary : null;
     flow.known = rows;
-    arrived(flow, { email: added && added.email, right: !added && !(asked && AD.model.signedOut(asked, ctx)), text: added ? t(W().saved, { email: added.email || added.label }) : W().savedSome });
+    arrived(flow, { email: added && added.email, right: !added && !(asked && AD.model.signedOut(asked, ctx)), text: theirs || (added ? t(W().saved, { email: added.email || added.label }) : W().savedSome) });
     if (flow.end || flow.note) return;
     flow.work = 'starting';
     redraw(flow);

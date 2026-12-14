@@ -190,9 +190,19 @@
 
 .chip:hover { background: var(--fill-hover); }
 
-/* On a row the chip is 20 px so it clears the note below; its target stays 24 px. */
-.row .chip { position: relative; height: 20px; padding: 0 8px; }
-.row .chip::after { position: absolute; inset: -2px 0; content: ""; }
+/* On a row the chip looks 20 px high so it clears the note below, and its own box, the target, is 24 px: a clear border
+   of 2 px all round that its background leaves empty and its margins take back. Inside it is the same 20 px pill, and
+   the focus ring, drawn on that border, stands 2 px off the pill as everywhere else. */
+.row .chip {
+  height: 24px;
+  margin: -2px;
+  padding: 0 8px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background-clip: padding-box;
+}
+
+.row .chip:focus-visible { outline-offset: 0; }
 
 .spinner {
   flex: none;
