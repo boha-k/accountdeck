@@ -108,19 +108,18 @@
   }
 
   function press(sheet, action) {
-    if (sheet.said) {
-      sheet.said = null;
-      redraw();
-    }
+    say(null);
     const done = (result) => { if (result !== false && open === sheet) close(); };
     const result = action.run ? action.run() : null;
     return result && typeof result.then === 'function' ? result.then(done) : done(result);
   }
 
-  /** Say something in the open sheet: good, info, warn or bad. Answers false when no sheet is open (or not `dialog`). */
+  /** Say something in the open sheet: good, info, warn or bad; null takes it away again, as every new try does. Answers
+   * false when no sheet is open (or not `dialog`). */
   function say(text, tone = 'info', dialog = null) {
     if (!open || (dialog && open.node !== dialog)) return false;
-    open.said = { text, tone };
+    if (!text && !open.said) return true;
+    open.said = text ? { text, tone } : null;
     redraw();
     const line = open && open.node.querySelector('[data-key="said"]');
     if (line) line.scrollIntoView({ block: 'nearest' });            // the body of a long sheet scrolls

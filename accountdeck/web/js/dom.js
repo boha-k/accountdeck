@@ -201,6 +201,8 @@
     waits.set(node, state);
     node.setAttribute('aria-busy', 'true');
     if (state.count === 1 && node.matches('.btn')) state.timer = window.setTimeout(() => { state.undo = spin(node); }, SPINNER_AFTER_MS);
+    const sheet = node.closest('dialog');
+    if (sheet) AD.sheet.say(null, null, sheet);                // what it said about the last try
     const settled = () => {
       state.count -= 1;
       if (state.count) return;
