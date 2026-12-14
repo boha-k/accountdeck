@@ -295,12 +295,14 @@ class TakeTests(RestoreTestCase):
                 self.assertEqual((rig.where(work)["on"], laptop.move_state(work)), (["Laptop"], "took"))
                 rig.nothing_lost()
 
-    @unittest.expectedFailure
     def test_its_sign_in_is_placed_before_any_pass(self):
         """§6.11: it goes through R5 up to its transaction during the restore, so the account works from the first
-        moment. Needs Moves.place_restored (reports/P3-restore.md, "Asks")."""
+        moment. Needs Moves.place_restored (reports/P3-restore.md, "Asks"): expected to fail while there is none."""
         rig, _main, laptop, work = self.mid_take("claude_cli")
         self.assertEqual((rig.where(work)["on"], laptop.move_state(work)), (["Laptop"], "took"))
+
+    if not hasattr(moves_module.Moves, "place_restored"):
+        test_its_sign_in_is_placed_before_any_pass = unittest.expectedFailure(test_its_sign_in_is_placed_before_any_pass)
 
 
 class CrashTests(RestoreTestCase):
@@ -326,29 +328,34 @@ class CrashTests(RestoreTestCase):
 
 
 class MergeTests(RestoreTestCase):
+    """A Linked Mac's folder put back while its merge plan runs (§7.4; P3-merge.md, "What no test can catch")."""
     service = LinkService                   # the real one: the rig's leaves out the state, which shows the plan
 
     @staticmethod
     def plan(mac):
         return mac.engine.snapshot()["link"]["merge"]
 
+    def merging(self, provider):
+        """(rig, Laptop, the Laptop's own Work, its Solo): the Laptop came with its own Work, which the Main Mac has too
+        (rule 1: put away here), and Solo (rule 2: it goes to the Main Mac). Its plan waits for the owner."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add(provider, HOME, live=True)
+        main.add(provider, WORK)
+        work, solo = laptop.add(provider, WORK), laptop.add(provider, SOLO)
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        rig.live(SETTLE)
+        return rig, laptop, work, solo
+
     def test_a_database_put_back_while_the_merge_plan_runs(self):
-        """P3-merge.md's walk for the restore (§7.4): the Laptop came with its own Work, which the Main Mac has too
-        (rule 1: put away here), and Solo (rule 2: it goes to the Main Mac). Its database is put back from right after
-        the confirm, once the plan is done. The plan goes on (`running`) and ends; Work, nobody's here (`retired`, not
-        `signin`), asks for nothing, and Solo stays on the Main Mac."""
+        """The database from right after the confirm, put back once the plan is done. The plan goes on (`running`) and
+        ends; Work, nobody's here (`retired`, not `signin`), asks for nothing, and Solo stays on the Main Mac."""
         for provider in APPS:
             with self.subTest(provider=provider):
-                rig = self.rig(moves=Moves)
-                main, laptop = rig.mac("Main"), rig.mac("Laptop")
-                main.add(provider, HOME, live=True)
-                main.add(provider, WORK)
-                work, solo = laptop.add(provider, WORK), laptop.add(provider, SOLO)
-                rig.link(main, laptop)
-                for mac in (main, laptop):
-                    mac.tick()
-                rig.run()
-                rig.live(SETTLE)
+                rig, laptop, work, solo = self.merging(provider)
                 merge.confirm(laptop.link, self.plan(laptop)["rows"])
                 saved = laptop.copy()
                 rig.live(SETTLE + 90)
@@ -359,6 +366,22 @@ class MergeTests(RestoreTestCase):
                 self.assertEqual((self.plan(laptop)["state"], laptop.asks()), ("done", set()))
                 self.assertEqual(([place.partition(":")[0] for place in rig.where(work)["put away"]],
                                   rig.where(solo)["on"]), (["Laptop"], ["Main"]))
+                rig.nothing_lost()
+
+    def test_the_whole_folder_put_back_right_after_the_confirm(self):
+        """The whole folder from before the confirm, put back right after K3 made Solo `adopted` here at a new epoch: the
+        copy's sign-in has no such epoch, and is still Solo's only one. It stays (it got that epoch by K3 alone), the
+        plan is asked again, and Solo goes to the Main Mac."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, laptop, _work, solo = self.merging(provider)
+                saved = laptop.copy()
+                merge.confirm(laptop.link, self.plan(laptop)["rows"])
+                self.put_back(laptop, saved)
+                self.assertEqual((self.plan(laptop)["state"], rig.where(solo)["on"]), ("ready", ["Laptop"]))
+                merge.confirm(laptop.link, self.plan(laptop)["rows"])
+                rig.live(SETTLE + 60)
+                self.assertEqual((self.plan(laptop)["state"], rig.where(solo)["on"]), ("done", ["Main"]))
                 rig.nothing_lost()
 
 

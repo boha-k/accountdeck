@@ -209,6 +209,9 @@ class _Restore:
                 if verdict == "signin" and self.main:   # on a Linked Mac step 4 makes it `retired`: it doesn't ask
                     self.signin.append(row["label"])
             elif verdict in ("here", "old", "signin"):
+                if verdict == "old" and self._adopted_here(row):
+                    verdict = "here"
+                    self.moves.set_epoch(row, self.item.held[self._ref(row)].epoch)
                 if verdict != "here":           # the sign-in isn't this holding's, or nobody's (after a link's end, X3)
                     _drop(self.vault, row)
                 record = self._source(row) if verdict == "here" and not self.copy and not (
@@ -231,6 +234,18 @@ class _Restore:
         if not is_frozen(row) or mark is not None:
             self.rows.update(key, owner="moved", flags=flags)
         _drop(self.vault, row)
+
+    def _adopted_here(self, row):
+        """An `old` row whose sign-in is still this holding's: the item holds the account as `adopted`, from no Mac and
+        by no move (the merge's K3, or `adopt`), and the folder knew it in no link (no link row, or one at epoch 0). It
+        got its epoch here after the copy was made, by that one step, and never changed hands: `old` guards against a
+        sign-in from an earlier holding (§0A A9, A11), which this is not, and deleting it would lose the only copy. It
+        stays, and gets the epoch beside it as K3 wrote it (reports/P3-restore.md, "Questions")."""
+        mark = self.item.held.get(self._ref(row))
+        if mark is None or (mark.status, mark.origin, mark.move) != ("adopted", None, None):
+            return False
+        link = self.store.account(row["provider"], row["identity"])
+        return link is None or not link["epoch"]
 
     def _source(self, row):
         """The record a "here" account without one gets back (§6.11 step 1, §0A A10 point 9): the sign-in was on its way
