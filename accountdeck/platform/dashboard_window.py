@@ -40,6 +40,16 @@ _CREATE_IMP = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
 _TERMINATED_IMP = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)    # v@:@
 
 
+def window_title(mac: str | None) -> str:
+    """"AccountDeck 2 — MacBook Pro": the window names the Mac the owner sits at (DESIGN §11.1)."""
+    return f"{TITLE} — {mac}" if mac else TITLE
+
+
+def _looks(url: str) -> bool:
+    """Whether the address says what the page opens on (a Mac, an item and its button, Settings) after its token."""
+    return "&" in urlsplit(url).fragment
+
+
 def is_dashboard(url: str) -> bool:
     """Whether `url` is AccountDeck's own dashboard (the loopback service), the only page the window shows."""
     parts = urlsplit(url)
@@ -61,6 +71,7 @@ class DashboardWindow:
         self.open_external = open_external
         self.window = self.web = None
         self.origin = None
+        self.mac = None                         # the name of this Mac, in the title
         ctypes.CDLL(WEBKIT)
         if not self.rt.cls("WKWebView"):
             raise OSError("WebKit is not available.")
@@ -92,6 +103,8 @@ class DashboardWindow:
             self._make_web_view()
             self.origin = origin
             self._load(url)
+        elif _looks(url):
+            self._load(url)                     # only its fragment differs: the page hears hashchange, nothing reloads
         self.app.install_main_menu(TITLE)
         self.app.set_regular(True)
         self.app.activate()
@@ -106,7 +119,7 @@ class DashboardWindow:
         if not window:
             raise OSError("The dashboard window could not be made.")
         rt.send(window, "setReleasedWhenClosed:", False, restype=None, argtypes=[ctypes.c_bool])
-        rt.send(window, "setTitle:", rt.string(TITLE), restype=None)
+        rt.send(window, "setTitle:", rt.string(window_title(self.mac)), restype=None)
         rt.send(window, "setContentMinSize:", MIN_SIZE, restype=None, argtypes=[NSSize])
         rt.send(window, "setCollectionBehavior:", FULL_SCREEN_PRIMARY, restype=None, argtypes=[ctypes.c_ulong])
         rt.send(window, "setTabbingMode:", TABBING_DISALLOWED, restype=None, argtypes=[ctypes.c_long])
@@ -115,6 +128,12 @@ class DashboardWindow:
         # After centring: a saved frame (from an earlier run) wins.
         rt.send(window, "setFrameAutosaveName:", rt.string(AUTOSAVE_NAME), restype=ctypes.c_bool)
         self.window = window
+
+    def name(self, mac: str | None) -> None:
+        """The name of the Mac the owner sits at, for the title (main thread)."""
+        self.mac = mac
+        if self.window is not None:
+            self.rt.send(self.window, "setTitle:", self.rt.string(window_title(mac)), restype=None)
 
     def _make_web_view(self) -> None:
         rt = self.rt

@@ -1,0 +1,163 @@
+"""The menu bar's commands go to the Mac whose section they stand in (DESIGN §6.3, SPEC §8.4). A menu line that switched
+the Mac you sit at when it said the Main Mac, or the other way round, would switch the wrong account: these tests press
+the lines of the made-up states every Mac shows, through a fake engine and a fake menu bar, and read what was asked.
+"""
+import os
+import unittest
+
+os.environ["ACCOUNTDECK_SAFE_MODE"] = "1"
+
+from accountdeck import fixtures  # noqa: E402
+from accountdeck.core import DeckError  # noqa: E402
+from accountdeck.platform import menubar  # noqa: E402
+
+NOW = fixtures.BASE_NOW
+
+
+def states(scenario):
+    """(this Mac's state, the Main Mac's view or None), as `engine.snapshot` and `snapshot(main=True)` give them."""
+    own = fixtures.example_state(scenario, NOW)
+    if own["link"]["role"] != "linked":
+        return own, None
+    main = next(mac["ref"] for mac in own["link"]["macs"] if mac["role"] == "main")
+    return own, fixtures.example_state(scenario, NOW, mac=main)
+
+
+def lines(items):
+    """Every line of the menu, submenus included, as (text, item)."""
+    for item in items:
+        yield item.text, item
+        yield from lines(item.submenu)
+
+
+class FakeBar:
+    """The StatusBar seam: an alert is answered by `answer` (the index of the pressed button), and what it showed is kept."""
+
+    hours24 = True
+
+    def __init__(self, answer=0):
+        self.answer, self.prompts = answer, []
+
+    def alert(self, prompt):
+        self.prompts.append(prompt)
+        return self.answer
+
+    def dark(self):
+        return False
+
+    def __getattr__(self, name):       # set_title, set_tooltip, set_image, set_menu, remove
+        return lambda *args, **kwargs: None
+
+
+class FakeEngine:
+    """Plans every switch and records each action with its body."""
+
+    def __init__(self, own, main):
+        self.own, self.main, self.asked, self.pending = own, main, [], None
+        self.clock = lambda: NOW
+
+    def snapshot(self, rev=None, *, main=False):
+        return self.main if main else self.own
+
+    def action(self, name, body):
+        self.asked.append((name, dict(body)))
+        if name == "switch-plan":
+            view = self.main if body.get("mac") else self.own
+            row = next(a for a in view["accounts"] if a["id"] == body["id"])
+            current = next((a for a in view["accounts"] if a["provider"] == row["provider"] and a.get("active")), None)
+            return {"plan": {"plan_id": "pl_1", "provider": row["provider"], "target": {"id": row["id"], "label": row["label"]},
+                             "current": current and {"id": current["id"], "label": current["label"]},
+                             "running": {}, "blockers": [], "warnings": []}}
+        if name in ("switch", "link-borrow", "link-accept"):
+            return {}
+        raise DeckError("Not in this test.", "invalid")
+
+
+def bar_on(scenario, answer=0, change=None):
+    own, main = states(scenario)
+    if change:
+        change(own)
+    engine, bar = FakeEngine(own, main), FakeBar(answer)
+    menu = menubar.MenuBar(engine, bar, sink=None, open_url=lambda url: None, quit=lambda: None)
+    menu._read_state()
+    items, targets = menubar.menu_model(menu.state, NOW, main=menu.main)
+    return menu, engine, bar, items, targets
+
+
+def press(menu, targets, item):
+    menu._command(item.command, targets)
+
+
+class WhichMac(unittest.TestCase):
+    def test_a_switch_in_the_main_macs_section_goes_to_the_main_mac_and_names_it(self):
+        menu, engine, bar, items, targets = bar_on("link-linked")
+        main = next(mac for mac in menu.state["link"]["macs"] if mac["role"] == "main")
+        studio = next(item for _, item in lines(items) if item.text.startswith(f"Switch {main['name']}’s Terminals To"))
+        start = items.index(next(i for i in items if i.header and i.text.startswith(main["name"])))
+        ours = next(i for i in items[start:] if i.submenu and i.text.startswith("Claude Code"))
+        entry = next(e for e in ours.submenu if e.command and not e.checked)
+        self.assertIn(studio, ours.submenu)
+        press(menu, targets, entry)
+        asked = [(name, body.get("mac")) for name, body in engine.asked]
+        self.assertEqual(asked, [("switch-plan", main["ref"]), ("switch", main["ref"])])
+        self.assertTrue(bar.prompts[0].title.startswith(f"Switch {main['name']}’s terminals to "), bar.prompts[0].title)
+        self.assertEqual(bar.prompts[0].buttons[0], ("now", f"Switch on {main['name']}"))
+
+    def test_a_switch_in_this_macs_section_borrows_here_and_never_switches_the_main_mac(self):
+        menu, engine, bar, items, targets = bar_on("link-linked")
+        me = menu.state["link"]["this_mac"]["name"]
+        start = items.index(next(i for i in items if i.header and i.text.startswith(f"{me} · This Mac")))
+        ours = next(i for i in items[start:] if i.submenu and i.text.startswith("Claude Code"))
+        entry = next(e for e in ours.submenu if e.command and not e.checked and not e.text.startswith(("Give Back", "Keep")))
+        press(menu, targets, entry)
+        self.assertEqual([name for name, _ in engine.asked], ["link-borrow"])
+        self.assertNotIn("mac", engine.asked[0][1])
+        self.assertTrue(bar.prompts[0].title.startswith(f"Switch {me}’s terminals to "), bar.prompts[0].title)
+
+    def test_cancel_asks_nothing(self):
+        menu, engine, bar, items, targets = bar_on("link-linked", answer=1)      # the second button: Cancel
+        start = next(n for n, i in enumerate(items) if i.header)
+        ours = next(i for i in items[start:] if i.submenu and i.text.startswith("Claude Code"))
+        press(menu, targets, next(e for e in ours.submenu if e.command and not e.checked))
+        self.assertEqual([name for name, _ in engine.asked], ["switch-plan"])
+
+    def test_nothing_of_the_main_mac_is_offered_while_requests_cant_go(self):
+        for scenario in ("link-offline", "link-update-linked"):
+            with self.subTest(scenario):
+                _menu, _engine, _bar, items, targets = bar_on(scenario)
+                remote = [args for kind, args in targets.values() if args.get("mac")]
+                self.assertEqual([args for args in remote if args.get("name") or args.get("id")], [])
+
+    def test_a_copied_mac_offers_both_ways_out_or_neither(self):
+        _menu, _engine, _bar, items, _targets = bar_on("link-copied")
+        texts = [text for text, _ in lines(items)]
+        both = [text for text in texts if text.startswith(("Use ", "Link to a Main Mac"))]
+        self.assertEqual(len(both), 2, texts)
+
+
+    def test_an_account_another_mac_added_is_offered_by_its_email_with_its_remove_or_not_at_all(self):
+        def waiting(email):
+            def change(own):
+                account = next(a for a in own["accounts"] if a["provider"] == "codex")
+                ids, where = {"provider": "codex", "ids": [account["id"]]}, "there"
+                own["needs"]["items"].insert(0, {
+                    "key": f"added:codex:{account['id']}", "kind": "added", "level": "warn", "provider": "codex", "account": account["id"],
+                    "args": {"mac": "MacBook Pro", "email": email, "label": account["label"], "main": "Mac Studio", "at": None},
+                    "actions": [{"id": "accept", "type": "action", "name": "link-accept", "args": ids, "where": where, "primary": False},
+                                {"id": "remove", "type": "sheet", "name": "remove", "args": {"provider": "codex", "id": account["id"]},
+                                 "where": where, "primary": False}]})
+                own["needs"]["count"] += 1
+            return change
+
+        menu, engine, _bar, items, targets = bar_on("link-main", change=waiting("delta@example.test"))
+        offered = {text: item for text, item in lines(items) if "delta@example.test" in text}
+        self.assertEqual(sorted(offered), ["Remove delta@example.test (Codex)…", "Use delta@example.test Here (Codex)"])
+        press(menu, targets, offered["Use delta@example.test Here (Codex)"])
+        account = next(a for a in menu.state["accounts"] if a["provider"] == "codex")
+        self.assertEqual(engine.asked, [("link-accept", {"provider": "codex", "ids": [account["id"]]})])
+        _menu, _engine, _bar, items, _targets = bar_on("link-main", change=waiting(None))
+        self.assertEqual([text for text, _ in lines(items) if text.startswith(("Use ", "Remove "))], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
