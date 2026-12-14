@@ -2733,17 +2733,41 @@ class Moves:
         came with a folder put back by hand is never saved here: it is put away (§0A A16), and one that T6 made of a
         put-away sign-in with the mark stays where it lay. One that T6 made of any other takes that `link-retired` with
         it, right after its record is saved (§6.14, N58), and comes back as T7 brings one: the retire that put it away
-        gave it to no other Mac, so `left` doesn't hold it (P8-5)."""
+        gave it to no other Mac, so `left` doesn't hold it (P8-5).
+
+        A sign-in that came back into the row by a declined give is replaced whatever a renewal since did to it (§6.5,
+        P8-1): the owner made the new one on purpose while the account was away, and the Laptop's question to Claude
+        (`_whose_fault`) renews the one that came back. That one is put away first while it works, as `_keep_out`
+        puts away what isn't in the row (§0A A27 point 1). Only a newer version of this very sign-in stays (`older`,
+        §0A A24 point 3)."""
         provider, identity, key = move["provider"], move["identity"], None
         if out.get("rebuilt") and not out.get("retired"):
             self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
         elif not out.get("rebuilt"):
-            key = self._sign_in_here(provider, out["record"], later=True, back=bool(out.get("retired")))
+            row = self.rows.find(provider, identity)
+            back = self._came_back(provider, row, _fingerprint(provider, out["record"]), move["created"])
+            if back is not None and self._works(row):
+                self._put_away(back["id"], provider, identity, self._record(row["id"]))
+            key = self._sign_in_here(provider, out["record"], later=back is None, back=bool(out.get("retired")))
             if out.get("retired") and _fingerprint(provider, self._record(key)) == _fingerprint(provider, out["record"]):
                 self.vault.remove(RETIRED + out["retired"])     # T6 made it of that one, which is in its row now (N58)
         self._end_delivery(move)
         self._changed()
         return {"kept": key}
+
+    def _came_back(self, provider, row, fp, since):
+        """The give of this Mac's that was declined at `since` or later and whose sign-in the row's record holds, also
+        after a renewal; None when the record holds none of those, or holds the sign-in `fp` itself or a newer version
+        of it."""
+        held = _fingerprint(provider, row and self._record(row["id"]))
+        if held is None:
+            return None
+        known = {held, *self._older(provider, row["id"], held)}
+        if fp in known:
+            return None
+        return next((move for move in reversed(self.store.moves()) if move["side"] == "giver" and move["kind"] in (
+            "lend", "return") and move["state"] == "returned" and move["closed"] >= since and (
+            move["provider"], move["identity"]) == (provider, row["identity"]) and move["fingerprint"] in known), None)
 
     def _to_itself(self, move, out, row):
         """The Main Mac's own sign-in of an account it doesn't hold (§6.5, §0A A11). The Mac that has the account is

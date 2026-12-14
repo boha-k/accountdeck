@@ -1075,6 +1075,48 @@ class DeliveryDeclinedTests(DeliverTestCase):
                 rig.nothing_lost()
 
 
+class BesideADeclinedReturnTests(TwoMacsTestCase):
+    """§6.5 and §0A A10 (P8-1): a sign-in made on the Laptop while its return of the account is open waits as a
+    delivery; the Main Mac declines the return, and the Laptop has the account back."""
+
+    def beside(self, provider="claude_cli"):
+        """(rig, Main, Laptop, Work, the new sign-in): the Main Mac declines `unusable`, as its look at the sign-in that
+        went back is refused there, while the Laptop's works."""
+        rig, main, laptop, work = self.two_macs(provider)
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        main.stop()
+        self.assertIn("move", rig.give_back(work))
+        rig.run()
+        again = laptop.sign_in(WORK, provider=provider)
+        for _ in range(3):
+            laptop.tick()
+        self.assertEqual([move["state"] for move in laptop.tables().moves if move["kind"] == "deliver"], ["freezing"])
+        rig.authority.refuse(work.identity, "Main")
+        main.start()
+        for _ in range(4):
+            rig.run()
+            for mac in (main, laptop):
+                mac.tick()
+        return rig, main, laptop, work, again
+
+    def test_the_new_sign_in_replaces_the_one_that_came_back(self):
+        """Whatever the Laptop's question to Claude (whose fault, §7.2) did to the one that came back: renewed there, it
+        looked newer, and the new one was dropped. Now the new one is in the record, the one that came back is put
+        away while it works (§0A A27 point 1), and the Main Mac is marked as the decline says (Claude Code)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, again = self.beside(provider)
+                self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                                 [("lend", "took"), ("return", "returned"), ("deliver", "aborted")])
+                self.assertEqual((rig.where(again)["on"], [place.partition(":")[0] for place in rig.where(work)[
+                    "put away"]]), (["Laptop"], ["Laptop"]))
+                marked = laptop.link.store.peer(main.id)["info"].get("unusable") or {}
+                self.assertEqual(provider in marked, provider == "claude_cli")
+                rig.nothing_lost()
+
+
 class DeliverMoreTests(DeliverTestCase):
     def beside_a_return(self):
         """(rig, Main, Laptop, Work's SignIn): the Laptop borrowed Work and gives it back while the Main Mac is away, so

@@ -424,7 +424,6 @@ class S4Tests(ScenarioTestCase):
         self.assertTrue(self.holds(laptop, work, again))
         rig.nothing_lost(work)
 
-    @unittest.expectedFailure
     def test_s4_made_while_a_return_is_open_which_is_declined_claude_code(self):
         """Finding P8-1 (the moves): the same for Claude Code. The new sign-in is dropped: `_close` → `_react` →
         `_whose_fault` renews the sign-in that came back (`cli.renew_now`), so it looks newer than the new one, the
