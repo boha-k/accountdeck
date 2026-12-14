@@ -31,12 +31,12 @@
     const one = account(provider, id, state);
     if (!one) return false;
     const [S, W] = [AD.copy.sheet, AD.copy.remove];
-    // An AccountDeck without remove-plan refuses the name; on this Mac it removes without one.
+    // An AccountDeck without remove-plan refuses the name; on this Mac it removes without one, and still refuses what it can't.
     const ask = async () => {
       try {
         return (await action('remove-plan', { id })).plan;
       } catch (error) {
-        if (error.code !== 'invalid' || away) throw error;
+        if (away || !['invalid', 'unsupported'].includes(error.code)) throw error;
         return { effects: [W.effect], blockers: [] };
       }
     };

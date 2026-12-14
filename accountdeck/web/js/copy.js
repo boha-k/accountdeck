@@ -267,6 +267,7 @@
       removedHere: 'This Mac was removed from the link',
       copiedTitle: 'This AccountDeck was copied from {mac}',
       copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
+      stillSignedIn: '{app} is still signed in with a sign-in that came along.',
       useHere: 'Use Them Here…',
       claimedTitle: '{mac} says it has {names}',
       claimedOne: '{main} put its own sign-in for it away. If that’s wrong, remove {mac} in Settings › Macs.',
