@@ -11,35 +11,16 @@ from accountdeck.core import DeckError
 from accountdeck.link import copied, merge
 from accountdeck.link.keyring import came_along
 from accountdeck.link.moves import Moves
+from accountdeck.link.service import LinkService
 from accountdeck.platform.credstore import SERVICE
 
 WORK, HOME, CODEX = "work@example.test", "home@example.test", "codex@example.test"
 
 
 class AskedMoves(Moves):
-    """Moves with what reports/P3-copied.md asks of moves.py, until it is there: a copied Mac's moves have started once
-    F1 and F2 are done, its pass is that of a Mac without a link, and a start that finds Use Them Here `decided` but no
-    copy any more finishes C4 and then starts, as a Mac without a link does. `end_rows` stands in for the moves
-    engineer's, which a copied Mac's join calls."""
-
-    def freeze_copy(self, standing):
-        super().freeze_copy(standing)
-        self.started = True
-
-    def _pass(self, machine):
-        if self.service.keyring.copied(self.store):
-            self._passing = False
-            if self.started and not self.engine.stopping.is_set():
-                self._try(copied.tick, self, machine)
-            return
-        super()._pass(machine)
-
-    def finish_leaving(self):
-        if (self.store.meta("copied") or {}).get("decided"):
-            copied.finish_use(self)
-            self.started = self.store.role() == "standalone"        # a Mac without a link: its pass does C5
-            return
-        super().finish_leaving()
+    """The real Moves, with the one thing reports/P3-copied.md still asks of moves.py and a copied Mac's join needs: ask
+    5, `end_rows(copied=True)`, which Pairing._start_link calls when the copy joins. Until it is there it does nothing
+    here."""
 
     def end_rows(self, *, copied=False):
         pass
@@ -47,8 +28,8 @@ class AskedMoves(Moves):
 
 class CopiedLink(RigLink):
     """RigLink, with what link/service.py does around a copied Mac and RigLink leaves out: a start that finds rows with
-    the mark and no `link_meta.copied` does J3 first (`_recover`), and nothing of a login in a frozen row is adopted
-    while this Mac is a copy (`frozen_live`)."""
+    the mark and no `link_meta.copied` does J3 first (`_recover`), and the mirror's `frozen_live` is the service's own
+    while this Mac is a copy, so that the service's ask 8 reaches these tests once it is in."""
 
     def recover(self):
         standing = self.standing()
@@ -61,7 +42,9 @@ class CopiedLink(RigLink):
         return super().recover()
 
     def frozen_live(self, live):
-        if not self.copied:
+        if self.copied:
+            LinkService.frozen_live(self, live)
+        else:
             super().frozen_live(live)
 
 
@@ -496,11 +479,13 @@ class ByHandTests(CopiedTestCase):
         return rig, laptop, air, work, codex
 
     def test_one_made_here_is_its_own(self):
+        """A login typed by hand on the copy is this Mac's own. The test gives it to the seam itself, as the mirror will
+        once the service's ask 8 is in (reports/P3-copied.md)."""
         rig, laptop, air, work, codex = self.copy()
         mine = air.type_login("claude_cli", WORK)               # /login in a terminal of the Air
-        self.assertTrue(copied.turned_up(air.link.moves, "claude_cli", air.engine.cli.adapter.current()))
+        self.assertTrue(air.link.moves.turned_up("claude_cli", air.engine.cli.adapter.current()))
         ours = air.type_login("codex", CODEX)
-        self.assertTrue(copied.turned_up(air.link.moves, "codex", air.engine.providers["codex"].current()))
+        self.assertTrue(air.link.moves.turned_up("codex", air.engine.providers["codex"].current()))
         for who, app in ((work, "claude_cli"), (codex, "codex")):
             row = air.account(who)
             self.assertEqual((row["owner"], row["flags"].get("copied"), air.live(app)), ("v2", None, who.identity))
@@ -515,15 +500,15 @@ class ByHandTests(CopiedTestCase):
         session = air.session()
         session.login = laptop.live_login()
         session.write_back(name=False)
-        self.assertTrue(copied.turned_up(air.link.moves, "claude_cli", {"credentials": air.item()}))
+        self.assertTrue(air.link.moves.turned_up("claude_cli", {"credentials": air.item()}))
         self.assertNotIn("claude_cli", self.state(air)["live"])
         air.tick()
         self.assertSignedOut(air, work, codex)
 
     @unittest.expectedFailure
     def test_one_made_here_is_saved_by_itself(self):
-        """What the test above does by hand, once the places that find a login call `turned_up` (reports/P3-copied.md,
-        "Asks"): mirror() here, through LinkService.frozen_live."""
+        """What the test above does by hand, once mirror() gives the login to `Moves.turned_up` through
+        LinkService.frozen_live (reports/P3-copied.md, ask 8)."""
         rig, laptop, air, work, codex = self.copy()
         air.type_login("claude_cli", WORK)
         rig.live(120)

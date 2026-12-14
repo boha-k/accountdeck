@@ -134,8 +134,8 @@ def _try_now(work, *args):
 
 def signing_out(moves, provider) -> bool:
     """True while F3 or F4 isn't done with `provider` on a copied Mac (it has no entry in `live`): a switch that finds a
-    copied login still in the app has to let F3 or F4 take it out first (§6.11). Not called yet: reports/P3-copied.md,
-    "Asks"."""
+    copied login still in the app has to let F3 or F4 take it out first (§6.11). Asked through Moves.signing_out by
+    switch_cli.perform and the Codex switch."""
     state = _state(moves)
     return state is not None and not state.get("decided") and provider in APPS and (
         provider not in (state.get("live") or {}))
@@ -691,9 +691,10 @@ def _taken_by(moves, app, doc):
 
 def turned_up(moves, provider, record, *, signed_in=False) -> bool:
     """A login that turns up on a copied Mac after F3 and F4 (§6.11): True when it came with the copy, and F3 or F4
-    takes it out again, or when it was saved as this Mac's own; False when it is no business of a copied Mac. Not called
-    yet: the places that find a login call it once wired (reports/P3-copied.md, "Asks"). `signed_in`: it comes from a
-    sign-in window, so Claude Code has not held it (CLIAccounts.save).
+    takes it out again, or when it was saved as this Mac's own; False when it is no business of a copied Mac. Called
+    through Moves.turned_up: by CLIAccounts.save and Accounts.save (Add and Sign In Again), and by the mirror once the
+    service's `frozen_live` gives it what it finds (reports/P3-copied.md, ask 8). `signed_in`: it comes from a sign-in
+    window, so Claude Code has not held it (CLIAccounts.save).
 
     Judged by its fingerprint, not by the name beside it (§6.1 rule 3). One that a frozen row has, in its record or an
     older generation, or that the copied link gave away, came along. So does the login in the app while F3 or F4 isn't
