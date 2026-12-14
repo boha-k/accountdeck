@@ -512,7 +512,6 @@ class ByHandTests(CopiedTestCase):
         air.tick()
         self.assertSignedOut(air, work, codex)
 
-    @unittest.expectedFailure
     def test_one_made_here_is_saved_by_itself(self):
         """What the test above does by hand, once mirror() gives the login to `Moves.turned_up` through
         LinkService.frozen_live (reports/P3-copied.md, ask 8)."""

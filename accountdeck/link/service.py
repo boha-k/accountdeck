@@ -2751,8 +2751,12 @@ class LinkService:
         """The mirror found a login in Claude Code whose account is frozen here (§6.1 rule 3). An old login this Mac
         gave away or put away is replaced (Moves.ghost), also on a Mac without a link, where one can come after the end
         of a link (reports/P3.md, "For P4 and P8: names"). Any other was made by hand (§7.4): adopted while linked, left
-        alone as in 2.3 on a Mac on its own. A copied Mac changes nothing before its owner decides (§6.11)."""
-        if self.copied or self.moves.ghost(live) or self.role == "standalone":
+        alone as in 2.3 on a Mac on its own. On a copy it is judged by its fingerprint (Moves.turned_up, §0A A12 point
+        1; reports/P3-copied.md ask 8): one that came along goes out again, one made here is this Mac's own."""
+        if self.copied:
+            self.moves.turned_up("claude_cli", live)
+            return
+        if self.moves.ghost(live) or self.role == "standalone":
             return
         self.moves.adopt("claude_cli", live)
 
