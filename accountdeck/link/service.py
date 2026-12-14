@@ -410,7 +410,26 @@ class LinkService:
         """The label of the account `body` names (`id`, or the first such one of `ids`) when this Mac only shows it: a row
         of the Main Mac's deck. With `held` also of one this Mac has from there, or is sending there, which is on the
         Main Mac's list just the same. None for any other, and on a Mac that isn't linked."""
+        if self.role != "linked":
+            return None
+        ids = body.get("ids") if isinstance(body.get("ids"), list) else [body.get("id")]
+        for key in (one for one in ids if isinstance(one, str)):
+            row = self.engine.store.account(key) if held else None
+            if row is not None and self._the_main_macs(row):
+                return row["label"]
         return None
+
+    def _the_main_macs(self, row):
+        """Whether the account of this row of this Linked Mac is on the Main Mac's list: this Mac has it from there (it
+        lists it in `holdings`), or a move of it is open, a delivery among them (§5.3; the code review's F4)."""
+        if row["provider"] not in protocol.LINK_PROVIDERS:
+            return False
+        who = row["provider"], row["identity"]
+        if self.store.open_move(*who) is not None or self.store.waiting(*who):
+            return True
+        known = self.store.account(*who)
+        return known is not None and known["holder"] == self.store.meta("mac") and (
+            known["status"] in protocol.HOLDING_STATUSES)
 
     def route(self, name, body):
         """Where `Engine.action(name, body)` goes: "local" (run here as today), "remote" (a request to the Main Mac,

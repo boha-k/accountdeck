@@ -344,6 +344,40 @@ class BroughtAloneTests(SyntheticTestCase):
         self.assertIs(engine.snapshot()["link"]["accept_new"], False)
 
 
+class LinkedRemoveTests(SyntheticTestCase):
+    """The code review's F4 (§5.3, §0A A5): on a Linked Mac an account that it has from the Main Mac, or is sending there,
+    is the Main Mac's to remove. The local removal never runs, so a return under way can't lose the only copy."""
+
+    def test_a_return_under_way_keeps_its_sign_in(self):
+        engine, me, main = self.make_engine(), "a1" * 16, "b2" * 16
+        keys = {label: self.save_terminal(engine, *terminal_login(new_uuid(), f"{label}@example.test", token=label))
+                for label in ("work", "borrowed", "own")}
+        rows, link = {label: engine.store.account(key) for label, key in keys.items()}, engine.link
+        link.store.set_meta(role="linked", mac=me, main=main, name="MacBook Pro", group="c3" * 16)
+        link.store.add_peer(main, name="Mac Studio", role="main", x25519=bytes(32), ed25519=bytes(32),
+                            pv_min=protocol.PV_MIN, pv_max=protocol.PV_MAX)
+        link.role = "linked"
+        for label, status in (("work", "held"), ("borrowed", "kept"), ("own", "unmerged")):
+            link.store.set_account("claude_cli", rows[label]["identity"], holder=me, status=status, epoch=3,
+                                   main_id=None if label == "own" else "acc_" + label)
+        # The review's steps: Work goes back to the Main Mac and waits in Seal, its row still usable here.
+        link.store.add_move("cd" * 16, kind="return", provider="claude_cli", identity=rows["work"]["identity"], giver=me,
+                            receiver=main, epoch=4, side="giver", state="freezing")
+        for label in ("work", "borrowed"):
+            with self.subTest(label=label):
+                answer = engine.action("remove-plan", {"id": keys[label]})
+                self.assertEqual(contract.validate_answer("remove-plan", answer), [])
+                self.assertEqual(answer["plan"]["blockers"], [{"code": "unsupported", "message": (
+                    f"Choose Mac Studio at the top right to change {rows[label]['label']}.")}])
+                with self.assertRaises(DeckError) as refused:
+                    engine.action("remove", {"id": keys[label], "plan_id": answer["plan"]["plan_id"]})
+                self.assertEqual(refused.exception.code, "unsupported")
+                self.assertTrue(engine.vault.path(keys[label]).exists())        # the only copy here stays
+                self.assertIsNotNone(engine.store.account(keys[label]))
+        # A sign-in of its own that isn't merged yet is on no other list: it is this Mac's to remove.
+        self.assertEqual(engine.action("remove-plan", {"id": keys["own"]})["plan"]["blockers"], [])
+
+
 class Ring:
     """Keyring as LinkService.recover asks it, for a start (§6.11): `check` answers `standing`, or raises `error`, and
     every write is written down."""

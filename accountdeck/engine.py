@@ -1465,9 +1465,15 @@ class Engine:
             raise DeckError(switching.STALE_PLAN_MESSAGE, "stale_plan")
 
     def _lent(self, account):
-        """Why the Main Mac can't remove this account now, as a plan's blocker: another Mac has its sign-in, or it is on
-        its way. None otherwise, also for one that nobody has any more."""
+        """Why this account can't be removed here now, as a plan's blocker. On the Main Mac: another Mac has its sign-in,
+        or it is on its way. On a Linked Mac: it is on the Main Mac's list, because this Mac has it from there or is
+        sending it there, and only the Main Mac removes it (SPEC §5.3, §0A A5; the code review's F4: a return under way
+        would lose the only copy). None otherwise, also for one that nobody has any more."""
         link = self.link
+        if link.role == "linked":
+            label = link.deck_account({"id": account["id"]}, held=True)
+            return None if label is None else {"code": "unsupported", "message": words.change_there(
+                link.main_name() or "the Main Mac", label)}
         if link.role != "main" or account["provider"] not in protocol.LINK_PROVIDERS:
             return None
         known = link.store.account(account["provider"], account["identity"])
