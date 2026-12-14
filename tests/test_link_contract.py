@@ -4,6 +4,7 @@ account held elsewhere offered for use, an invite in the page's reach), and a no
 import base64
 import copy
 import unittest
+from unittest import mock
 
 from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
@@ -34,7 +35,12 @@ class LinkStateTests(SyntheticTestCase):
         self.assertFalse([b for b in state["banners"] if b["kind"].startswith("link_")])
         link = engine.link
         self.assertEqual({link.route(name, {}) for name in contract.ACTIONS if not name.startswith("link-")}, {"local"})
-        self.assertEqual((link.role, link.pending(), link.in_use(), link.reconciling()), ("standalone", False, True, False))
+        self.assertEqual((link.role, link.recover(), link.pending(), link.in_use(), link.fresh(MAIN)),
+                         ("standalone", True, False, True, False))
+        self.assertEqual((link.target(None), link.notifier_alerts(state["alerts"])), ("this", state["alerts"]))
+        with self.assertRaises(DeckError) as refused:        # a page of before an Unlink still names the other Mac
+            link.target("mac_0f0f0f")
+        self.assertEqual(refused.exception.code, "not_found")
 
     def test_the_contract_refuses_a_state_that_would_mislead(self):
         def account(state, label):
@@ -95,8 +101,8 @@ class NotePayloadTests(unittest.TestCase):
     KEY = base64.b64encode(b"k" * 32).decode()
 
     def ctl(self, **changes):
-        return {**protocol.base(mac=PRO, name="MacBook Pro", app="2.4.0"), "pv_range": [1, 1],
-                "echo": {"ctl": 7, "deck": 0}, "otk": {"id": "0f" * 8, "pub": self.KEY},
+        return {**protocol.base(mac=PRO, name="MacBook Pro", app="2.4.0"), "pv_range": [1, 1], "hello": "0d" * 16,
+                "hello_echo": None, "floor": 7, "echo": {"ctl": 7, "deck": 0}, "otk": {"id": "0f" * 8, "pub": self.KEY},
                 "presence": {"watching": True, "idle_s": 1.5}, "moves": [], "answers": [], "holdings": [], **changes}
 
     def refused(self, slot, payload):
@@ -111,12 +117,19 @@ class NotePayloadTests(unittest.TestCase):
         good = self.ctl(moves=[move], requests=[{"id": "1a" * 8, "action": "refresh", "body": {}}], added_in_2_5="x")
         self.assertIs(protocol.check("ctl", good), good)     # a key a newer build adds is ignored
         for path, change in (("payload", lambda p: p.pop("holdings")),
+                             ("payload", lambda p: p.pop("hello")),
+                             ("payload", lambda p: p.pop("floor")),
+                             ("payload.floor", lambda p: p.update(floor=-1)),
                              ("payload.moves[0].epoch", lambda p: p["moves"][0].update(epoch=True)),
                              ("payload.moves[0].provider", lambda p: p["moves"][0].update(provider="antigravity")),
                              ("payload.moves[0].id", lambda p: p["moves"][0].update(id="C3" * 16)),
                              ("payload.moves[0]", lambda p: p["moves"][0].pop("otk")),     # which key opens `sealed`
                              ("payload.otk.pub", lambda p: p["otk"].update(pub=base64.b64encode(b"short").decode())),
                              ("payload.presence.idle_s", lambda p: p["presence"].update(idle_s=float("nan"))),
+                             # Beyond what the database can keep, and beyond what Python turns into a float:
+                             ("payload.floor", lambda p: p.update(floor=protocol.SEQ_MAX + 1)),
+                             ("payload.pv_range", lambda p: p.update(pv_range=[1, 10 ** 30])),
+                             ("payload.presence.idle_s", lambda p: p["presence"].update(idle_s=10 ** 400)),
                              ("payload.requests[0].body", lambda p: p["requests"][0].update(body=None))):
             with self.subTest(path):
                 payload = copy.deepcopy(good)
@@ -125,6 +138,25 @@ class NotePayloadTests(unittest.TestCase):
                 self.assertEqual((error.path, error.code), (path, "payload"))
                 self.assertNotIn(move["sealed"], str(error))
         self.assertEqual(self.refused("ctl", self.ctl(pv=protocol.PV_MAX + 1)).code, "version")
+
+    def test_a_deck_says_who_has_each_sign_in_that_can_move(self):
+        link = {"ref": "0c" * 8, "holder": PRO, "status": "lent", "epoch": 3, "sure": None, "keep": False,
+                "recall": None, "returns_at": None, "lend_block": None}
+        nothing = {"pick": None, "why": None}
+        good = {**protocol.base(mac=MAIN, name="Mac Studio", app="2.4.0"), "rev": 3, "at": 1.5, "ready": True,
+                "main": {"mac": MAIN, "name": "Mac Studio", "kind": "desktop"}, "settings": {},
+                "accounts": [{"id": "cli_work", "provider": "claude_cli", "label": "Work", "link": link},
+                             {"id": "acc_1", "provider": "claude", "label": "Desk"}],
+                "providers": {"claude": {}, "claude_cli": {}, "codex": {}, "antigravity": {}},
+                "pending": None, "report": None, "recovery": {}, "needs": {"count": 0, "items": []}, "alerts": [],
+                "events": [], "banners": [], "macs": [], "lend": {"claude_cli": nothing, "codex": nothing},
+                "in_use": MAIN, "recommender": {}}
+        self.assertIs(protocol.check("deck", good), good)
+        # Without `link` a Linked Mac couldn't tell whether it may use the row; a Claude Desktop one has nothing to say.
+        for index, change in ((0, lambda account: account.pop("link")), (1, lambda account: account.update(link=link))):
+            payload = copy.deepcopy(good)
+            change(payload["accounts"][index])
+            self.assertEqual(self.refused("deck", payload).path, f"payload.accounts[{index}].link")
 
     def test_a_pairing_note_is_checked_for_its_own_step(self):
         base = protocol.base(mac=PRO, name="MacBook Pro", app="2.4.0")
@@ -136,6 +168,9 @@ class NotePayloadTests(unittest.TestCase):
 
     def test_two_macs_speak_the_highest_version_both_know(self):
         self.assertEqual([protocol.common_version([1, 3], theirs) for theirs in ([1, 1], [2, 5], [4, 5])], [1, 3, None])
+        with mock.patch.object(protocol, "PV_MAX", 3):
+            notes = [protocol.base(mac=PRO, name="MacBook Pro", app="2.6.0", pv=pv) for pv in (1, None)]
+        self.assertEqual([note["pv"] for note in notes], [1, 3])
 
 
 if __name__ == "__main__":

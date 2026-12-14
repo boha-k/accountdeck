@@ -11,10 +11,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import math
 import re
-
-from ..core import OWNERS
 
 # ---- versions and the note's layout (§4.3, §4.8) ----
 MAGIC = b"AD2N"
@@ -43,30 +40,40 @@ CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}")    # the pairi
 # ---- roles, statuses and apps ----
 ROLES = ("standalone", "main", "linked")        # LinkService.role, state.link.role
 PEER_ROLES = ("main", "linked")                 # link_meta.role, link_peers.role
-STATUSES = ("active", "reconcile", "unlinking", "removed")      # link_meta.status
+# link_meta.status. "unlinking": Unlink runs (§6.8). "leaving": the link is over, and a start finishes the clean-up.
+STATUSES = ("active", "unlinking", "leaving")
 # The apps whose sign-ins move; Claude Desktop and Antigravity stay on each Mac.
 LINK_PROVIDERS = ("claude_cli", "codex")
-# link_accounts.status: held here or by the holder named; lent out; in a move; a move without an answer; held by
-# nobody (Sign In Again); kept by a Linked Mac after it was unlinked; a Linked Mac's own sign-in it keeps after a merge.
-ACCOUNT_STATUSES = ("held", "lent", "moving", "unknown", "signin", "kept", "adopted")
+# link_accounts.status, as stored (§3.1): held by the holder named; lent out by the Main Mac; held by nobody (Sign In
+# Again); kept by a Mac that was unlinked; a Linked Mac's own sign-in which the Main Mac has none of; one of its own
+# that its owner has not been asked about yet; one that was put away (§6.14).
+ACCOUNT_STATUSES = ("held", "lent", "signin", "kept", "adopted", "unmerged", "retired")
+# The same as a note tells it. "moving" (a move of it is open) and "unknown" (one without an answer for UNKNOWN_AFTER)
+# are worked out from the open move and never stored, so nothing has to be put back when a move comes to nothing.
+DECK_STATUSES = ("held", "lent", "moving", "unknown", "signin", "kept", "adopted")      # ctl.accounts and the deck
+HOLDING_STATUSES = ("held", "adopted", "kept")                                          # ctl.holdings
+MAC_KINDS = ("laptop", "desktop")               # the picture of a Mac in the picker; None: not known
 CARRIER_KINDS = ("relay", "folder", "memory")
-META_KEYS = ("group", "role", "mac", "name", "main", "carrier", "status", "ledger", "seq_block", "created")
+META_KEYS = ("group", "role", "mac", "name", "main", "carrier", "status", "ledger", "seq_block", "epoch_floor",
+             "created", "deck", "merge", "left")
 
 # ---- moves (§6.1, §6.2) ----
-MOVE_KINDS = ("lend", "return", "deliver")
+MOVE_KINDS = ("lend", "return", "deliver")      # what a note may carry
+LOCAL_KINDS = ("retire",)                       # a move of this Mac alone (§6.14): in link_moves, never in a note
 SIDES = ("giver", "receiver")
 OUTCOMES = ("took", "declined")
 MOVE_REASONS = ("stale_epoch", "capacity", "held_elsewhere", "busy", "not_linked", "unreadable", "version", "aborted",
-                "removed", "forgotten")
+                "removed", "forgotten", "unusable", "unverified", "taken")
 # The states a move is written in first, and where each open state may go. A receiver writes a move it refuses
-# straight as "declined"; it goes from "taking" to "declined" only when no record with the move's fingerprint exists.
+# straight as "declined". It goes from "taking" to "declined" when nothing was stored, or when its `link-in` says that
+# the provider refused the sign-in or never got it (§6.3 R4b). Only a "retire" ends "retired", and it is never sent.
 FIRST_STATES = {"giver": ("freezing",), "receiver": ("taking", "declined")}
-NEXT_STATES = {("giver", "freezing"): ("sent", "aborted"),
+NEXT_STATES = {("giver", "freezing"): ("sent", "aborted", "retired"),
                ("giver", "sent"): ("took", "returned", "forgotten"),
                ("receiver", "taking"): ("took", "declined")}
 OPEN_STATES = frozenset({"freezing", "sent", "taking"})
-CLOSED_STATES = frozenset({"took", "returned", "aborted", "forgotten", "declined"})
-MOVE_STATES = ("freezing", "sent", "taking", "took", "returned", "aborted", "forgotten", "declined")
+CLOSED_STATES = frozenset({"took", "returned", "aborted", "forgotten", "declined", "retired"})
+MOVE_STATES = ("freezing", "sent", "taking", "took", "returned", "aborted", "forgotten", "declined", "retired")
 
 # ---- timing (§5.4 as amended by §0 D3 and D4; seconds unless named otherwise) ----
 WATCH_HOLD = 45.0                # a Linked Mac watches this long after its page polled visible or its menu opened...
@@ -75,33 +82,46 @@ PRESENCE_EVERY = 20.0            # a watching Linked Mac re-sends its ctl
 ACTIVE_EVERY = 60.0              # D3: a Linked Mac whose user is active re-sends its ctl, so the Mac in use is known
 ACTIVE_HOLD = 300.0              # how long after the last input a Mac's user counts as active
 WAIT = 25.0                      # the long-poll wait (the relay clamps it to 0..25)
+EMPTY_PAUSE = 1.0                # after a wait that came back empty in under a second (§4.10)
 LINKED_IDLE_POLL = 60.0          # a Linked Mac's fetch(wait=0) cadence when nobody looks and nothing is open
 HEARTBEAT = 300.0                # a ctl (and from the Main Mac a deck) at least this often
 DECK_GAP_HOT = 2.0               # at most one deck per 2 s while a Linked Mac watches...
 DECK_GAP = 30.0                  # ... and per 30 s otherwise (D4), also how often a cold Main Mac checks its deck
+AWAKE_FOR = 600.0                # a Linked Mac not heard for this long gets decks only with the heartbeat (§5.4)
+OFFLINE_HOT, OFFLINE_AFTER = 60.0, 660.0         # nothing fresh for this long, while watched and otherwise: offline
 ACTION_WAIT = 5.0                # how long a Linked Mac's POST waits for a remote action's result...
 QUERY_WAIT = 8.0                 # ... and for a query's
-QUERIES = ("switch-plan", "reset-plan", "history", "link-merge-plan")
 REQUEST_TTL = 60.0               # a request leaves the Linked Mac's ctl and state
 REQUEST_MEMORY = 600.0           # the Main Mac remembers a request id this long and never runs it twice (§5.3)
 UNKNOWN_AFTER = 120.0            # a move without an answer shows as unknown
 FORGET_AFTER = 86400.0           # Forget This Move is offered on a move unknown this long (§6.9)
+RETURN_RETRY, RETURN_RETRY_MAX = 600.0, 3600.0   # an automatic return that was declined: 10, 20, 40, 60 min (§6.2)
+PROVEN_FOR = 60.0                # a switch doesn't renew a sign-in that was renewed this recently (§6.3 R7)
 BACKOFF_FIRST, BACKOFF_MAX = 2.0, 300.0          # after carrier errors, doubling; Retry-After wins
+RETRY_AFTER_MAX = 3600.0         # the longest Retry-After that is followed (§4.10)
 BUDGET = 20_000                  # carrier requests per Mac per UTC day before slow polling (§4.13)
 SLOW_POLL = 60.0                 # over budget: one fetch(wait=0) a minute, no waits
 FOLDER_POLL_BUSY, FOLDER_POLL_IDLE = 2.0, 15.0   # the folder carrier has no long-poll (§4.12)
 HEARD_FOR = 150.0                # D3, §7.3: a Mac counts toward "the Mac in use" this long after its last note
 REACHABLE_WITHIN = 60.0          # an automatic return starts only if the Main Mac was heard this recently (§6.4)
-SWAP_SETTLE = 120.0              # a swap's old account goes back this long after the switch committed (§6.6)
+OWN_SETTLE = 120.0               # a Linked Mac's own sign-in leaves after this long without a session (§7.4)
 UNLINK_WAIT = 120.0              # Unlink waits this long for every return to close (§6.8)
+REMOVED_KEEP = 30 * 86400.0      # a removed Mac's relay member, until it has heard of its removal (§6.9 M4)
+LATELY_DAYS = 30                 # the plan of Remove This Mac lists what that Mac had in this time (§6.9)
 PLAN_TTL = 300.0                 # merge, remove and forget plans (§6.9, §7.4)
 IDLE_STEP_MAX = 10.0             # a tick adds at most this to a borrowed account's idle time (§6.10)
 IDLE_SAVE_EVERY = 60.0           # ... which is saved at most this often
 LEND_LOGIN_MARGIN = 12 * 3600.0  # the Main Mac lends no account whose sign-in ends sooner (§7.2)
-RESTORED_PEERS_WAIT = 7 * 86400.0    # a restored Main Mac waits for every peer heard this recently (§6.11)
 ALERT_MAIN_UNHEARD = 86400.0     # a Linked Mac raises a `link` alert when the Main Mac is unheard this long...
 ALERT_HOLDER_UNHEARD = 3 * 86400.0   # ... the Main Mac when a Linked Mac holding an account is (§8.3)
 POLL_MS_LINKED, POLL_MS, POLL_MS_HIDDEN = 2_000, 10_000, 60_000    # the page's /api/state cadence (state.link.poll_ms)
+
+# ---- what a Linked Mac may ask the Main Mac to do (§5.3) ----
+REMOTE_ACTIONS = ("switch-plan", "switch", "cancel", "refresh", "rename", "reorder", "remove-plan", "remove",
+                  "cli-exclude", "cli-undo", "hide-stopped", "reset-plan", "use-reset", "dismiss-alert", "snooze-alert",
+                  "dismiss", "dismiss-report", "recover", "verify", "stop-consumer", "quit-claude", "settings",
+                  "history", "link-borrow")
+QUERIES = ("switch-plan", "reset-plan", "remove-plan", "cli-undo", "history")       # no use without their answer
 
 # ---- limits ----
 INVITE_TTL = 900.0               # an invite is good for 15 minutes and one join
@@ -109,7 +129,16 @@ CODE_TRIES = 5                   # wrong codes before the invite is burned
 MAX_LINKED = 8                   # Linked Macs per Main Mac
 MAX_OTKS = 4                     # one-time receive keys a Mac keeps
 SEQ_BLOCK = 1_000_000            # note sequence numbers reserved at a time (§4.3)
+# No honest Mac says more, so a note that does is dropped (§4.3), and one hostile note can't use up this Mac's numbers:
+# no number above SEQ_MAX (the database can't keep much higher ones), and no echo further than ECHO_STEP_MAX above this
+# Mac's own note counter. EPOCH_STEP_MAX is the Main Mac's alone, for what its Linked Macs send: no floor and no epoch
+# further than this above its own epoch_floor. A Linked Mac believes its Main Mac: if that one's floor was ever pushed
+# up, a limit here would cut this Mac off for good.
+SEQ_MAX = 1 << 62
+ECHO_STEP_MAX = 1 << 32
+EPOCH_STEP_MAX = 1 << 20
 DECIDED_DAYS = 400               # closed moves are kept this long: the "decided" set (§3.1)
+RETIRED_DAYS = 7                 # a sign-in that was put away is kept this long (§6.14)
 RETURN_MINUTES = (10, 240)       # the setting link_return_minutes
 DECK_ALERTS, DECK_EVENTS = 50, 12
 
@@ -130,9 +159,15 @@ def common_version(mine, theirs):
     return high if low <= high else None
 
 
-def base(*, mac, name, app):
-    """The keys every payload starts with."""
-    return {"pv": PV_MAX, "app": app, "mac": mac, "name": name}
+def base(*, mac, name, app, pv=None):
+    """The keys every payload starts with. `pv`: the version the note is written in, the highest both Macs speak
+    (`common_version`). When there is none (None) it is the sender's highest (§4.8)."""
+    return {"pv": PV_MAX if pv is None else pv, "app": app, "mac": mac, "name": name}
+
+
+def account_ref(provider: str, identity: str) -> str:
+    """How an account is named where its identity must not appear: 16 hex of a SHA-256, the same on every Mac."""
+    return hashlib.sha256(f"{provider}|{identity}".encode("utf-8")).hexdigest()[:16]
 
 
 def short_ref(kind, value):
@@ -154,13 +189,13 @@ def _b64(value, size=None):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -SEQ_MAX <= value <= SEQ_MAX
 
 
 _KINDS = {
     "str": lambda v: isinstance(v, str) and v != "",
-    "int": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
-    "num": _number,
+    "int": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= SEQ_MAX,
+    "num": _number,                             # this also refuses nan and the infinities
     "bool": lambda v: isinstance(v, bool),
     "dict": lambda v: isinstance(v, dict),
     "hex32": lambda v: isinstance(v, str) and HEX32.fullmatch(v) is not None,
@@ -169,7 +204,7 @@ _KINDS = {
     "b64": lambda v: isinstance(v, str) and _b64(v),
     "bytes32": lambda v: isinstance(v, str) and _b64(v, 32),        # a public key or a nonce, base64
     "range": lambda v: (isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) and not isinstance(n, bool)
-                                                                   for n in v) and 1 <= v[0] <= v[1]),
+                                                                   for n in v) and 1 <= v[0] <= v[1] <= SEQ_MAX),
     "minutes": lambda v: isinstance(v, int) and not isinstance(v, bool) and RETURN_MINUTES[0] <= v <= RETURN_MINUTES[1],
 }
 
@@ -180,33 +215,40 @@ PRESENCE = {"watching": "bool", "idle_s": "num?"}
 MOVE = {"id": "hex32", "kind": MOVE_KINDS, "provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?",
         "epoch": "int", "swap_for": "str?", "fingerprint": "str?", "otk": "hex16", "sealed": "b64"}
 ANSWER = {"id": "hex32", "outcome": OUTCOMES, "reason": MOVE_REASONS + (None,), "epoch": "int"}
-HOLDING = {"provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?", "epoch": "int", "status": ACCOUNT_STATUSES,
-           "keep": "bool", "idle_s": "num", "login_ends_at": "num?", "health": "str?"}
+ACCOUNT_STATE = {"ref": "hex16", "holder": "hex32?", "epoch": "int", "status": DECK_STATUSES}
+# The last four only for a sign-in of the Linked Mac's own ("adopted"), which the Main Mac may not know. An empty one is
+# sent as null: the kind "str" refuses an empty text, and then the whole note is dropped.
+HOLDING = {"provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?", "epoch": "int", "status": HOLDING_STATUSES,
+           "keep": "bool", "idle_s": "num", "login_ends_at": "num?", "health": "str?",
+           "label?": "str", "email?": "str?", "plan?": "str?", "org?": "str?"}
 READING = {"main_id": "str", "at": "num", "usage": "dict?", "credential": "dict?", "error": "dict?"}
 REQUEST = {"id": "hex16", "action": "str", "body": "dict"}
 RESULT = {"id": "hex16", "ok": "bool", "body": "dict?", "error": "str?", "code": "str?"}
 RECALL = {"main_id": "str", "provider": LINK_PROVIDERS, "identity": "str", "at": "num"}
-INVENTORY = {"provider": LINK_PROVIDERS, "identity": "str", "label": "str", "owner": OWNERS, "has_record": "bool",
-             "fingerprint": "str?", "login_ends_at": "num?", "health": "str?", "live": "bool", "session": "bool"}
-VERDICT = {"accounts": [{"provider": LINK_PROVIDERS, "identity": "str", "holder": "hex32?", "epoch": "int"}]}
 # Every ctl carries what is still open (latest-wins snapshots, §1): the lists that only one direction or one moment
 # uses may be missing, which means empty.
-CTL = {**BASE, "pv_range": "range", "echo": ECHO, "otk": OTK, "presence": PRESENCE, "moves": [MOVE],
-       "answers": [ANSWER], "holdings": [HOLDING], "readings?": [READING], "requests?": [REQUEST],
-       "results?": [RESULT], "recall?": [RECALL], "inventory?": [INVENTORY], "verdict?": VERDICT,
-       "removed?": "bool", "unlinked?": "bool"}
+CTL = {**BASE, "pv_range": "range", "hello": "hex32", "hello_echo": "hex32?", "floor": "int", "echo": ECHO, "otk": OTK,
+       "presence": PRESENCE, "kind?": MAC_KINDS + (None,), "needs?": "int", "review?": "bool", "moves": [MOVE],
+       "answers": [ANSWER], "accounts?": [ACCOUNT_STATE], "holdings": [HOLDING], "readings?": [READING],
+       "requests?": [REQUEST], "results?": [RESULT], "recall?": [RECALL], "removed?": "bool", "unlinked?": "bool"}
 
 # The deck (§5.1): what a Linked Mac's merge relies on is checked here; each raw account's own fields are the
 # engine's (`_raw_account`) and the merged state is checked by contract.validate_state.
-ACCOUNT_LINK = {"holder": "hex32?", "status": ACCOUNT_STATUSES, "epoch": "int", "keep": "bool", "recall": "num?",
-                "returns_at": "num?", "lend_block": "str?", "ref": "hex16?"}
-DECK_ACCOUNT = {"id": "str", "provider": LINK_PROVIDERS, "label": "str", "link": ACCOUNT_LINK}
-DECK_MAC = {"mac": "hex32", "name": "str", "role": PEER_ROLES, "app": "str?", "heard_s": "num?", "idle_s": "num?",
-            "holds": ["str"]}
+ACCOUNT_LINK = {"ref": "hex16", "holder": "hex32?", "status": DECK_STATUSES, "epoch": "int", "sure": "bool?",
+                "keep": "bool", "recall": "num?", "returns_at": "num?", "lend_block": "str?"}
+# `link` is there exactly for the apps whose sign-ins move (`check` sees to it). Antigravity's accounts are inside its
+# provider block.
+DECK_ACCOUNT = {"id": "str", "provider": ("claude", *LINK_PROVIDERS), "label": "str", "claude_ref?": "hex16",
+                "link?": ACCOUNT_LINK}
+DECK_HOLD = {"account": "str", "provider": LINK_PROVIDERS, "in_use": "bool", "kept": "bool"}
+DECK_MAC = {"mac": "hex32", "name": "str", "role": PEER_ROLES, "kind": MAC_KINDS + (None,), "app": "str?",
+            "heard": "num?", "holds": [DECK_HOLD]}
 LEND = {"pick": "str?", "why": "str?"}
-DECK = {**BASE, "rev": "int", "at": "num", "main": {"mac": "hex32", "name": "str"}, "settings": "dict",
-        "accounts": [DECK_ACCOUNT], "providers": {"claude_cli": "dict", "codex": "dict"}, "alerts": ["dict"],
-        "events": ["dict"], "pending": "dict?", "report": "dict?", "macs": [DECK_MAC],
+DECK = {**BASE, "rev": "int", "at": "num", "main": {"mac": "hex32", "name": "str", "kind": MAC_KINDS + (None,)},
+        "ready": "bool", "settings": "dict", "accounts": [DECK_ACCOUNT],
+        "providers": {"claude": "dict", "claude_cli": "dict", "codex": "dict", "antigravity": "dict"},
+        "pending": "dict?", "report": "dict?", "recovery": "dict", "needs": {"count": "int", "items": ["dict"]},
+        "alerts": ["dict"], "events": ["dict"], "banners": ["dict"], "macs": [DECK_MAC],
         "lend": {"claude_cli": LEND, "codex": LEND}, "in_use": "hex32", "recommender": "dict"}
 
 # Pairing (§4.7). `main` in welcome step 2 is the Main Mac's peer row as the joining Mac stores it.
@@ -216,6 +258,8 @@ JOIN = {1: {**BASE, "step": (1,), "x25519": "bytes32", "ed25519": "bytes32", "to
             "commit": "sha256", "pv_range": "range"},
         2: {**BASE, "step": (2,), "nonce": "bytes32"}}
 WELCOME = {1: {**BASE, "step": (1,), "nonce": "bytes32"},
+           # Step 2 also carries `proof` (§4.7), left out here on purpose: a note that fails this check is only dropped,
+           # but a welcome without the right proof has to end the join at once, so pairing.py looks at it itself.
            2: {**BASE, "step": (2,), "main": PEER_INFO, "settings": "dict", "otk": OTK, "return_minutes": "minutes"}}
 
 
@@ -240,6 +284,11 @@ def check(slot, payload):
     else:
         shape = CTL if slot == "ctl" else DECK
     _check(payload, shape, "payload")
+    if slot == "deck":
+        for index, account in enumerate(payload["accounts"]):
+            if ("link" in account) != (account["provider"] in LINK_PROVIDERS):
+                raise ProtocolError("is there exactly for Claude Code and Codex accounts",
+                                    f"payload.accounts[{index}].link")
     return payload
 
 

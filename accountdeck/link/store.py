@@ -8,20 +8,27 @@ frozen once 2.4 is released.
 What each column holds:
 - link_meta: one row per key of protocol.META_KEYS; `v` is JSON. group (32 hex), role ("main" | "linked"), mac (this
   Mac), name, main (the Main Mac's id), carrier ({"kind": "relay", "url": "https://<host>"} or {"kind": "folder",
-  "path": <abs path>}; never a secret), status (protocol.STATUSES), ledger and seq_block (ints, the restore guard,
-  §6.11), created.
+  "path": <abs path>}; never a secret), status (protocol.STATUSES), created. Three ints that only go up: ledger (the
+  steps taken, which tell a data folder put back from a copy, §6.11), epoch_floor (the highest epoch known, §6.1) and
+  seq_block (the highest note number that may be used, §4.3). The first two stay when a link ends. On a Linked Mac deck
+  {"heard", "payload"}, the last one, and merge {"state", "outcomes"} (§7.4). left {"why", "main", "at"}: what a Mac
+  that is not linked any more still says about it.
 - link_peers: each Mac this one exchanges notes with (on the Main Mac every Linked Mac, on a Linked Mac the Main
   Mac). x25519 and ed25519 are 32-byte public keys; removed marks Remove This Mac or Unlink (the row stays as a
-  tombstone, so its notes stay refused); seq_in {"ctl", "deck", "welcome", "join": highest seq accepted}; seq_echo
-  the highest of our seqs it says it accepted; heard our clock when a valid note from it was last accepted (display
-  only); otk {"id", "pub"} its current one-time receive key; info {"idle_s", "watching", "error"} (display, timing).
+  tombstone, so its id is never used again); seq_in {"ctl", "deck", "welcome", "join": highest seq accepted}; seq_echo
+  the highest of our seqs it says it accepted; heard our clock when a fresh note from it last came (display and
+  timing); otk {"id", "pub"} its current one-time receive key; info: §3.1 lists its keys. A step that changes info
+  merges its keys into it.
 - link_accounts: every claude_cli or codex account with link history. main_id is its row id on the Main Mac; holder
   the Mac holding the usable sign-in (NULL: nobody); epoch orders its moves (§6.1); status protocol.ACCOUNT_STATUSES;
   keep is Keep It Here and idle_s the awake seconds without a session (holder side); recall when the Main Mac asked
-  for it back.
+  for it back; back why it is to leave this Mac once no session uses it, and resume that it goes back into Claude Code
+  (§6.4). Holder and epoch change only when a move closes or in a step without one, never while a move is open: the
+  ledger item is worked out from them (keyring.py).
 - link_moves: every move this Mac took part in; side is this Mac's. reason is a protocol.MOVE_REASONS code;
-  fingerprint the carried sign-in's provider fingerprint (never a token); otk the receiver key id used; swap_for, on a
-  lend, the account it replaces. A closed move is kept DECIDED_DAYS: a move id is decided once.
+  fingerprint the carried sign-in's provider fingerprint and spent that of the one which sealing fresh used up (§6.3;
+  never a token); otk the receiver key id used; swap_for, on a lend, the account it replaces. A closed move is kept
+  DECIDED_DAYS: a move id is decided once.
 """
 from __future__ import annotations
 
@@ -40,11 +47,12 @@ _DDL = {
   heard REAL, otk TEXT, info TEXT NOT NULL DEFAULT '{}')""",
     "link_accounts": """CREATE TABLE IF NOT EXISTS link_accounts(provider TEXT NOT NULL, identity TEXT NOT NULL,
   main_id TEXT, holder TEXT, epoch INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, keep INTEGER NOT NULL DEFAULT 0,
-  recall REAL, idle_s REAL NOT NULL DEFAULT 0, updated REAL NOT NULL, PRIMARY KEY(provider, identity))""",
+  recall REAL, idle_s REAL NOT NULL DEFAULT 0, back TEXT, resume INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL,
+  PRIMARY KEY(provider, identity))""",
     "link_moves": """CREATE TABLE IF NOT EXISTS link_moves(id TEXT PRIMARY KEY, kind TEXT NOT NULL,
   provider TEXT NOT NULL, identity TEXT NOT NULL, main_id TEXT, giver TEXT NOT NULL, receiver TEXT NOT NULL,
-  epoch INTEGER NOT NULL, side TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, fingerprint TEXT, otk TEXT,
-  swap_for TEXT, created REAL NOT NULL, updated REAL NOT NULL, closed REAL)""",
+  epoch INTEGER NOT NULL, side TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, fingerprint TEXT, spent TEXT,
+  otk TEXT, swap_for TEXT, created REAL NOT NULL, updated REAL NOT NULL, closed REAL)""",
 }
 LINK_SCHEMA = tuple((name, _DDL[name]) for name in LINK_TABLES)      # what Store._migrate creates, in order
 
@@ -52,11 +60,13 @@ _PEER_COLUMNS = ("mac", "name", "role", "x25519", "ed25519", "pv_min", "pv_max",
                  "seq_echo", "heard", "otk", "info")
 _PEER_JSON = ("seq_in", "otk", "info")
 _PEER_UPDATABLE = frozenset({"name", "pv_min", "pv_max", "app", "removed", "seq_echo", "heard", "otk", "info"})
-_ACCOUNT_COLUMNS = ("provider", "identity", "main_id", "holder", "epoch", "status", "keep", "recall", "idle_s",
-                    "updated")
-_ACCOUNT_SETTABLE = frozenset({"main_id", "holder", "epoch", "status", "keep", "recall", "idle_s"})
+_ACCOUNT_COLUMNS = ("provider", "identity", "main_id", "holder", "epoch", "status", "keep", "recall", "idle_s", "back",
+                    "resume", "updated")
+_ACCOUNT_SETTABLE = frozenset(_ACCOUNT_COLUMNS) - {"provider", "identity", "updated"}
+_ACCOUNT_FLAGS = ("keep", "resume")             # stored as 0 or 1
 _MOVE_COLUMNS = ("id", "kind", "provider", "identity", "main_id", "giver", "receiver", "epoch", "side", "state",
-                 "reason", "fingerprint", "otk", "swap_for", "created", "updated", "closed")
+                 "reason", "fingerprint", "spent", "otk", "swap_for", "created", "updated", "closed")
+_HISTORY = ("snapshots", "readings", "refills", "generations", "alerts")    # what Store.remove deletes with an account
 _DAY = 86400.0
 
 
@@ -71,7 +81,8 @@ def _peer(row):
 
 def _link_account(row):
     account = dict(row)
-    account["keep"] = bool(account["keep"])
+    for name in _ACCOUNT_FLAGS:
+        account[name] = bool(account[name])
     return account
 
 
@@ -152,7 +163,7 @@ class LinkStore:
                     self._write("INSERT OR REPLACE INTO link_meta VALUES(?, ?)", (key, json.dumps(value)))
 
     def role(self):
-        """"main" or "linked" while linked; "standalone" otherwise (Unlink and removal delete link_meta)."""
+        """"main" or "linked" while linked; "standalone" otherwise (`forget_link` takes the role away)."""
         return self.meta("role") or "standalone"
 
     def ledger(self):
@@ -168,8 +179,27 @@ class LinkStore:
 
     def behind(self, mark):
         """True when the keychain's ledger `mark` is above this database's: the database is older than the keychain
-        item, as after a restore (§6.11 (a)), and the Mac must reconcile before it uses any linked account."""
+        item, as after a restore (§6.11), and this Mac puts its accounts right before it uses any of them."""
         return isinstance(mark, int) and not isinstance(mark, bool) and mark > self.ledger()
+
+    def epoch_floor(self):
+        """The highest epoch this Mac has used or heard (§6.1)."""
+        return int(self.meta("epoch_floor", 0))
+
+    def raise_epoch_floor(self, value):
+        """Raises the floor to `value`, as heard from a peer; it only ever goes up. Returns what is stored."""
+        with self.transaction():
+            floor = self.epoch_floor()
+            if value > floor:
+                floor = int(value)
+                self.set_meta(epoch_floor=floor)
+        return floor
+
+    def next_epoch(self):
+        """The epoch of a new move or adoption: above every one this Mac knows, and the new floor. Call it inside the
+        transaction that uses it, so that both are stored or neither."""
+        with self.transaction():
+            return self.raise_epoch_floor(self.epoch_floor() + 1)
 
     def seq_block(self):
         return int(self.meta("seq_block", 0))
@@ -226,20 +256,22 @@ class LinkStore:
 
     def accept_seq(self, mac, slot, seq):
         """True, storing it, when `seq` is above the highest seq accepted from peer `mac` in `slot`: the replay check
-        of §4.3. False for a repeated or older note, and for a removed or unknown peer. Call it inside the
-        transaction that applies the note, so the seq and the note's effects commit together; moves and answers come
-        after it (Moves.on_moves)."""
+        of §4.3. False for a repeated or older note, for a number no Mac reaches, and for an unknown peer. A removed
+        peer is heard until its relay member is gone (`info.gone`): it still has to say that it knows. Of its notes the
+        caller uses only `hello`, `echo` and `unlinked` (§6.9 M3). Call it inside the transaction that applies the note,
+        so the seq and the note's effects commit together; moves and answers come after it (Moves.on_moves)."""
         if slot not in protocol.SLOTS or not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
             raise ValueError("Invalid slot or seq")
         with self.transaction():
             peer = self.peer(mac)
-            if peer is None or peer["removed"] is not None or seq <= peer["seq_in"].get(slot, 0):
+            if peer is None or "gone" in peer["info"] or not (
+                    peer["seq_in"].get(slot, 0) < seq <= protocol.SEQ_MAX):
                 return False
             self._write("UPDATE link_peers SET seq_in=? WHERE mac=?", (_encode({**peer["seq_in"], slot: seq}), mac))
             return True
 
     def remove_peer(self, mac, at=None):
-        """Marks a peer removed (Remove This Mac, Unlink); the row stays, so its notes stay refused."""
+        """Marks a peer removed (Remove This Mac, Unlink); the row stays, so its id stays refused."""
         self._write("UPDATE link_peers SET removed=? WHERE mac=? AND removed IS NULL",
                     (self.clock() if at is None else at, mac))
 
@@ -269,8 +301,7 @@ class LinkStore:
         if "epoch" in fields and not (isinstance(fields["epoch"], int) and not isinstance(fields["epoch"], bool)
                                       and fields["epoch"] >= 0):
             raise ValueError("An epoch is an integer of 0 or more.")
-        if "keep" in fields:
-            fields["keep"] = int(bool(fields["keep"]))
+        fields.update({name: int(bool(fields[name])) for name in _ACCOUNT_FLAGS if name in fields})
         with self.transaction():
             known = self.account(provider, identity)
             if known is None:
@@ -300,6 +331,13 @@ class LinkStore:
         values = [_encode(value) if name in _JSON_COLUMNS else value for name, value in fields.items()]
         self._write("UPDATE accounts SET " + ", ".join(name + "=?" for name in fields) + " WHERE id=?", (*values, key))
 
+    def remove_account(self, key):
+        """Store.remove for an account row that joins the open transaction instead of committing (§6.8 U6)."""
+        with self.transaction():
+            self._write("DELETE FROM accounts WHERE id=?", (key,))
+            for table in _HISTORY:
+                self._write(f"DELETE FROM {table} WHERE account=?", (key,))
+
     # ---- link_moves ----
     def moves(self, *, open_only=False, peer=None):
         """Moves, oldest first: only open ones with `open_only`; only those with Mac `peer` as giver or receiver."""
@@ -323,13 +361,26 @@ class LinkStore:
                           "AND closed IS NULL", (provider, identity))
         return dict(rows[0]) if rows else None
 
+    def given(self, provider, identity):
+        """The fingerprints of this account's sign-ins that this Mac gave away, used up by sealing fresh, or put away:
+        one of these found live in Claude Code is a ghost, not a new sign-in (§6.1 rule 3)."""
+        rows = self._rows("SELECT fingerprint, spent FROM link_moves WHERE provider=? AND identity=? AND side='giver' "
+                          "AND state IN ('sent', 'took', 'forgotten', 'retired')", (provider, identity))
+        return {fingerprint for row in rows for fingerprint in row if fingerprint}
+
+    def taken(self, fingerprint):
+        """True when a move this Mac took carried the sign-in with this fingerprint (§6.5 R1)."""
+        return bool(self._rows("SELECT 1 FROM link_moves WHERE side='receiver' AND state='took' AND fingerprint=?",
+                               (fingerprint,)))
+
     def add_move(self, move_id, *, kind, provider, identity, giver, receiver, epoch, side, state, main_id=None,
-                 reason=None, fingerprint=None, otk=None, swap_for=None):
+                 reason=None, fingerprint=None, spent=None, otk=None, swap_for=None):
         """Writes a new move in its first state; False, changing nothing, when the id is known: a move is decided once
-        (§6.1). Refuses a second open move of one account."""
+        (§6.1). Refuses a second open move of one account. A `kind` of protocol.LOCAL_KINDS is this Mac's alone."""
         if protocol.HEX32.fullmatch(move_id or "") is None:
             raise ValueError("A move id is 32 hex digits.")
-        if kind not in protocol.MOVE_KINDS or provider not in protocol.LINK_PROVIDERS or side not in protocol.SIDES:
+        if kind not in protocol.MOVE_KINDS + protocol.LOCAL_KINDS or provider not in protocol.LINK_PROVIDERS or (
+                side not in protocol.SIDES or kind in protocol.LOCAL_KINDS and side != "giver"):
             raise ValueError("Invalid move kind, app or side")
         if state not in protocol.FIRST_STATES[side] or (reason is not None and reason not in protocol.MOVE_REASONS):
             raise ValueError(f"A {side}'s move cannot start as {state!r} (or the reason is unknown)")
@@ -342,8 +393,23 @@ class LinkStore:
             self._write("INSERT INTO link_moves(" + ", ".join(_MOVE_COLUMNS) + ") VALUES("
                         + ", ".join("?" * len(_MOVE_COLUMNS)) + ")",
                         (move_id, kind, provider, identity, main_id, giver, receiver, epoch, side, state, reason,
-                         fingerprint, otk, swap_for, now, now, None if state in protocol.OPEN_STATES else now))
+                         fingerprint, spent, otk, swap_for, now, now, None if state in protocol.OPEN_STATES else now))
             return True
+
+    def note_move(self, move_id, *, fingerprint=None, spent=None, otk=None):
+        """Writes what becomes known of an open move on its way: the sign-in that sealing fresh made and the one it used
+        up (§6.3), the key it is sealed to. Nothing else changes, not even `updated`, which says how long the move has
+        been in its state. Returns the move."""
+        fields = {"fingerprint": fingerprint, "spent": spent, "otk": otk}
+        fields = {name: value for name, value in fields.items() if value is not None}
+        with self.transaction():
+            move = self.move(move_id)
+            if move is None or move["closed"] is not None:
+                raise ValueError("No such open move")
+            if fields:
+                self._write("UPDATE link_moves SET " + ", ".join(name + "=?" for name in fields) + " WHERE id=?",
+                            (*fields.values(), move_id))
+            return {**move, **fields}
 
     def set_move(self, move_id, state, *, reason=None):
         """Moves a move on to `state`, which must follow its current one (protocol.NEXT_STATES); a closing state stamps
@@ -354,8 +420,10 @@ class LinkStore:
             move = self.move(move_id)
             if move is None:
                 raise ValueError("No such move")
-            if state not in protocol.NEXT_STATES.get((move["side"], move["state"]), ()):
-                raise ValueError(f"A {move['side']}'s move cannot go from {move['state']!r} to {state!r}.")
+            # A retire is never sent, and nothing else ends "retired".
+            never = "sent" if move["kind"] in protocol.LOCAL_KINDS else "retired"
+            if state == never or state not in protocol.NEXT_STATES.get((move["side"], move["state"]), ()):
+                raise ValueError(f"A {move['side']}'s {move['kind']} cannot go from {move['state']!r} to {state!r}.")
             now = self.clock()
             self._write("UPDATE link_moves SET state=?, reason=COALESCE(?, reason), updated=?, closed=? WHERE id=?",
                         (state, reason, now, now if state in protocol.CLOSED_STATES else None, move_id))
@@ -369,8 +437,14 @@ class LinkStore:
 
     # ---- leaving ----
     def forget_link(self):
-        """Unlink step 4 and a removal (§6.8, §6.9): link_meta, link_peers and link_accounts go, in one commit; the
-        moves stay for DECIDED_DAYS. The caller deletes the link-otk-* records and the keychain item."""
+        """The link's tables go, in one commit (§6.8 U6 and X4): Keyring.forget calls this at the right moment. What
+        stays: link_meta's `ledger` and `epoch_floor`, which go on in the next link (§3.4), and the moves, for
+        DECIDED_DAYS. A move still open is closed, so that it can't block its account in a later link: one that was
+        sent is forgotten, a take that stored nothing is declined, a give that sent nothing is undone."""
         with self.transaction():
-            for table in ("link_meta", "link_peers", "link_accounts"):
+            for move in self.moves(open_only=True):
+                state = {"sent": "forgotten", "taking": "declined", "freezing": "aborted"}[move["state"]]
+                self.set_move(move["id"], state, reason="forgotten" if state == "declined" else None)
+            self._write("DELETE FROM link_meta WHERE k NOT IN ('ledger', 'epoch_floor')")
+            for table in ("link_peers", "link_accounts"):
                 self._write(f"DELETE FROM {table}")

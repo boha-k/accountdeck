@@ -1,6 +1,7 @@
 """Linked Macs' data (SPEC §3): its tables inside schema 2, a lent and a borrowed account's row, the records beside the
 accounts' own, what a database put back can bring back, and the rules LinkStore keeps for every other part of the
-link: a note is accepted once, a move is decided once and goes one way, a take is one commit."""
+link: a note is accepted once, a move is decided once and goes one way, a take is one commit, and what must go on
+counting after a link has ended does."""
 import gzip
 import sqlite3
 import time
@@ -10,6 +11,7 @@ from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
 from accountdeck import core
 from accountdeck.core import FrozenAccountError, Store
+from accountdeck.link import protocol
 from accountdeck.link.store import LINK_TABLES, LinkStore
 
 MAIN, PRO = "a1" * 16, "b2" * 16
@@ -92,7 +94,7 @@ class LentAndBorrowedRowTests(SyntheticTestCase):
         engine.vault.put("link-out-" + MOVE, {"v": 1, "provider": "claude_cli", "identity": identity, "record": record})
         with link.transaction():
             link.update_account(key, owner="moved")
-            link.set_account("claude_cli", identity, main_id=key, holder=MAIN, epoch=1, status="moving")
+            link.set_account("claude_cli", identity, main_id=key, holder=MAIN, epoch=0, status="held")
         engine.vault.remove(key)
         link.set_move(MOVE, "sent")
         return link
@@ -180,8 +182,8 @@ class LentAndBorrowedRowTests(SyntheticTestCase):
         self.addCleanup(store.close)
         link = LinkStore(store)
         self.assertEqual((link.ledger(), link.behind(mark)), (1, True))
-        link.forget_link()                                   # a database from before this Mac was linked, too
-        self.assertTrue(link.behind(mark))
+        link.forget_link()                                   # a link's end is no step back: the number stays
+        self.assertEqual((link.role(), link.ledger(), link.behind(mark)), ("standalone", 1, True))
 
 
 class LinkStoreRuleTests(SyntheticTestCase):
@@ -198,16 +200,19 @@ class LinkStoreRuleTests(SyntheticTestCase):
         return self.link.add_move(move, kind="lend", provider="codex", identity="acct-1", giver=MAIN, receiver=PRO,
                                   epoch=3, side="receiver", state="taking")
 
-    def test_a_note_is_accepted_once_and_never_from_a_removed_mac(self):
+    def test_a_note_is_accepted_once_and_a_removed_mac_is_heard_until_its_place_is_gone(self):
         link = self.link
         self.assertEqual([link.accept_seq(MAIN, "ctl", seq) for seq in (5, 5, 4, 9)], [True, False, False, True])
         self.assertTrue(link.accept_seq(MAIN, "deck", 5))    # each slot has its own highest seq
         self.assertFalse(link.accept_seq(PRO, "ctl", 1))     # not a peer
+        self.assertFalse(link.accept_seq(MAIN, "deck", protocol.SEQ_MAX + 1))    # after it nothing would ever be new
         with self.assertRaises(ValueError):                  # a known id with another key
             link.add_peer(MAIN, name="Mac Studio", role="main", x25519=b"y" * 32, ed25519=b"e" * 32, pv_min=1, pv_max=1)
         link.remove_peer(MAIN)
-        self.assertFalse(link.accept_seq(MAIN, "ctl", 99))
         self.assertEqual((link.peers(), len(link.peers(removed=True))), ([], 1))
+        self.assertTrue(link.accept_seq(MAIN, "ctl", 99))    # it still has to say that it knows (§6.9 M3)
+        link.update_peer(MAIN, info={**link.peer(MAIN)["info"], "gone": 1.0})
+        self.assertFalse(link.accept_seq(MAIN, "ctl", 100))
 
     def test_a_move_is_decided_once_and_only_goes_forward(self):
         link = self.link
@@ -223,6 +228,112 @@ class LinkStoreRuleTests(SyntheticTestCase):
         self.assertEqual([m["id"] for m in link.moves(open_only=True)], [OTHER_MOVE])
         self.assertEqual(link.set_account("codex", "acct-1", status="held", epoch=3)["epoch"], 3)
         self.assertEqual(link.set_account("codex", "acct-1", epoch=2)["epoch"], 3)     # an epoch never goes down
+        account = link.set_account("codex", "acct-1", epoch=protocol.SEQ_MAX, back="own", resume=True, keep=None)
+        self.assertEqual((account["epoch"], account["back"]), (protocol.SEQ_MAX, "own"))     # a note's highest one fits
+        self.assertIs(account["resume"], True)
+        self.assertIs(account["keep"], False)
+        for wrong in ({"status": "moving"}, {"updated": 1.0}):      # the first is worked out, the second is the clock's
+            with self.assertRaises(ValueError):
+                link.set_account("codex", "acct-1", **wrong)
+
+    def give(self, move, identity, *states, **known):
+        """A move by which this Mac gives `identity` away, taken through `states`."""
+        self.link.add_move(move, **{"kind": "lend", **known}, provider="codex", identity=identity, giver=PRO,
+                           receiver=MAIN, epoch=4, side="giver", state="freezing")
+        for state in states:
+            self.link.set_move(move, state)
+
+    def test_the_end_of_a_link_closes_its_moves_and_keeps_its_numbers(self):
+        link, sent, freezing = self.link, "e5" * 16, "f6" * 16
+        self.give(sent, "acct-2", "sent")
+        self.give(freezing, "acct-3")
+        link.set_meta(group="0e" * 16, role="linked", mac=PRO, main=MAIN, status="leaving", seq_block=2_000_000)
+        link.set_account("codex", "acct-1", status="held", holder=PRO, epoch=3)
+        link.bump_ledger()
+        link.raise_epoch_floor(7)
+        link.forget_link()
+        self.assertEqual({move["id"]: (move["state"], move["reason"]) for move in link.moves()},
+                         {MOVE: ("declined", "forgotten"), sent: ("forgotten", None), freezing: ("aborted", None)})
+        self.assertEqual(link.moves(open_only=True), [])     # an open one would block its account in the next link
+        self.assertEqual(link.all_meta(), {"ledger": 1, "epoch_floor": 7})
+        self.assertEqual((link.role(), link.peers(removed=True), link.accounts()), ("standalone", [], []))
+
+    def test_an_epoch_is_never_given_twice(self):
+        link = self.link
+        with link.transaction():
+            self.assertEqual([link.next_epoch(), link.next_epoch()], [1, 2])
+        self.assertEqual([link.raise_epoch_floor(9), link.raise_epoch_floor(5)], [9, 9])     # heard from a peer
+        with self.assertRaises(KeyError):                    # the process dies before the commit: nothing used it
+            with link.transaction():
+                self.assertEqual(link.next_epoch(), 10)
+                raise KeyError("crash")
+        self.assertEqual((link.epoch_floor(), link.next_epoch()), (9, 10))
+
+    def test_which_sign_ins_this_mac_gave_away(self):
+        link = self.link
+        link.note_move(MOVE, fingerprint="came")
+        self.give("a7" * 16, "acct-2", "sent", "took", fingerprint="untouched")
+        self.give("b8" * 16, "acct-2", "sent", "took", fingerprint="rebuilt", spent="its spent one")
+        for number, (kind, *states) in enumerate((("lend", "sent", "took"), ("lend", "sent", "forgotten"),
+                                                  ("retire", "retired"), ("lend", "aborted"),
+                                                  ("lend", "sent", "returned"), ("lend", "sent"))):
+            move = f"{number:032x}"
+            self.give(move, "acct-2", kind=kind, fingerprint=f"old-{number}")
+            fresh = {**link.move(move), "spent": f"old-{number}", "fingerprint": f"new-{number}"}
+            link.note_move(move, spent=f"old-{number}")      # it is sealed fresh
+            self.assertEqual((link.note_move(move, fingerprint=f"new-{number}"), link.move(move)), (fresh, fresh))
+            for state in states:
+                link.set_move(move, state)
+        # Not those of a give that came to nothing: that sign-in is this Mac's own again.
+        self.assertEqual(link.given("codex", "acct-2"), {"untouched", "rebuilt", "its spent one"} | {
+            f"{age}-{n}" for age in ("old", "new") for n in (0, 1, 2, 5)})
+        self.assertFalse(link.taken("came"))                 # not decided yet
+        link.set_move(MOVE, "took")
+        self.assertEqual((link.taken("came"), link.taken("new-0")), (True, False))
+        self.assertEqual(link.given("codex", "acct-1"), set())          # this Mac took that one
+        for move in (MOVE, "0a" * 16):                       # a decided move stays as it was decided
+            with self.assertRaises(ValueError):
+                link.note_move(move, fingerprint="other")
+
+    def test_a_sign_in_put_away_is_never_sent(self):
+        link, retire = self.link, "e5" * 16
+        self.give(retire, "acct-2", kind="retire")
+        with self.assertRaises(ValueError):
+            link.set_move(retire, "sent")
+        self.assertIsNotNone(link.set_move(retire, "retired")["closed"])
+        self.give("f6" * 16, "acct-2")
+        with self.assertRaises(ValueError):                  # only a retire ends so: a lend would have kept its copy
+            link.set_move("f6" * 16, "retired")
+        with self.assertRaises(ValueError):                  # and no other Mac can ask for one
+            link.add_move("a7" * 16, kind="retire", provider="codex", identity="acct-3", giver=MAIN, receiver=PRO,
+                          epoch=4, side="receiver", state="taking")
+
+    def test_an_account_goes_with_all_it_left_in_the_database(self):
+        store, link = self.store, self.link
+        other = store.save_account("codex", "acct-9", "Other", "other@example.test")
+        tables = [name for name, in store.db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                  if "account" in [column[1] for column in store.db.execute(f"PRAGMA table_info({name})")]]
+        self.assertGreaterEqual(len(tables), 5)
+
+        def rows(key):
+            return [store.db.execute(f"SELECT count(*) FROM {name} WHERE account=?", (key,)).fetchone()[0]
+                    for name in tables]
+        for key in (self.key, other):
+            for name in tables:
+                columns = [column for column in store.db.execute(f"PRAGMA table_info({name})") if not column[5]]
+                names = [column[1] for column in columns if column[1] != "account" and column[3]]
+                store.db.execute(f"INSERT INTO {name}(account{''.join(', ' + n for n in names)}) VALUES(?"
+                                 + ", 1" * len(names) + ")", (key,))
+        store.db.commit()
+        with self.assertRaises(KeyError):                    # it joins the caller's transaction, unlike Store.remove
+            with link.transaction():
+                link.remove_account(self.key)
+                raise KeyError("crash")
+        self.assertEqual((store.account(self.key) is None, rows(self.key)), (False, [1] * len(tables)))
+        with link.transaction():
+            link.remove_account(self.key)
+        self.assertEqual((store.account(self.key), rows(self.key)), (None, [0] * len(tables)))
+        self.assertEqual((store.account(other) is None, rows(other)), (False, [1] * len(tables)))
 
     def test_a_take_is_one_commit_or_nothing(self):
         link, store = self.link, self.store

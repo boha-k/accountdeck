@@ -42,7 +42,7 @@ from ..config import LOCAL_SETTINGS
 from ..core import DeckError, is_frozen
 from . import crypto, protocol
 from .carrier import CarrierError
-from .keyring import RESTORED, UNMERGED, KeyringDoc
+from .keyring import RESTORED, KeyringDoc, LedgerDoc
 
 INVITE_GRACE = 120.0        # the relay keeps the invite's member this much longer than the invite: a code typed in the
 #                             last second still gets its welcome to the new Mac
@@ -89,6 +89,7 @@ OLD_INVITES = "The relay still holds two earlier invites. Try again in a few min
 CARRIER_ODD = "The relay gave an answer AccountDeck doesn't expect. Check the relay address and its version."
 ONLY_A_RELAY = "This link uses a shared folder, so there is no relay to set up."
 THE_MAIN = "the Main Mac"    # until the new Mac has heard its name
+INVITE_TEXTS = {"waiting": NO_CODE_YET, "code_needed": None, "expired": EXPIRED, "burned": BURNED}
 
 WAITING = "Waiting for {main}…"
 ENTER_CODE = "Enter this code on {main}"
@@ -97,10 +98,10 @@ DONE = "Linked. This Mac now shows {main}'s deck."
 
 class _Joiner:
     """The Mac that took the invite, as its first join note said. Its id, keys and commitment go into the code, and all
-    the rest is signed with one of those keys."""
+    the rest is signed with one of those keys. `base`: how payloads to it start."""
 
-    def __init__(self, header, payload, *, join_key, welcome_key):
-        self.mac, self.seq = header.sender, header.seq
+    def __init__(self, header, payload, base, *, join_key, welcome_key):
+        self.mac, self.seq, self.base = header.sender, header.seq, base
         self.name, self.app = clean_name(payload["name"]), clean_name(payload["app"], "?")
         self.x25519, self.ed25519 = _unb64(payload["x25519"]), _unb64(payload["ed25519"])
         self.pv, self.token_sha256, self.commit = payload["pv_range"], payload["token_sha256"], payload["commit"]
@@ -110,10 +111,10 @@ class _Joiner:
 
 
 class _Invited:
-    """An invite of this Main Mac, from P1 until its relay member is gone (P8). `base`: how its payloads start."""
+    """An invite of this Main Mac, from P1 until its relay member is gone (P8)."""
 
-    def __init__(self, invite, identity, base):
-        self.invite, self.identity, self.base = invite, identity, base
+    def __init__(self, invite, identity):
+        self.invite, self.identity = invite, identity
         self.joiner, self.tries_left, self.burned = None, protocol.CODE_TRIES, False
         self.owed = None            # the welcome payload not delivered yet
         self.member_gone = False    # its relay member was taken away (or will end by itself)
@@ -135,7 +136,8 @@ class _Invited:
 
 
 class _Joining:
-    """A join under way on the new Mac, from P2 until this Mac is linked (P7) or the join ended."""
+    """A join under way on the new Mac, from P2 until this Mac is linked (P7) or the join ended. `base`: how its
+    payloads start."""
 
     def __init__(self, invite, identity, base, *, settings, relay_token):
         self.invite, self.identity, self.base = invite, identity, base
@@ -179,7 +181,7 @@ class Pairing:
         """link-setup on the Main Mac. `carrier` is {"kind": "relay", "url": "https://<host>"} or {"kind": "folder",
         "path": <abs path>}; `setup_token` (relay only) creates the group with POST /v1/groups and is never stored.
         Makes this Mac's identity and keychain items, writes link_meta (role "main"). Answers {}. What fails is undone:
-        the Mac is then not linked, as before."""
+        the Mac is then not linked; its ledger item stays, as after every link."""
         service, store = self.service, self.service.store
         with self._acting:
             self._may_link(joining=False)
@@ -192,7 +194,7 @@ class Pairing:
                 raise DeckError(NO_TOKEN)
             identity, group = crypto.new_identity(), os.urandom(16).hex()
             token = os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None
-            undo = [lambda: service.keyring.delete(ledger=False)]
+            before, undo = service.keyring.ended(store), [service.keyring.delete]
             try:
                 # The secrets first, then the database, then the ledger item: a crash in between never looks like a
                 # data folder put back from a copy (keyring.py).
@@ -203,8 +205,10 @@ class Pairing:
                 link.create_group(setup_token)
                 undo.append(link.delete_group)
                 with store.transaction():
-                    self._start_link(group=group, role="main", identity=identity, main=identity.mac, carrier=settings)
-                undo.append(store.forget_link)
+                    self._start_link(before, group=group, role="main", identity=identity, main=identity.mac,
+                                     carrier=settings)
+                # `forget` runs first and does it all, unless the keychain is locked.
+                undo += [store.forget_link, lambda: service.keyring.forget(store)]
                 service.raise_ledger()
             except BaseException as error:
                 for step in reversed(undo):
@@ -239,7 +243,7 @@ class Pairing:
                      else {"kind": "folder", "name": crypto.link_folder(group)})
             invited = _Invited(crypto.Invite(group, os.urandom(8).hex(), os.urandom(32), identity.mac,
                                              identity.x25519_public, identity.ed25519_public, expires,
-                                             (protocol.PV_MIN, protocol.PV_MAX), place), identity, self._base(identity))
+                                             (protocol.PV_MIN, protocol.PV_MAX), place), identity)
             try:
                 carrier.add_member(invited.member, _sha256(crypto.invite_relay_token(invited.invite)), invite=True,
                                    ttl=protocol.INVITE_TTL + INVITE_GRACE)
@@ -291,8 +295,7 @@ class Pairing:
                         invited.tries_left -= 1
                         invited.burned = invited.tries_left <= 0
             if state != "code_needed":
-                raise DeckError({None: NO_INVITE, "waiting": NO_CODE_YET, "expired": EXPIRED, "burned": BURNED}[state]
-                                .format(main=service.name()))
+                raise DeckError(NO_INVITE if state is None else INVITE_TEXTS[state].format(main=service.name()))
             if right:
                 self._link(invited, carrier, secret)
             elif invited.burned:
@@ -307,7 +310,7 @@ class Pairing:
         Nothing is sent before the keychain knows of the peer (§0A A2): a data folder put back later still has it."""
         service, store, joiner = self.service, self.service.store, invited.joiner
         identity, prefs = invited.identity, service.engine.prefs
-        welcome = {**invited.base, "step": 2, "otk": service.moves.receive_key(),
+        welcome = {**joiner.base, "step": 2, "otk": service.moves.receive_key(),
                    "proof": _b64(crypto.pairing_proof(identity, joiner.x25519, **joiner.seen, secret=secret)),
                    "main": {"mac": identity.mac, "name": service.name(), "x25519": _b64(identity.x25519_public),
                             "ed25519": _b64(identity.ed25519_public), "pv_range": [protocol.PV_MIN, protocol.PV_MAX],
@@ -322,16 +325,19 @@ class Pairing:
             carrier.add_member(joiner.mac, joiner.token_sha256, invite=False, ttl=None)
         except CarrierError as error:
             raise _refusal(error, carrier.kind) from None
-        for mac in earlier:
-            _try(lambda: carrier.remove_member(mac), "link.pair_earlier")
+        gone = {mac for mac in earlier if _try(lambda mac=mac: carrier.remove_member(mac), "link.pair_earlier")}
+        since = service.next_seq()      # another Mac that echoes a higher number was there after this one joined (§7.4)
         with store.transaction():
             for mac in earlier:
                 store.remove_peer(mac)
+                if mac in gone:
+                    self._note(mac, gone=service.engine.clock())
             store.add_peer(joiner.mac, name=joiner.name, role="linked", x25519=joiner.x25519, ed25519=joiner.ed25519,
                            pv_min=joiner.pv[0], pv_max=joiner.pv[1], app=joiner.app)
-            store.update_peer(joiner.mac, info={**store.peer(joiner.mac)["info"], "token_sha256": joiner.token_sha256})
+            self._note(joiner.mac, token_sha256=joiner.token_sha256, since=since)
             store.accept_seq(joiner.mac, "join", joiner.seq)
         service.raise_ledger()
+        service.send_soon()             # so that the others answer
         with self._lock:
             invited.owed, self._invited = welcome, None
             self._closing.append(invited)
@@ -402,7 +408,7 @@ class Pairing:
             # New keys every time, also after a join that came to nothing: the Main Mac may have added the Mac id of
             # that one and removed it since, and a removed id stays removed.
             identity = crypto.new_identity()
-            joining = _Joining(invite, identity, self._base(identity), settings=settings,
+            joining = _Joining(invite, identity, self._base(identity, invite.pv), settings=settings,
                                relay_token=os.urandom(crypto.KEY_SIZE) if settings["kind"] == "relay" else None)
             with self._lock:
                 old, self._joining = self._joining, None
@@ -439,13 +445,15 @@ class Pairing:
         with self._lock:
             invited, joining = self._invited, self._joining
             if invited is not None and role == "main":
-                invite = {"state": invited.state(now), "expires_at": invited.invite.expires,
+                invite = {"state": invited.state(now), "text": None, "expires_at": invited.invite.expires,
                           "tries_left": invited.tries_left, "joiner": invited.joiner and invited.joiner.name}
             if joining is not None and (joining.state != "done" or role == "linked"):       # "done" ends with an Unlink
                 code = joining.code if joining.shown and joining.state == "waiting" and joining.text is None and (
                     now < joining.invite.expires) else None
                 join = {"state": "show_code" if code else joining.state, "code": code, "main": joining.main,
                         "text": joining.text or (ENTER_CODE if code else WAITING).format(main=joining.main or THE_MAIN)}
+        if invite is not None and INVITE_TEXTS[invite["state"]] is not None:
+            invite["text"] = INVITE_TEXTS[invite["state"]].format(main=self.service.name())
         return {"invite": invite, "join": join}
 
     # ---- the link thread ----
@@ -509,7 +517,7 @@ class Pairing:
                 if joiner is None or invited is None or invited.joiner is not None or invited.state(now) != "waiting":
                     return                  # the first one binds the invite, for good
                 invited.joiner = joiner
-                invited.owed = {**invited.base, "step": 1, "nonce": _b64(joiner.nonce_main)}
+                invited.owed = {**joiner.base, "step": 1, "nonce": _b64(joiner.nonce_main)}
             self._deliver(invited)
         else:
             nonce = _unb64(payload["nonce"])
@@ -544,7 +552,7 @@ class Pairing:
                                                sender=invited.invite.main_mac, recipient=header.sender)
         except crypto.LinkCryptoError:
             return None
-        return _Joiner(header, payload, welcome_key=welcome_key,
+        return _Joiner(header, payload, self._base(invited.identity, payload["pv_range"]), welcome_key=welcome_key,
                        join_key=crypto.join_key(invited.invite, header.sender))
 
     def _on_welcome(self, header, payload):
@@ -637,8 +645,9 @@ class Pairing:
     # ---- P7 ----
     def _finish(self, joining):
         """P7: this Mac is linked. The Main Mac has added it, so this must end well: what fails now (a locked keychain,
-        a full disk) shows its reason and is tried again by `tick`. Each step can run again, in the order that a crash
-        never makes look like a data folder put back (keyring.py): the secrets, the database, the ledger item."""
+        a full disk) shows its reason and is tried again by `tick`. The order is one that a crash never makes look like
+        a data folder put back (keyring.py): the secrets, the database, the ledger item. The database's step runs once:
+        a second time it would take the new link for an earlier one."""
         if not self._acting.acquire(blocking=False):
             return                          # an action runs: the next tick
         service, store, invite, identity = self.service, self.service.store, joining.invite, joining.identity
@@ -651,17 +660,16 @@ class Pairing:
             try:
                 service.keyring.save(KeyringDoc.of(identity, relay_token=joining.relay_token, group=invite.group,
                                                    role="linked", carrier=joining.settings))
-                with store.transaction():
-                    self._start_link(group=invite.group, role="linked", identity=identity, main=invite.main_mac,
-                                     carrier=joining.settings)
-                    store.add_peer(invite.main_mac, name=name, role="main", app=clean_name(main["app"], "?"),
-                                   x25519=invite.main_x25519, ed25519=invite.main_ed25519,
-                                   pv_min=main["pv_range"][0], pv_max=main["pv_range"][1])
-                    store.update_peer(invite.main_mac, otk=joining.welcome["otk"], heard=service.engine.clock())
-                    store.accept_seq(invite.main_mac, "welcome", joining.seq)
-                    for row in service.engine.store.accounts():
-                        if row["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row):
-                            store.set_account(row["provider"], row["identity"], holder=identity.mac, status=UNMERGED)
+                if not self._written(joining):
+                    before = service.keyring.ended(store)
+                    with store.transaction():
+                        self._start_link(before, group=invite.group, role="linked", identity=identity,
+                                         main=invite.main_mac, carrier=joining.settings)
+                        store.add_peer(invite.main_mac, name=name, role="main", app=clean_name(main["app"], "?"),
+                                       x25519=invite.main_x25519, ed25519=invite.main_ed25519,
+                                       pv_min=main["pv_range"][0], pv_max=main["pv_range"][1])
+                        store.update_peer(invite.main_mac, otk=joining.welcome["otk"], heard=service.engine.clock())
+                        store.accept_seq(invite.main_mac, "welcome", joining.seq)
                 service.raise_ledger()
                 carrier = service.open_carrier(joining.settings, group=invite.group, member=identity.mac,
                                                token=joining.relay_token)
@@ -687,13 +695,47 @@ class Pairing:
         store = self.service.store
         return (store.meta("group"), store.meta("mac")) == (joining.invite.group, joining.identity.mac)
 
-    def _start_link(self, *, group, role, identity, main, carrier):
-        """Writes this link's meta rows, inside the caller's transaction, over whatever an earlier link left. The note
-        counter's block is this Mac's, not the link's: a join has already used numbers from it."""
-        store, seq_block = self.service.store, self.service.store.seq_block()
+    def _start_link(self, before, *, group, role, identity, main, carrier):
+        """Writes this link's meta rows and its first link rows, inside the caller's transaction. `before`: what this
+        Mac remembers of its links (Keyring.ended), asked before the transaction. A link still in the database is one
+        whose keys are gone: it ends here, as Unlink or Stop Linking would leave the accounts.
+
+        Nothing starts at 0 again, so that a data folder put back later never has a number this link uses (§6.11). The
+        counters go on from the higher one of the item and the database (the item's `seq_block` is never the lower one),
+        and `ledger` one further, so that the item is behind until it is written. An account `before` names has its row
+        from the start: at a new epoch when it is usable here, else as nobody's, at the epoch it had."""
+        service, store, before = self.service, self.service.store, before or LedgerDoc(identity.mac)
+        names = {protocol.account_ref(row["provider"], row["identity"]): row for row in store.accounts()}
+        if store.role() != "standalone":
+            service.moves.end_rows()
         store.forget_link()
-        store.set_meta(group=group, role=role, mac=identity.mac, name=self.service.name(), main=main, carrier=carrier,
-                       status="active", created=self.service.engine.clock(), seq_block=seq_block or None)
+        store.raise_epoch_floor(before.epoch_floor)
+        store.set_meta(group=group, role=role, mac=identity.mac, name=service.name(), main=main, carrier=carrier,
+                       status="active", created=service.engine.clock(), seq_block=before.seq_block or None,
+                       ledger=max(before.ledger, store.ledger()) + 1)
+        marks = {**before.out, **before.held}
+        for row in service.engine.store.accounts():
+            if row["provider"] not in protocol.LINK_PROVIDERS:
+                continue
+            ref = protocol.account_ref(row["provider"], row["identity"])
+            names[ref] = row
+            if is_frozen(row):
+                continue
+            known = marks.pop(ref, None) is not None
+            if role == "main" and known:
+                store.set_account(row["provider"], row["identity"], main_id=row["id"], holder=identity.mac,
+                                  status="held", epoch=store.next_epoch())
+            elif role == "linked":              # each one of its own is in the merge plan (§7.4)
+                store.set_account(row["provider"], row["identity"], holder=identity.mac, status="unmerged",
+                                  epoch=store.next_epoch() if known else 0)
+        for ref, mark in marks.items():
+            if ref in names and mark.epoch:     # 0: no link ever took it
+                store.set_account(names[ref]["provider"], names[ref]["identity"], status="signin", epoch=mark.epoch)
+
+    def _note(self, mac, **info):
+        """Adds to what is kept about peer `mac` (link_peers.info)."""
+        store = self.service.store
+        store.update_peer(mac, info={**store.peer(mac)["info"], **info})
 
     def _end(self, joining, text, step="failed"):
         """A join that came to nothing: this Mac stays as it was."""
@@ -739,8 +781,10 @@ class Pairing:
             raise DeckError(UNREACHABLE[self.service.store.meta("carrier")["kind"]], "network")
         return identity, carrier
 
-    def _base(self, identity):
-        return protocol.base(mac=identity.mac, name=self.service.name(), app=__version__)
+    def _base(self, identity, theirs):
+        """How a payload to a Mac that speaks the protocol versions `theirs` starts: in the common one (§4.8)."""
+        return protocol.base(mac=identity.mac, name=self.service.name(), app=__version__,
+                             pv=protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), theirs))
 
     def _deliver(self, side):
         """Seals and puts the note `side` (an _Invited or _Joining) still owes. When the carrier or the keychain does
@@ -854,11 +898,13 @@ def _refusal(error, kind, *, auth=RELAY_FORGOT, conflict=CARRIER_ODD):
 
 
 def _try(step, event):
-    """Runs a clean-up step whose failure must not hide what came before it."""
+    """Runs a clean-up step whose failure must not hide what came before it. True when it worked."""
     try:
         step()
+        return True
     except Exception as error:
         diagnostics.log_exception(event, error)
+        return False
 
 
 def _log(step, mac=None, **fields):

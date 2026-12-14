@@ -12,6 +12,7 @@ import base64
 from dataclasses import replace
 import hashlib
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -26,7 +27,7 @@ from tests.test_antigravity_store import FakeSecurity
 
 from accountdeck import contract, diagnostics, procs
 from accountdeck.config import Settings
-from accountdeck.core import DeckError, Store
+from accountdeck.core import RESTORED as DB_RESTORED, DeckError, Store, is_frozen
 from accountdeck.link import crypto, keyring, pairing, protocol
 from accountdeck.link.carrier import Carrier, CarrierError, FolderCarrier, InboxItem, MemoryCarrier, MemoryHub
 from accountdeck.link.fake_relay import FakeRelay
@@ -147,12 +148,45 @@ class Mac:
     def __init__(self, name, relay, folder, keychain_file, clock):
         self._name, self.relay, self.clock = name, relay, clock
         self.folder, self.keychain_file = folder, keychain_file
-        self.deck = Store(folder, clock=clock)
-        self.engine = SimpleNamespace(owns_login=True, clock=clock, store=self.deck, bump=lambda: None,
-                                      prefs=Settings({}, home=folder))
-        self.moves = SimpleNamespace(receive_key=lambda: {"id": "0f" * 8, "pub": base64.b64encode(b"\7" * 32).decode()})
-        self.store, self.carrier, self.unsent, self.dropped = LinkStore(self.deck), None, False, []
+        self.engine = SimpleNamespace(owns_login=True, clock=clock, bump=lambda: None, prefs=Settings({}, home=folder))
+        self.moves = SimpleNamespace(receive_key=lambda: {"id": "0f" * 8, "pub": base64.b64encode(b"\7" * 32).decode()},
+                                     end_rows=self.end_rows)
+        self.carrier, self.unsent, self.dropped = None, False, []
+        self.open()
+
+    def open(self):
+        """The data folder as it is on the disk now, and a restart."""
+        self.deck = self.engine.store = Store(self.folder, clock=self.clock)
+        self.store = LinkStore(self.deck)
         self.restart()
+
+    def copied(self):
+        """A copy of the data folder as it is now."""
+        self.deck.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return shutil.copytree(self.folder, Path(tempfile.mkdtemp(dir=self.folder.parent)) / "copy")
+
+    def put_back(self, copy=None):
+        """That copy takes the place of the data folder while AccountDeck is closed (None: a new, empty folder). Answers
+        what the next start finds."""
+        self.connect(None)
+        self.deck.close()
+        shutil.rmtree(self.folder)
+        if copy is None:
+            self.folder.mkdir()
+        else:
+            shutil.copytree(copy, self.folder)
+        self.open()
+        return self.keyring.check(self.store)
+
+    def end_rows(self):
+        """What Moves.end_rows is to do: X3 of §6.8 on the Main Mac, the rows of U6 on a Linked Mac."""
+        assert self.store.role() != "standalone", "It needs the link's tables as they were."
+        for row in self.store.accounts():
+            account = self.deck.find(row["provider"], row["identity"])
+            if is_frozen(account) and self.store.role() == "main":
+                self.store.update_account(account["id"], owner="v2")
+            elif is_frozen(account):
+                self.store.remove_account(account["id"])
 
     def restart(self):
         """What a restart leaves: the database and the keychain."""
@@ -183,6 +217,7 @@ class Mac:
         self.keyring.record(self.store)
 
     def send_soon(self):
+        assert self.keyring.settled(self.store), "Nothing leaves this Mac before the ledger item knows of it (§3.4)."
         self.unsent = True
 
     def turn(self):
@@ -191,7 +226,11 @@ class Mac:
         if self.unsent and self.carrier is not None:
             self.unsent = False
             for peer in self.store.peers():
-                self.carrier.put(peer["mac"], "ctl", self.ctl(peer))
+                try:
+                    self.carrier.put(peer["mac"], "ctl", self.ctl(peer))
+                except CarrierError as error:
+                    if error.status != 404:             # a peer made up by a test: the relay doesn't know it (§4.10)
+                        raise
         try:
             items = self.carrier.fetch(0) if self.carrier is not None else []
         except CarrierError as error:
@@ -219,9 +258,10 @@ class Mac:
         identity, group = self.identity(), self.store.meta("group")
         key = crypto.direction_key(identity, peer["x25519"], group=group, sender=identity.mac, recipient=peer["mac"])
         return crypto.seal_note(identity, key, group=group, recipient=peer["mac"], slot=1, seq=self.next_seq(), payload={
-            **protocol.base(mac=identity.mac, name=self._name, app="2.4.0"), "pv_range": [1, 1],
-            "echo": {"ctl": 0, "deck": 0}, "otk": self.moves.receive_key(), "presence": {"watching": False, "idle_s": None},
-            "moves": [], "answers": [], "holdings": []})
+            **protocol.base(mac=identity.mac, name=self._name, app="2.4.0"), "pv_range": [1, 1], "hello": "ab" * 16,
+            "hello_echo": None, "floor": self.store.epoch_floor(), "echo": {"ctl": 0, "deck": 0},
+            "otk": self.moves.receive_key(), "presence": {"watching": False, "idle_s": None}, "moves": [], "answers": [],
+            "holdings": []})
 
     def view(self):
         return self.pairing.view(self.clock())
@@ -271,7 +311,7 @@ class LinkTestCase(SyntheticTestCase):
         folder.mkdir()
         mac = Mac(name, self.relay, folder, self.keychain, self.clock)
         self.macs.append(mac)
-        self.addCleanup(mac.deck.close)
+        self.addCleanup(lambda: mac.deck.close())
         return mac
 
     def refused(self, text, call, *args, **kwargs):
@@ -297,6 +337,28 @@ class LinkTestCase(SyntheticTestCase):
         pump(self.main, joiner)
         self.assertEqual(joiner.role, "linked")
 
+    def save(self, mac, *names, **fields):
+        for name in names:
+            mac.deck.save_account("codex", name, name, f"{name}@example.test", **fields)
+
+    def moved(self, name, giver, receiver):
+        """What a finished move of that account leaves in both databases and both ledger items (§6.3, §6.4)."""
+        epoch = giver.store.next_epoch()
+        giver.deck.update(giver.deck.find("codex", name)["id"], owner="moved")
+        self.save(receiver, name)
+        receiver.deck.update(receiver.deck.find("codex", name)["id"], owner="v2")
+        for mac in (giver, receiver):
+            mac.store.raise_epoch_floor(epoch)
+            mac.store.set_account("codex", name, holder=receiver.store.meta("mac"), epoch=epoch,
+                                  status="lent" if mac is self.main is giver else "held")
+            mac.raise_ledger()
+
+    def links(self, mac):
+        """The link rows: {name: (who has it, status, epoch)}."""
+        macs = {None: None, self.main.store.meta("mac"): "main", self.pro.store.meta("mac"): "pro"}
+        return {row["identity"]: (macs.get(row["holder"], "another"), row["status"], row["epoch"])
+                for row in mac.store.accounts()}
+
 
 class PairingTests(LinkTestCase):
     def test_two_macs_pair_and_each_keeps_the_other(self):
@@ -306,7 +368,7 @@ class PairingTests(LinkTestCase):
         with mock.patch.object(diagnostics, "log") as log, mock.patch.object(crypto, "new_code_secret", lambda: "X4T2"):
             started = time.perf_counter()
             text, code = self.to_code()
-            self.assertEqual(self.main.view()["invite"], {"state": "code_needed", "expires_at": self.now + 900,
+            self.assertEqual(self.main.view()["invite"], {"state": "code_needed", "text": None, "expires_at": self.now + 900,
                                                           "tries_left": 5, "joiner": "MacBook Pro"})
             self.assertEqual(self.pro.view()["join"], {"state": "show_code", "code": code, "main": "Mac Studio",
                                                        "text": "Enter this code on Mac Studio"})
@@ -330,22 +392,24 @@ class PairingTests(LinkTestCase):
         for row, identity, name, role in ((of_pro, pro, "MacBook Pro", "linked"), (of_main, main, "Mac Studio", "main")):
             self.assertEqual((row["x25519"], row["ed25519"], row["name"], row["role"], row["pv_min"], row["removed"]),
                              (identity.x25519_public, identity.ed25519_public, name, role, 1, None))
-        self.assertEqual((of_main["otk"], of_main["heard"], list(of_main["seq_in"]), sorted(of_pro["seq_in"])),
-                         (self.main.moves.receive_key(), self.now, ["welcome"], ["ctl", "join"]))    # its first ctl came
-        self.assertEqual(sorted(members), sorted([main.mac, pro.mac]))                         # and ended the invite (P8)
+        self.assertEqual((of_main["otk"], of_main["heard"], sorted(of_main["seq_in"]), sorted(of_pro["seq_in"])),
+                         (self.main.moves.receive_key(), self.now, ["ctl", "welcome"], ["ctl", "join"]))     # its first ctl
+        self.assertEqual(sorted(members), sorted([main.mac, pro.mac]))                         # came: no invite now (P8)
         self.assertEqual(members[pro.mac]["sha256"], of_pro["info"]["token_sha256"])
+        # A Mac that echoes a higher number than `since` was awake after this one was added: it was sent that ctl then.
+        self.assertTrue(0 < of_pro["info"]["since"] < of_main["seq_in"]["ctl"])
         group = self.main.store.meta("group")
         for mac, role in ((self.main, "main"), (self.pro, "linked")):
             meta, doc = mac.store.all_meta(), mac.keyring.load()
             self.assertEqual((meta["group"], meta["role"], meta["main"], meta["carrier"], meta["ledger"], meta["status"]),
-                             (group, role, main.mac, RELAY, 1, "active"))
+                             (group, role, main.mac, RELAY, 2 if role == "main" else 1, "active"))
             self.assertEqual((doc.group, doc.role, doc.carrier, doc.mac), (group, role, RELAY, meta["mac"]))
             self.assertEqual((mac.keyring.load_ledger().ledger, list(mac.keyring.load_ledger().peers)),
                              (meta["ledger"], [peer["mac"] for peer in mac.store.peers()]))
             self.assertEqual(meta["seq_block"], protocol.SEQ_BLOCK)     # a join has used numbers: they are not lost
         # The new Mac's own sign-ins are entered, not yet merged; the one that belongs elsewhere already is not.
         self.assertEqual([(row["provider"], row["identity"], row["holder"], row["status"]) for row in self.pro.store.accounts()],
-                         [("claude_cli", "u-1", pro.mac, keyring.UNMERGED), ("codex", "acct-1", pro.mac, keyring.UNMERGED)])
+                         [("claude_cli", "u-1", pro.mac, "unmerged"), ("codex", "acct-1", pro.mac, "unmerged")])
         self.assertEqual(set(self.pro.keyring.load_ledger().held), {account_ref("claude_cli", "u-1"),
                                                                     account_ref("codex", "acct-1")})
         self.assertEqual(self.pro.view(), {"invite": None, "join": {
@@ -625,8 +689,8 @@ class PairingTests(LinkTestCase):
                              (known, {}), (crypto.Identity(invite.main_mac, new.x25519, new.ed25519), {})):
             with self.subTest(changes):
                 self.assertIsNone(self.play_join(invite, who, nonce=nonce, **changes))
-                self.assertEqual(self.main.view()["invite"], {"state": "waiting", "expires_at": invite.expires,
-                                                              "tries_left": 5, "joiner": None})
+                self.assertEqual(self.main.view()["invite"], {"state": "waiting", "text": pairing.NO_CODE_YET,
+                                                              "expires_at": invite.expires, "tries_left": 5, "joiner": None})
         self.main.store.remove_peer(known.mac)
         self.assertIsNone(self.play_join(invite, known, nonce=nonce))
         self.assertEqual(len(self.main.store.peers(removed=True)), 1)
@@ -776,17 +840,14 @@ class PairingTests(LinkTestCase):
     def test_a_data_folder_put_back_does_not_start_a_second_link(self):
         """Put back from before the link, it says this Mac was never linked. The keychain knows better."""
         just_set_up = self.mac("Mac mini")
+        copies = [(mac, mac.copied()) for mac in (just_set_up, self.pro)]
         just_set_up.pairing.setup(RELAY, SETUP)
-        self.assertEqual(just_set_up.keyring.load_ledger().ledger, 0)               # no step has been taken yet
-        just_set_up.store.forget_link()
-        just_set_up.restart()
-        self.refused("restored from a copy", just_set_up.pairing.setup, RELAY, SETUP)
         self.link()
         text, items = self.main.pairing.invite()["text"], dict(self.security.items)
-        self.pro.store.forget_link()
-        self.pro.restart()
-        for call in (lambda: self.pro.pairing.join(text), lambda: self.pro.pairing.setup(RELAY, SETUP)):
-            self.assertEqual(self.refused("restored from a copy", call).code, "recovery")
+        for mac, copy in copies:
+            self.assertEqual(mac.put_back(copy).data, "restored")
+            for call in (lambda: mac.pairing.join(text), lambda: mac.pairing.setup(RELAY, SETUP)):
+                self.assertEqual(self.refused("restored from a copy", call).code, "recovery")
         self.assertEqual(self.security.items, items)
 
     def test_a_shared_folder_is_found_on_the_new_mac(self):
@@ -813,20 +874,27 @@ class PairingTests(LinkTestCase):
         self.refused("Can't use the shared folder", self.main.pairing.invite)
 
     def test_a_set_up_that_fails_leaves_nothing(self):
-        for owner, name, error in ((keychain, "set", KeychainError("locked", "locked")),
-                                   (Wire, "create_group", CarrierError("protocol", status=500)),
-                                   (LinkStore, "set_meta", sqlite3.OperationalError("disk full")),
-                                   (keychain, "set_bytes", KeychainError("locked", "locked"))):
-            with self.subTest(name), mock.patch.object(owner, name, side_effect=error), self.assertRaises(
-                    (DeckError, sqlite3.Error)):
-                self.main.pairing.setup(RELAY, SETUP)
-            self.assertEqual((self.main.store.all_meta(), self.security.items, self.relay.groups, self.main.carrier),
-                             ({}, {}, {}, None))
+        """... but the numbers it has used: nothing ever takes the ledger item away again."""
+        locked = KeychainError("locked", "locked")
+        for owner, name, error, meta in ((keychain, "set", locked, {}),
+                                         (Wire, "create_group", CarrierError("protocol", status=500), {}),
+                                         (LinkStore, "set_meta", sqlite3.OperationalError("disk full"), {}),
+                                         (keychain, "set_bytes", locked, {"ledger": 1}),
+                                         (Keyring, "record", locked, {"ledger": 3})):
+            with self.subTest(name):
+                with mock.patch.object(owner, name, side_effect=error), self.assertRaises((DeckError, sqlite3.Error)):
+                    self.main.pairing.setup(RELAY, SETUP)
+                self.main.restart()
+                standing = self.main.keyring.check(self.main.store)
+                self.assertEqual((standing.keys, standing.data, standing.doc), ("none", "none", None))
+                self.assertEqual((self.main.store.all_meta(), self.relay.groups, self.main.carrier), (meta, {}, None))
+                self.assertEqual(self.main.keyring.load_ledger(), LedgerDoc(mock.ANY, ledger=3) if owner is Keyring else None)
         self.assertEqual([wire for wire in self.wires if not wire.closed], [])
         self.link()
 
     def test_a_step_that_fails_is_finished_later_or_leaves_nothing(self):
         down = mock.patch.object(Wire, "put", side_effect=CarrierError("unreachable"))
+        self.save(self.pro, "Mine")
         self.main.pairing.setup(RELAY, SETUP)
         self.pro.pairing.join(self.main.pairing.invite()["text"])
         text = self.main.pairing.invite()["text"]
@@ -884,6 +952,7 @@ class PairingTests(LinkTestCase):
         self.pro.turn()
         pump(self.main, self.pro)
         self.assertEqual((self.pro.role, self.pro.view()["join"]["state"]), ("linked", "done"))
+        self.assertEqual((self.links(self.pro), self.pro.store.ledger()), ({"Mine": ("pro", "unmerged", 0)}, 1))    # made once
         self.assertEqual(len(self.main.store.peer(self.pro.identity().mac)["seq_in"]), 2)
 
     def test_a_join_ends_by_itself_also_without_a_relay(self):
@@ -900,7 +969,9 @@ class PairingTests(LinkTestCase):
         self.main.pairing.setup(RELAY, SETUP)
         self.main.store.add_peer("99" * 16, name="iMac", role="linked", x25519=b"\1" * 32, ed25519=b"\2" * 32, pv_min=1,
                                  pv_max=1)                      # never heard either, but another Mac: it stays
-        for mac, removed in ((self.pro, False), (self.mac("MacBook Air"), True)):
+        fails = mock.patch.object(Wire, "remove_member", side_effect=CarrierError("unreachable"))
+        for mac, removed, told in ((self.pro, False, True), (self.mac("MacBook Air"), True, False),
+                                   (self.mac("Mac Pro"), False, False)):
             _text, code = self.to_code(joiner=mac)
             self.main.pairing.confirm(code)
             ghost, others = mac.identity().mac, len(self.main.store.peers()) - 1
@@ -909,15 +980,24 @@ class PairingTests(LinkTestCase):
             self.assertEqual((mac.view()["join"]["state"], self.main.pairing._closing), ("failed", []))
             if removed:
                 self.main.store.remove_peer(ghost)
-            self.link(mac)
+            if not removed and not told:
+                _text, code = self.to_code(joiner=mac)
+                with fails:                                     # the relay is gone just then
+                    self.main.pairing.confirm(code)
+                pump(self.main, mac)
+            else:
+                self.link(mac)
             self.assertEqual([peer["mac"] for peer in self.main.store.peers()][others:], [mac.identity().mac])
             members = self.relay.groups[self.main.store.meta("group")]["members"]
             self.assertIn(mac.identity().mac, members)
-            self.assertEqual(ghost in members, removed)         # Remove This Mac, not pairing, tells the relay of it
+            # Only once the relay has let it go does its row say so: until then it is still deleted there (§6.9 M4).
+            info = self.main.store.peer(ghost)["info"]
+            self.assertEqual((ghost in members, info.get("gone")), (not told, self.now if told else None))
+            self.assertEqual({"token_sha256", "since"} - set(info), set())      # added to what its row says
         twin = self.mac("MacBook Pro")                          # another Mac of the same name, when the first was heard
         self.link(twin)
         self.assertEqual([peer["name"] for peer in self.main.store.peers()],
-                         ["iMac", "MacBook Pro", "MacBook Air", "MacBook Pro"])
+                         ["iMac", "MacBook Pro", "MacBook Air", "Mac Pro", "MacBook Pro"])
 
         # Again at once, before the first invite is over: that one's member goes, as the relay takes only two.
         last = self.mac("Mac mini")
@@ -944,6 +1024,28 @@ class PairingTests(LinkTestCase):
         self.assertEqual([peer["name"] for peer in self.main.store.peers()], ["MacBook Pro", "MacBook Air"])
         self.assertEqual(air.role, "linked")
 
+    def test_notes_are_written_in_the_version_both_macs_speak(self):
+        """A later build on one Mac, this one on the other, whichever of them is the Main Mac (§4.8)."""
+        with mock.patch.object(protocol, "PV_MAX", 2):
+            self.main.pairing.setup(RELAY, SETUP)
+            invite = crypto.decode_invite(self.main.pairing.invite()["text"], now=self.now)
+            self.assertEqual(invite.pv, (1, 2))
+            for theirs, common in (([1, 1], 1), ([1, 2], 2)):
+                with mock.patch.object(self.main.pairing._invited, "joiner", None):
+                    answer = self.play_join(invite, crypto.new_identity(), nonce=b"n" * 32, pv_range=theirs)
+                    self.assertEqual((answer["pv"], self.main.pairing._invited.joiner.base["pv"]), (common, common))
+            self.pro.pairing.join(crypto.encode_invite(replace(invite, pv=(1, 1))))
+            self.assertEqual(self.pro.pairing._joining.base["pv"], 1)
+            text = self.main.pairing.invite()["text"]
+        self.pro.pairing.join(text)             # and all the way, with the later build on the Main Mac
+        for step in (lambda: None, lambda: None, lambda: self.main.pairing.confirm(self.pro.view()["join"]["code"])):
+            with mock.patch.object(protocol, "PV_MAX", 2):
+                step()
+                self.main.turn()
+            self.pro.turn()
+        self.assertEqual((self.pro.role, self.pro.store.peers()[0]["pv_max"], self.main.store.peers()[0]["pv_max"]),
+                         ("linked", 2, 1))
+
     def test_a_join_called_off_at_the_last_moment_stays_off(self):
         _text, code = self.to_code()
         self.main.pairing.confirm(code)
@@ -958,7 +1060,7 @@ class PairingTests(LinkTestCase):
     def test_a_new_mac_that_dies_while_it_links_is_never_taken_for_a_restored_one(self):
         """Every write of P7 in turn is the last one before the power goes."""
         dead = RuntimeError("power cut")
-        for n, (owner, name) in enumerate(((keychain, "set"), (LinkStore, "add_peer"), (LinkStore, "bump_ledger"),
+        for n, (owner, name) in enumerate(((keychain, "set"), (LinkStore, "add_peer"), (Mac, "raise_ledger"),
                                            (keychain, "set_bytes"), (Mac, "open_carrier"))):
             mac = self.mac(f"Mac {n}")
             mac.deck.save_account("codex", "acct-1", "Work", "work@example.test")
@@ -1019,23 +1121,23 @@ class PairingTests(LinkTestCase):
         self.refused("already linked", self.pro.pairing.setup, RELAY, SETUP)
         self.refused("Set up linking", self.pro.pairing.relay_again, SETUP)
 
-
     def test_a_mac_whose_keys_are_gone_can_link_again(self):
-        """Its login keychain lost the secrets. The old link can't be used any more, but what the ledger item knows of who
-        has which sign-in stays until the new link is made, and what it must never forget goes into the new one."""
+        """Its login keychain lost the secrets. The old link can't be used any more, so it ends as the new one is made, and
+        no sooner: a join that comes to nothing changes nothing. Every account that moved in it is in the new one too."""
+        self.save(self.main, "Work", "Back", "Own")
+        self.save(self.pro, "Mine")
         self.link()
-        own, theirs = (mac.deck.save_account("codex", "acct-1", "Work", "work@example.test") for mac in (self.main, self.pro))
-        self.main.deck.update(own, owner="moved")                                   # lent to MacBook Pro
-        for mac, status in ((self.main, "lent"), (self.pro, "held")):
-            mac.store.set_account("codex", "acct-1", holder=self.pro.identity().mac, status=status, epoch=1)
-            mac.raise_ledger()
-        ref, kept = account_ref("codex", "acct-1"), self.pro.keyring.load_ledger()
+        self.moved("Work", self.main, self.pro)
+        self.moved("Back", self.main, self.pro)
+        self.moved("Back", self.pro, self.main)
+        copies, kept = [mac.copied() for mac in (self.main, self.pro)], self.pro.keyring.load_ledger()
         for mac in (self.main, self.pro):
             mac.connect(None)
-            mac.keyring.delete(ledger=False)
+            mac.keyring.delete()
             mac.restart()
             standing = mac.keyring.check(mac.store)
             self.assertEqual((standing.keys, standing.data), ("missing", "current"))
+        self.main.store.set_meta(epoch_floor=None)          # the item knows it as well
         self.refused("link keys are missing", self.main.pairing.invite)
         self.refused("is the Main Mac", self.main.pairing.join, "AD2LINK1-")        # it sets linking up again instead
 
@@ -1050,14 +1152,9 @@ class PairingTests(LinkTestCase):
         self.assertEqual((standing.keys, standing.data, standing.rows), ("ok", "ahead", {}))
         self.main.keyring.record(self.main.store)
         self.assertEqual(self.main.keyring.check(self.main.store).data, "current")
-        self.assertEqual(self.main.keyring.load_ledger().out, {ref: OutMark(None, 0, None)})
-        self.main.deck.update(own, owner="v2")                                      # usable again in an older copy
-        self.main.store.set_meta(ledger=None)
-        self.main.store.bump_ledger()
-        self.main.keyring._store_ledger(LedgerDoc(**{**vars(self.main.keyring.load_ledger()), "ledger": 2}))
-        self.assertEqual(self.main.keyring.check(self.main.store).rows, {own: "away"})
-        self.main.deck.update(own, owner="moved")
-        self.main.store.set_meta(ledger=2)
+        self.assertEqual(self.links(self.main), {"Back": ("main", "held", 5), "Work": ("main", "held", 4)})
+        self.assertEqual({row["label"]: row["owner"] for row in self.main.deck.accounts()}, dict.fromkeys(
+            ("Work", "Back", "Own"), "v2"))     # nobody would ever give Work back to this link: it asks for a sign-in
         self.main.connect(self.main.open_carrier(RELAY, group=self.main.store.meta("group"), member=self.main.identity().mac,
                                                  token=self.main.keyring.load().relay_token))
 
@@ -1076,14 +1173,20 @@ class PairingTests(LinkTestCase):
                 pump(self.main, self.pro)
                 self.assertEqual(self.pro.view()["join"]["state"], "failed")
                 self.assertEqual(self.pro.keyring.check(self.pro.store).keys, "missing")
+                self.assertEqual(self.links(self.pro)["Work"][1:], ("held", 1))     # the old link, as it was
         pump(self.main, self.pro)
         self.main.pairing.confirm(self.pro.view()["join"]["code"])
         pump(self.main, self.pro)
         standing = self.pro.keyring.check(self.pro.store)
         self.assertEqual((standing.keys, standing.data, standing.ledger.main), ("ok", "current", self.main.identity().mac))
-        self.assertEqual(standing.ledger.held, {ref: HeldMark(None, 0, None, keyring.UNMERGED)})
-        self.assertGreater(standing.ledger.epoch_floor, 0)                          # epochs go on, they never start over
-        self.assertNotIn(theirs, standing.rows)
+        self.assertEqual(self.links(self.pro), {"Back": (None, "signin", 3), "Mine": ("pro", "unmerged", 4),
+                                                "Work": ("pro", "unmerged", 5)})
+        self.assertIsNone(self.pro.deck.find("codex", "Back"))
+        for mac, copy, rows in ((self.main, copies[0], {"Work": "old", "Back": "old"}),
+                                (self.pro, copies[1], {"Work": "old", "Mine": "old"})):
+            standing = mac.put_back(copy)       # from the old link: no number in it is one of the new link's
+            self.assertEqual((standing.keys, standing.data), ("ok", "restored"))
+            self.assertEqual({mac.deck.account(key)["label"]: what for key, what in standing.rows.items()}, rows)
 
     def test_the_state_says_how_far_a_pairing_is(self):
         """Every stage, on both Macs, in the shape the dashboard's contract asks for."""
@@ -1111,10 +1214,12 @@ class PairingTests(LinkTestCase):
         wrong = "0000-0000" if self.pro.view()["join"]["code"] != "0000-0000" else "1111-1111"
         for _ in range(protocol.CODE_TRIES):
             self.main.pairing.confirm(wrong)
+        self.assertEqual(self.main.view()["invite"]["text"], pairing.BURNED.format(main="Mac Studio"))
         pump(self.main, self.pro)
         look()
         self.to_code()
         self.now += protocol.INVITE_TTL
+        self.assertEqual(self.main.view()["invite"]["text"], "This invite has expired. Make a new one on Mac Studio.")
         look()
         self.now += pairing.INVITE_GRACE
         pump(self.main, self.pro)
@@ -1275,6 +1380,7 @@ class KeyringTests(LinkTestCase):
         for secret in (self.IDENTITY.x25519, self.IDENTITY.ed25519):
             self.assertNotIn(secret.private_bytes_raw().hex(), repr(doc) + repr(doc.identity))
             self.assertNotIn(repr(secret.private_bytes_raw())[2:-1], repr(doc) + repr(doc.identity))
+        self.assertNotIn("ffffffff", repr(doc))                                     # the relay token
 
     def test_no_secret_is_ever_on_a_command_line(self):
         mac = self.linked(self.main)
@@ -1307,25 +1413,39 @@ class KeyringTests(LinkTestCase):
         self.assertTrue(keychain.fits_line(keyring.LEDGER_SERVICE, mac.keyring.account, keyring._b64(
             keyring._ledger_bytes(crowd)), keychain=None))
 
-    def test_an_item_that_cannot_be_read_is_an_error_and_stays(self):
+    def test_an_item_that_makes_no_sense_counts_as_none_and_a_newer_one_stays(self):
+        """Waiting makes neither of them better (§6.11); a locked keychain does get better."""
         mac = self.linked(self.main)
         mac.keyring.record(mac.store)
-        for service, read in ((keyring.SERVICE, "load"), (keyring.LEDGER_SERVICE, "load_ledger")):
+        short, odd, text = DOC.replace(b"ERERERER" * 5, b"ERER"), DOC.replace(b"a1a1a1", b"zzzzzz"), keyring._b64
+        half, fax = DOC.replace(b'"role":"main"', b'"role":null'), DOC.replace(b'"kind":"relay"', b'"kind":"fax"')
+        keyless = DOC.replace(b'"' + b"ERER" * 10 + b'ERE"', b"null")
+        check, record, forget, reserve, delete, save = (
+            lambda ring: ring.check(mac.store), lambda ring: ring.record(mac.store), lambda ring: ring.forget(mac.store),
+            lambda ring: ring.reserve(mac.store, 5), Keyring.delete, lambda ring: ring.save(KeyringDoc.of(self.IDENTITY)))
+        for service, name, pack, standing, calls in (
+                (keyring.SERVICE, "secrets", lambda data: data, ("missing", "current"), (check, forget, reserve, delete, save)),
+                (keyring.LEDGER_SERVICE, "ledger", keyring.zlib.compress, ("ok", "ahead"), (check, record, forget, reserve))):
             key = next(key for key in self.security.items if key[1] == service)
-            kept = self.security.items[key]
-            newer = b'{"v":2}' if service == keyring.SERVICE else keyring.zlib.compress(b'{"v":2}')
-            short, odd = DOC.replace(b"ERERERER" * 5, b"ERER"), DOC.replace(b"a1a1a1", b"zzzzzz")
-            for stored, text in ((b"AAAA", "cannot read"), (keyring._b64(b"{}").encode(), "cannot read"),
-                                 (keyring._b64(short).encode(), "cannot read"), (keyring._b64(odd).encode(), "cannot read"),
-                                 (keyring._b64(newer).encode(), "newer AccountDeck")):
-                self.security.items[key] = stored
-                ring = self.ring(mac)
-                self.refused(text, getattr(ring, read))
-                for call in (ring.check, ring.record)[:1 if read == "load" else 2]:      # record needs no secrets
-                    with self.assertRaises(KeychainError):
-                        call(mac.store)
-                self.assertEqual(self.security.items[key], stored)
-            self.security.items[key] = kept
+            kept = self.security.items[key].decode()
+            good = DOC if service == keyring.SERVICE else keyring.zlib.decompress(keyring._unpadded(kept))
+            for stored in ("AAAA", kept[:9] + "!" + kept[9:], "\xff", text(b"{}"), text(short), text(odd), text(half),
+                           text(fax), text(keyless), text(pack(b'{"v":true}')), text(pack(b'{"v":"2"}')),
+                           text(pack(b"[" * 100_000)),
+                           text(pack(good.replace(b'"v":1', b'"v":0'))), text(keyring.zlib.compress(b" " * (1 << 20) + good))):
+                self.security.items[key] = stored.encode("latin-1")
+                with mock.patch.object(diagnostics, "log") as log:
+                    found = self.ring(mac).check(mac.store)
+                self.assertEqual((found.keys, found.data), standing, stored[:40])
+                self.assertEqual(log.call_args_list, [mock.call("link.item_damaged", lvl="error", item=name)])
+            self.security.items[key] = text(pack(b'{"v":2}')).encode()
+            before = dict(self.security.items), mac.store.all_meta()
+            for call in calls:
+                with self.assertRaises(keyring.NewerItem) as caught:
+                    call(self.ring(mac))
+                self.assertIn("newer AccountDeck", str(caught.exception))
+            self.assertEqual((self.security.items, mac.store.all_meta()), before)
+            self.security.items[key] = kept.encode()
         self.security.answer = 36
         self.assertEqual(self.refused("locked", self.ring(mac).check, mac.store).reason, "locked")
 
@@ -1382,7 +1502,7 @@ class KeyringTests(LinkTestCase):
 
         self.assertEqual(says(main), (None, None))                                  # never moved: not the link's business
         here = HeldMark(None, 0, None, "held")
-        self.assertEqual(begin(main, MOVE, "lend", 1, status="moving"), (None, here))           # nothing was sent yet
+        self.assertEqual(begin(main, MOVE, "lend", 1, holder=own, status="held"), (None, here))     # nothing was sent yet
         out = OutMark(self.PRO, 1, MOVE)
         self.assertEqual(go(main, MOVE, "sent"), (out, None))
         self.assertEqual(go(main, MOVE, "took", holder=self.PRO, status="lent", epoch=1), (out, None))
@@ -1402,13 +1522,21 @@ class KeyringTests(LinkTestCase):
         main.store.set_account("codex", "acct-1", holder=None, status="signin", epoch=5)        # its Mac was removed
         self.assertEqual(says(main), (OutMark(None, 5, None), None))
         self.assertEqual(main.keyring.load_ledger().epoch_floor, 5)
-        main.store._write("INSERT INTO link_meta VALUES('epoch_floor', '9')")       # heard from a peer
+        main.store.raise_epoch_floor(9)                                             # heard from a peer
         self.assertEqual(main.keyring.record(main.store).epoch_floor, 9)
-        main.store._write("DELETE FROM link_meta WHERE k='epoch_floor'")
+        main.store.set_meta(epoch_floor=None)
         self.assertEqual(main.keyring.record(main.store).epoch_floor, 9)            # it never goes down
+        main.store.set_account("codex", "acct-1", holder=own, status="held", epoch=6)
+        main.deck.update(main.deck.find("codex", "acct-1")["id"], owner="moved")    # only its link row says it is here
+        self.assertEqual(says(main), (OutMark(None, 6, None), None))
+        main.deck.remove(main.deck.find("codex", "acct-1")["id"])                   # the owner removed it: an old copy
+        self.assertEqual(says(main), (OutMark(None, 6, None), None))                # must not bring it back
+        main.store.set_account("codex", "first", holder=own, status="held")         # the same before its first lend:
+        self.assertEqual(main.keyring.record(main.store).out[account_ref("codex", "first")], OutMark(None, 1, None))  # not 0
         self.assertEqual(main.keyring.load_ledger().peers[self.AIR], PeerMark("MacBook Air", b"\x21" * 32, b"\x22" * 32,
                                                                               "77" * 32))
         main.store.update_peer(self.AIR, info={"idle_s": 3})                        # the hash is not lost with the info
+        self.save(main, "lent", "back")
         for move_id, name, giver, receiver in ((MOVE, "lent", own, self.PRO), (OTHER, "back", self.PRO, own)):
             side = "giver" if giver == own else "receiver"
             main.store.add_move(move_id, kind="lend", provider="codex", identity=name, giver=giver, receiver=receiver,
@@ -1420,28 +1548,44 @@ class KeyringTests(LinkTestCase):
         ledger = main.keyring.record(main.store)
         self.assertEqual([(mac, peer.token_sha256) for mac, peer in ledger.peers.items()], [(self.AIR, "77" * 32)])
         self.assertEqual((ledger.out[account_ref("codex", "lent")], ledger.held[account_ref("codex", "back")]),
-                         (OutMark(None, 6, MOVE), HeldMark(None, 6, OTHER, "held")))
+                         (OutMark(None, 6, MOVE), HeldMark(None, 6, OTHER, "lent")))
         main.store.set_account("codex", "back", status="adopted", epoch=7)           # signed in here since: not that move
         self.assertEqual(main.keyring.record(main.store).held[account_ref("codex", "back")], HeldMark(None, 7, None, "adopted"))
 
         pro = self.linked(self.pro, role="linked")
         self.assertEqual(begin(pro, MOVE, "lend", 1, giver=self.PRO, receiver=own), (None, None))
         row = pro.deck.save_account("codex", "acct-1", "Work", "work@example.test")
-        self.assertEqual(says(pro), (None, HeldMark(None, 0, None, keyring.UNMERGED)))          # usable here: always named
+        self.assertEqual(says(pro), (None, HeldMark(None, 0, None, "unmerged")))    # usable here: always named
         held = HeldMark(self.PRO, 1, MOVE, "held")
         self.assertEqual(go(pro, MOVE, "took", holder=own, status="held", epoch=1), (None, held))
-        self.assertEqual(begin(pro, OTHER, "return", 2, status="moving"), (None, held))
+        self.assertEqual(begin(pro, OTHER, "return", 2), (None, held))
         pro.deck.update(row, owner="moved")
         self.assertEqual(go(pro, OTHER, "sent"), (OutMark(self.PRO, 2, OTHER), None))
         self.assertEqual(go(pro, OTHER, "took", holder=self.PRO, status="lent", epoch=2), (None, None))
+        pro.deck.update(row, owner="v2")                                            # signed in by hand; its row follows
+        self.assertEqual(says(pro), (None, HeldMark(None, 2, None, "unmerged")))
+        pro.deck.update(row, owner="moved")
         third = "e6" * 16                       # a delivery: the new sign-in was never an account here
         self.assertEqual(begin(pro, third, "deliver", 3), (None, None))
         self.assertEqual(go(pro, third, "sent"), (OutMark(self.PRO, 3, third), None))
 
+        # Until it is sent, a sign-in is still here, whatever its rows say by then: a crash undoes the move.
+        names = {account_ref("codex", name): name for name in ("a link row", "no link row")}
+        for mac, holder, held in ((main, None, {"a link row": "signin"}),           # the rest is no business of the link
+                                  (pro, self.PRO, {"a link row": "held", "no link row": "unmerged"})):
+            self.save(mac, *names.values(), owner="moved")
+            mac.store.set_account("codex", "a link row", holder=holder, status=held["a link row"])
+            for number, name in enumerate(names.values()):
+                mac.store.add_move(f"{number:032x}", kind="retire", provider="codex", identity=name, giver=own, receiver=own,
+                                   epoch=12, side="giver", state="freezing")
+            ledger = mac.keyring.record(mac.store)
+            self.assertEqual({names[ref]: mark.status for ref, mark in ledger.held.items() if ref in names}, held)
+            self.assertFalse(set(names) & set(ledger.out))
+
     def test_a_folder_put_back_is_told_from_a_crash(self):
         mac = self.linked(self.main)
         ids = {name: mac.deck.save_account("codex", name, name, f"{name}@example.test")
-               for name in ("lent", "back", "lost", "own")}
+               for name in ("lent", "back", "lost", "own", "gone")}
         desk = mac.deck.save_account("claude", "desk", "Desk", "desk@example.test")
         check = lambda: self.ring(mac).check(mac.store)                              # noqa: E731
         self.assertEqual((check().keys, check().data), ("ok", "ahead"))              # linked, and the ledger item not written
@@ -1461,25 +1605,30 @@ class KeyringTests(LinkTestCase):
         self.assertEqual(check().data, "current")
 
         mac.store.set_meta(ledger=1)                                                 # an older copy of the database
+        mac.store.drop_account("codex", "gone")                                      # from before this one came
+        mac.deck.remove(ids["gone"])
         standing = check()
         self.assertEqual((standing.keys, standing.data, standing.ledger.ledger), ("ok", "restored", 2))
         self.assertEqual(standing.rows, {ids["lent"]: "away", ids["back"]: "here", ids["lost"]: "signin"})
         self.assertEqual((standing.lost, standing.removed), ([account_ref("codex", "gone")], []))
+        mac.store.set_meta(status="leaving")                                         # also one from the link's last moment
+        self.assertEqual(check().data, "restored")
         before = dict(self.security.items)
-        for act in (mac.keyring.record, lambda store: (store.bump_ledger(), self.ring(mac).record(store))):
+        for act in (mac.keyring.record, mac.keyring.forget, lambda store: (store.bump_ledger(), self.ring(mac).record(store))):
             mac.store.set_meta(ledger=0)
             self.refused("restored from a copy", act, mac.store)                     # never written over what was put back
-        self.assertEqual(self.security.items, before)
+        self.assertEqual((self.security.items, mac.store.role()), (before, "main"))
 
         mac.store.add_peer("f7" * 16, name="Removed since", role="linked", x25519=b"\1" * 32, ed25519=b"\2" * 32, pv_min=1,
                            pv_max=1)
         self.assertEqual(check().removed, ["f7" * 16])
-        mac.store.set_meta(mac="99" * 16, ledger=50)                                 # a copy from an earlier link
+        mac.store.set_meta(mac="99" * 16, ledger=1)                                  # a copy from an earlier link
         self.assertEqual((check().keys, check().data, check().removed), ("ok", "restored", []))
         self.refused("restored from a copy", self.ring(mac).record, mac.store)
         mac.store.forget_link()                                                      # a copy from before any link
+        standing.rows[ids["back"]] = "old"
         self.assertEqual((check().keys, check().data, check().rows), ("ok", "restored", standing.rows))
-        mac.keyring.delete(ledger=False)                                             # ... and the keys gone as well
+        mac.keyring.delete()                                                         # ... and the keys gone as well
         self.assertEqual((check().keys, check().data, check().rows), ("missing", "restored", standing.rows))
         self.assertNotIn(desk, standing.rows)
 
@@ -1509,27 +1658,66 @@ class KeyringTests(LinkTestCase):
         ring.save(new)
         standing = self.ring(mac).check(mac.store)
         self.assertEqual((standing.keys, standing.data), ("missing", "current"))
-        mac.store.set_meta(group="f6" * 16, mac=new.mac, main=new.mac)
+        mac.store.set_meta(group="f6" * 16, mac=new.mac, main=new.mac, ledger=2)
         standing = self.ring(mac).check(mac.store)
         self.assertEqual((standing.keys, standing.data), ("ok", "ahead"))
         ledger = self.ring(mac).record(mac.store)
         self.assertEqual((ledger.mac, ledger.seq_block, ledger.epoch_floor), (new.mac, 5, 6))     # counters never go down
         self.assertEqual(self.ring(mac).check(mac.store).data, "current")
-        self.security.items[key] = kept
-        mac.store.set_meta(group="e5" * 16, mac=self.IDENTITY.mac, main=self.IDENTITY.mac)
-        self.ring(mac).record(mac.store)
-        mac.keyring = self.ring(mac)
 
-        # Ending it, cut short after each write: a link to end again, or none.
-        for owner, name, keys, data in ((LinkStore, "forget_link", "ok", "ahead"), (Keyring, "delete", "none", "none")):
-            with mock.patch.object(owner, name, side_effect=RuntimeError("power cut")), self.assertRaises(RuntimeError):
-                mac.keyring.forget(mac.store)
-            standing = self.ring(mac).check(mac.store)
-            self.assertEqual((standing.keys, standing.data), (keys, data))
+        # Ending it, cut short before each write: a link to end again, or none, but never a folder put back.
+        for owner, name, keys, data, steps in ((keychain, "set_bytes", "ok", "current", 2),
+                                               (LinkStore, "forget_link", "ok", "current", 3),
+                                               (Keyring, "delete", "none", "none", 3), (None, None, "none", "none", 3),
+                                               (None, None, "none", "none", 3)):      # once more: nothing left, no error
+            with self.subTest(name):
+                if owner is None:
+                    self.ring(mac).forget(mac.store)
+                else:
+                    with mock.patch.object(owner, name, side_effect=RuntimeError("power cut")), (
+                            self.assertRaises(RuntimeError)):
+                        self.ring(mac).forget(mac.store)
+                standing = self.ring(mac).check(mac.store)
+                self.assertEqual((standing.keys, standing.data, standing.ledger.ledger), (keys, data, steps))
+                self.assertEqual(mac.store.meta("status"), "leaving" if keys == "ok" else None)
+                # What a new link would go on from, should the keys be gone by now.
+                self.assertEqual(self.ring(mac).ended(mac.store).ledger, steps + (keys == "ok"))
+        self.assertEqual([key[1] for key in self.security.items], [keyring.LEDGER_SERVICE])
+        self.assertEqual(mac.store.all_meta(), {"ledger": 3, "epoch_floor": 6})
+        self.assertEqual((standing.ledger.main, standing.ledger.peers, standing.ledger.seq_block), (None, {}, 5))
+        self.refused("keychain has no such item", NoteCounter(self.ring(mac), mac.store).next)
+        self.linked(mac, ledger=4)              # a new link, ended before the item has heard of it
+        mac.store.set_account("codex", "lent", holder=self.PRO, status="lent", epoch=7)
+        self.ring(mac).forget(mac.store)
+        ledger = self.ring(mac).load_ledger()
+        self.assertEqual((ledger.ledger, ledger.out), (5, {account_ref("codex", "lent"): OutMark(None, 7, None)}))
+
+    def test_what_the_item_says_once_a_link_is_over(self):
+        """Who has what, with no Mac named (§3.4): so an older copy never brings back what is elsewhere."""
+        mac, own = self.linked(self.pro, role="linked"), self.IDENTITY.mac
+        self.save(mac, "adopted", "declined", "sent", "given", "removed", "by hand")
+        for name, holder, status, epoch in (("adopted", own, "adopted", 1), ("declined", own, "held", 2),
+                                            ("sent", own, "held", 3), ("given", self.PRO, "lent", 4),
+                                            ("removed", own, "unmerged", 0)):
+            mac.store.set_account("codex", name, holder=holder, status=status, epoch=epoch)
+        for move, name, epoch in ((MOVE, "declined", 5), (OTHER, "sent", 6)):
+            mac.store.add_move(move, kind="return", provider="codex", identity=name, giver=own, receiver=self.PRO, epoch=epoch,
+                               side="giver", state="freezing")
+            mac.store.set_move(move, "sent")
+        ledger = mac.keyring.record(mac.store)
+        ledger.out["0123456789abcdef"] = OutMark(self.PRO, 3, None)     # this data folder doesn't know the account
+        mac.keyring._store_ledger(ledger)
+        mac.store.set_move(MOVE, "returned", reason="capacity")         # and the item hasn't heard of it
+        mac.deck.remove(mac.deck.find("codex", "removed")["id"])
         mac.keyring.forget(mac.store)
-        mac.keyring.forget(mac.store)                                                # nothing left: no error
-        self.assertEqual((self.security.items, self.ring(mac).check(mac.store).keys), ({}, "none"))
-        self.refused("keychain has no such item", NoteCounter(mac.keyring, mac.store).next)
+        ledger = mac.keyring.load_ledger()
+        self.assertEqual(ledger.held, {account_ref("codex", "adopted"): HeldMark(None, 1, None, "adopted"),
+                                       account_ref("codex", "declined"): HeldMark(None, 2, None, "held")})
+        self.assertEqual(ledger.out, {account_ref("codex", "sent"): OutMark(None, 6, None),
+                                      account_ref("codex", "given"): OutMark(None, 4, None),
+                                      account_ref("codex", "removed"): OutMark(None, 1, None),      # 0: no link took it
+                                      "0123456789abcdef": OutMark(None, 3, None)})
+        self.assertEqual((ledger.epoch_floor, self.ring(mac).load_ledger()), (6, ledger))
 
     def test_a_note_number_never_repeats(self):
         mac, block = self.linked(self.main), protocol.SEQ_BLOCK
@@ -1555,14 +1743,228 @@ class KeyringTests(LinkTestCase):
         self.assertEqual(after.next(), block + 2)
         after.jump(7 * block)                                                        # this Mac was put back whole
         self.assertEqual((after.next(), self.ring(mac).load_ledger().seq_block), (7 * block + 1, 8 * block))
-        after.jump(1 << 63)                                                          # nobody can use the numbers up
+        self.ring(mac).reserve(mac.store, 5)
+        self.assertEqual(self.ring(mac).load_ledger().seq_block, 8 * block)
+        most = 7 * block + 1 + (1 << 32)
+        self.assertEqual([after.believes(echo) for echo in (0, most, most + 1, 1 << 62)], [True, True, False, False])
+        for echo in (most + 1, 1 << 62, 1 << 80):                                    # nobody can use the numbers up
+            after.jump(echo)
         self.assertEqual(after.next(), 7 * block + 2)
-        after.jump(1 << 62)
-        self.assertLess(after.next(), 1 << 63)
+        after.jump(most)
         last = after.next()
+        self.assertEqual(last, most + 1)
+        with mock.patch.object(after, "_last", protocol.SEQ_MAX - 5):                # what the database can keep ends there
+            self.assertEqual([after.believes(protocol.SEQ_MAX + n) for n in (0, 1)], [True, False])
         key = next(key for key in self.security.items if key[1] == keyring.LEDGER_SERVICE)
         del self.security.items[key]                                                 # only the database knows now
+        self.assertGreater(self.ring(mac).record(mac.store).seq_block, last)
+        del self.security.items[key]
         self.assertGreater(NoteCounter(self.ring(mac), mac.store).next(), last)
+
+
+class RestoreTests(LinkTestCase):
+    """Copies of the data folder, put back by hand (§6.11, §0A A9). What `check` says then is all that Moves.restore gets,
+    and after the end of a link `forget` is its last step."""
+
+    def copies(self):
+        return [mac.copied() for mac in (self.main, self.pro)]
+
+    def found(self, mac, copy, keys, **rows):
+        """That copy is put back, and it is an older one, with these rows to put right."""
+        standing = mac.put_back(copy)
+        self.assertEqual((standing.keys, standing.data, self.rows(mac, standing)), (keys, "restored", rows))
+        return standing
+
+    @staticmethod
+    def rows(mac, standing):
+        return {mac.deck.account(key)["label"]: what for key, what in standing.rows.items()}
+
+    def part(self, *kept):
+        """MacBook Pro unlinks and keeps those accounts. Then Stop Linking, as no Linked Mac is left (§6.8). Answers copies
+        made in the middle of it."""
+        self.main.store.remove_peer(self.pro.store.meta("mac"))
+        for name in kept:
+            self.main.store.set_account("codex", name, holder=None, status="kept")
+        self.main.raise_ledger()
+        for mac in (self.main, self.pro):
+            mac.connect(None)
+            mac.store.set_meta(status="leaving")
+        copies = self.copies()
+        for mac in (self.main, self.pro):
+            mac.end_rows()
+            mac.keyring.forget(mac.store)
+        return copies
+
+    def test_a_copy_from_before_the_end_of_a_link(self):
+        """MacBook Pro keeps Kept, the link ends, and in an older copy Kept is usable on the Main Mac as well."""
+        self.save(self.main, "Work", "Kept", "Own")
+        self.save(self.pro, "Mine")
+        unlinked = self.copies()
+        self.link()
+        for name in ("Work", "Kept"):
+            self.moved(name, self.main, self.pro)
+        lent = self.copies()
+        self.moved("Work", self.pro, self.main)
+        self.save(self.pro, "Later")            # signed in by hand, and the link ends before it has a link row
+        last, leaving = self.copies(), self.part("Kept")
+        ended, items, kept = self.copies(), dict(self.security.items), account_ref("codex", "Kept")
+        self.assertEqual([self.main.deck.find("codex", name)["owner"] for name in ("Work", "Kept", "Own")], ["v2"] * 3)
+
+        away = {"Work": "old", "Kept": "signin"}        # Own was never lent: it is as it was in the copy, on either role
+        for mac, copy, lost, rows in (
+                (self.main, unlinked[0], [], away), (self.main, lent[0], [], away),
+                (self.main, last[0], [], {"Work": "here", "Kept": "signin"}),
+                (self.pro, unlinked[1], [kept], {"Mine": "here"}),
+                (self.pro, lent[1], [], {"Work": "signin", "Kept": "here", "Mine": "here"}),
+                (self.pro, last[1], [], {"Work": "signin", "Kept": "here", "Mine": "here"}),
+                (self.main, None, [account_ref("codex", "Work")], {})):             # a new, empty folder
+            standing = self.found(mac, copy, "none", **rows)
+            self.assertEqual((standing.lost, standing.removed), (lost, []))
+            mac.keyring.forget(mac.store)
+            standing = mac.keyring.check(mac.store)
+            self.assertEqual((standing.keys, standing.data), ("none", "none"))
+            self.assertEqual(mac.store.all_meta(), {"ledger": standing.ledger.ledger, "epoch_floor": 3})
+        for mac, n in ((self.main, 0), (self.pro, 1)):
+            standing = mac.put_back(leaving[n])         # "leaving", so the start ends that link once more
+            self.assertEqual((standing.data, standing.rows), ("current", {}))
+            mac.keyring.forget(mac.store)
+            self.assertEqual(mac.keyring.check(mac.store).data, "none")
+            self.assertEqual((mac.put_back(ended[n]).data, self.security.items), ("none", items))
+
+        # AccountDeck put the database back itself: the vault beside it is today's, and so is each sign-in in it.
+        self.main.put_back(lent[0])
+        self.main.deck.set_setting(DB_RESTORED, {"at": 1})
+        self.assertEqual(self.rows(self.main, self.main.keyring.check(self.main.store)), dict.fromkeys(away, "here"))
+
+    def test_the_next_link_knows_what_the_last_one_gave_away(self):
+        """MacBook Pro keeps Kept and Gone, the owner removes Gone from the Main Mac, and the two are linked again."""
+        self.save(self.main, "Work", "Kept", "Gone", "Own")
+        self.save(self.main, "PC", owner="on_pc")
+        self.save(self.pro, "Mine")
+        self.link()
+        for name in ("Work", "Kept", "Gone"):
+            self.moved(name, self.main, self.pro)
+        self.moved("Work", self.pro, self.main)
+        copies, before = self.copies(), [mac.keyring.load_ledger() for mac in (self.main, self.pro)]
+        leaving = self.part("Kept", "Gone")
+        self.main.deck.remove(self.main.deck.find("codex", "Gone")["id"])
+        self.main.deck.update(self.main.deck.find("codex", "Kept")["id"], owner="moved")        # whatever froze it since
+        self.main.pairing.setup(RELAY, SETUP)
+        self.assertEqual(self.main.store.seq_block(), self.main.keyring.load_ledger().seq_block)
+        self.link()
+        # Its accounts have their rows at once, each at an epoch that no older copy has. PC was never the link's business.
+        self.assertEqual(self.links(self.main), {"Work": ("main", "held", 5), "Kept": (None, "signin", 2)})
+        self.assertEqual(self.links(self.pro), {"Mine": ("pro", "unmerged", 5), "Kept": ("pro", "unmerged", 6),
+                                                "Gone": ("pro", "unmerged", 7)})
+        work = self.main.store.account("codex", "Work")
+        self.assertEqual(work["main_id"], self.main.deck.find("codex", "Work")["id"])
+        self.main.raise_ledger()                                                    # and a step later ...
+        ledger = self.main.keyring.load_ledger()
+        self.assertEqual({ref: mark.epoch for ref, mark in ledger.out.items()},                     # ... Gone is not forgotten
+                         {account_ref("codex", name): epoch for name, epoch in (("Gone", 3), ("Kept", 2), ("PC", 0))})
+        for mac, old in zip((self.main, self.pro), before):
+            new = mac.keyring.load_ledger()
+            self.assertGreater(new.ledger, old.ledger + 1)
+            self.assertGreaterEqual((new.seq_block, new.epoch_floor), (old.seq_block, old.epoch_floor))
+        now, rows = self.copies(), (dict(Work="old", Kept="signin", Gone="signin"),
+                                    dict(Work="signin", Kept="old", Gone="old", Mine="old"))
+        for mac, copy, found in zip((self.main, self.pro), copies, rows):
+            self.found(mac, copy, "ok", **found)
+        self.assertEqual([mac.put_back(copy).data for mac, copy in zip((self.main, self.pro), now)], ["current"] * 2)
+        # MacBook Pro has no account Work, so no link row for it either, but knows that it gave it away. A new sign-in of it
+        # made there goes to the Main Mac, and until that has an answer, the item has to say by which move.
+        macs, ref = [mac.store.meta("mac") for mac in (self.pro, self.main)], account_ref("codex", "Work")
+        self.pro.raise_ledger()
+        self.assertEqual(self.pro.keyring.load_ledger().out, {ref: OutMark(None, 4, None)})
+        self.pro.store.add_move(MOVE, kind="deliver", provider="codex", identity="Work", giver=macs[0], receiver=macs[1],
+                                epoch=9, side="giver", state="freezing")
+        self.pro.store.set_move(MOVE, "sent")
+        self.pro.raise_ledger()
+        self.assertEqual(self.pro.keyring.load_ledger().out, {ref: OutMark(macs[1], 9, MOVE)})
+        self.part()                             # and a copy from the last moment of the first link, after the second one
+        self.found(self.main, leaving[0], "none", **rows[0])
+
+    def test_a_copy_from_before_an_account_changed_hands(self):
+        """The copy has Work with sign-in A. Work goes to MacBook Pro, which is removed and still has A. Here it is signed
+        in again. The item says that Work is here, and so it is, but not with A."""
+        self.save(self.main, "Work", "Back", "Lost")
+        self.link()
+        self.moved("Back", self.main, self.pro)
+        self.moved("Back", self.pro, self.main)
+        copy, pro = self.main.copied(), self.pro.store.meta("mac")
+        store = self.main.store
+        for name in ("Work", "Lost"):
+            self.moved(name, self.main, self.pro)
+            store.set_account("codex", name, holder=None, status="signin")
+        store.remove_peer(pro)
+        self.main.raise_ledger()
+        self.main.deck.update(self.main.deck.find("codex", "Work")["id"], owner="v2")
+        store.set_account("codex", "Work", holder=store.meta("mac"), status="held", epoch=store.next_epoch())
+        self.main.raise_ledger()
+        standing = self.found(self.main, copy, "ok", Work="old", Back="here", Lost="signin")
+        self.assertEqual((standing.lost, standing.removed), ([], [pro]))
+        self.main.deck.set_setting(DB_RESTORED, {"at": 1})                          # only the database is old
+        self.assertEqual(self.rows(self.main, self.main.keyring.check(self.main.store)),
+                         {"Work": "here", "Back": "here", "Lost": "signin"})
+
+    def test_the_same_copy_put_back_twice(self):
+        """MacBook Pro has given Work back. In the copy Work is still there, and the copy's link row says so too, also after
+        the account was put right: the item must not take that for true."""
+        self.save(self.main, "Work")
+        self.link()
+        self.moved("Work", self.main, self.pro)
+        copy = self.pro.copied()
+        self.moved("Work", self.pro, self.main)
+        for _ in range(2):
+            standing = self.found(self.pro, copy, "ok", Work="away")
+            self.pro.deck.update(self.pro.deck.find("codex", "Work")["id"], owner="moved")
+            self.pro.store.set_meta(ledger=standing.ledger.ledger)
+            self.pro.raise_ledger()
+
+    def test_what_is_away_stays_known_after_a_copy_that_is_too_old(self):
+        """The first copy is from before Work was added, the second one has it. MacBook Pro has it all the time."""
+        too_old = self.main.copied()
+        self.save(self.main, "Work")
+        self.link()
+        better = self.main.copied()
+        self.moved("Work", self.main, self.pro)
+        standing = self.found(self.main, too_old, "ok")
+        doc, ledger, store = standing.doc, standing.ledger, self.main.store         # the last step of Moves.restore:
+        store.set_meta(group=doc.group, role=doc.role, mac=doc.mac, main=ledger.main, carrier=doc.carrier, status="active",
+                       seq_block=ledger.seq_block, epoch_floor=ledger.epoch_floor, ledger=ledger.ledger)
+        for mac, peer in ledger.peers.items():
+            store.add_peer(mac, name=peer.name, role="linked", x25519=peer.x25519, ed25519=peer.ed25519, pv_min=1, pv_max=1)
+        self.assertEqual(self.main.keyring.check(store).data, "current")
+        self.main.raise_ledger()
+        self.assertEqual(self.main.keyring.load_ledger().out, ledger.out)
+        self.found(self.main, better, "ok", Work="away")
+        self.main.put_back(too_old)
+        self.save(self.main, "Work")            # a new sign-in of it here ends that
+        store = self.main.store
+        store.set_meta(group=doc.group, role=doc.role, mac=doc.mac, main=ledger.main, ledger=99)
+        store.set_account("codex", "Work", holder=doc.mac, status="held", epoch=9)
+        self.assertEqual(self.main.keyring.record(store).out, {})
+
+    def test_an_account_still_on_a_pc_is_left_alone(self):
+        """Such a row has no sign-in until the PC hands it over (move_import.py), which no link knows of: what is in the
+        vault for it may have come after the copy, or just before the row was to say so."""
+        self.save(self.main, "PC", "Removed", owner="on_pc")
+        self.link()
+        copy, marks = self.main.copied(), {account_ref("codex", name): OutMark(None, 0, None) for name in ("PC", "Removed")}
+        self.main.raise_ledger()
+        self.assertEqual(self.main.keyring.load_ledger().out, marks)
+        now = self.main.copied()
+        self.found(self.main, copy, "ok")
+        self.main.put_back(now)
+        self.main.keyring.forget(self.main.store)                                   # nor does the end of the link change that
+        self.assertEqual(self.main.keyring.load_ledger().out, marks)
+        self.found(self.main, copy, "none")
+        row = self.main.deck.find("codex", "PC")["id"]
+        self.main.deck.update(row, owner="v2")                                      # usable in the copy, frozen since: that
+        self.assertEqual(self.main.keyring.check(self.main.store).rows, {row: "away"})          # was an earlier link
+        self.main.store.set_meta(ledger=99)
+        self.main.deck.remove(self.main.deck.find("codex", "Removed")["id"])
+        self.assertEqual(list(self.main.keyring.record(self.main.store).out), [account_ref("codex", "Removed")])
 
 
 class RealKeychainTests(unittest.TestCase):
@@ -1603,7 +2005,8 @@ class RealKeychainTests(unittest.TestCase):
         self.assertEqual(Keyring(self.root / "other", keychain=self.keychain).load(), None)      # each data folder its own
         again.delete()
         again.delete()
-        self.assertEqual((Keyring(self.root / "data", keychain=self.keychain).load(), again.load_ledger()), (None, None))
+        again = Keyring(self.root / "data", keychain=self.keychain)
+        self.assertEqual((again.load(), again.load_ledger()), (None, ledger))       # nothing deletes the ledger item
 
 
 if __name__ == "__main__":

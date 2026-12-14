@@ -7,9 +7,10 @@ Where the engine calls it (engine.py):
 - `Engine._build`, before `intel.enrich_state`: `raw["link"] = self.link.state(now)` and
   `raw["banners"] += self.link.banners(now)`; after it, `self.link.decorate(state["accounts"], now)` (enrich keeps
   only the account keys it knows), then `contract.validate_state`.
-P4 adds the rest where the spec places it: start, stop and tick beside the engine's own; `deck.merge_deck` before
-enrich on a Linked Mac (§5.2); `route` first in `Engine.action` (§5.3); `watched` from `server._state` and
-`Engine.looked` (§5.4); `pending` in /_health (§3.7).
+P4 adds the rest where the spec places it: `recover` right after the link is made, before any step that settles,
+adopts, rescues, restores or senses an account (§6.11); start, stop and tick beside the engine's own; `deck.merge_deck`
+before enrich on a Linked Mac, and `deck.main_raw` for the Main Mac's view there (§5.2); `route` first in
+`Engine.action` (§5.3); `watched` from `server._state` and the menu (§5.4); `pending` in /_health (§3.7).
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import subprocess
 import threading
 
 from ..config import safe_mode
+from ..core import DeckError
 from . import protocol, words
 from .store import LinkStore
 
@@ -60,12 +62,12 @@ def computer_name():
 class LinkService:
     """The link of one engine. `role` is "standalone", "main" or "linked" (protocol.ROLES); `store` is the link's
     rows (LinkStore over the engine's Store). Every method is safe to call on a standalone Mac, where it answers as
-    2.3 would, except `remote`, `action`, `swap_needed` and the ones under "for pairing.py and moves.py", which only a
-    linked or joining Mac reaches.
+    2.3 would, except `remote`, `action`, `deliver`, `swap_needed` and the ones under "for pairing.py and moves.py",
+    which only a linked or joining Mac reaches.
 
     Pairing(service) and Moves(service) are given this object and use only these names on it, so their tests can
     stand in for it with a small object: engine, store, role, name(), keyring, carrier, pairing, moves, and the
-    methods under "for pairing.py and moves.py"."""
+    methods under "for pairing.py and moves.py" (`fresh` and `alert` among them)."""
 
     def __init__(self, engine):
         self.engine = engine
@@ -84,6 +86,12 @@ class LinkService:
             return self._name
 
     # ---- the engine's life ----
+    def recover(self):
+        """The link's part of a start (§6.11): what Keyring.check found is put right, then the moves left open. False
+        while the keychain can't be read: the engine's own steps (Engine._finish_start) wait, and each tick asks again.
+        Standalone, with no link before this one: True."""
+        return True
+
     def start(self):
         """Starts the link's threads (`ad2-link` for the carrier, `ad2-link-act` for remote actions) when this Mac is
         linked and owns the sign-ins; never in read-only mode (§7.1). Standalone: nothing to start."""
@@ -92,34 +100,50 @@ class LinkService:
         """Stops the link's threads; returns once they have ended. Standalone: nothing to stop."""
 
     def tick(self, now, machine):
-        """Once per engine tick: moves' idle counting and automatic returns (Moves.tick), deck publishing, reconcile.
-        `machine` is the tick's ProcessSet (sessions decide "in use", §6.10). Standalone: nothing."""
+        """Once per engine tick: the moves' idle counting and automatic returns (Moves.tick), the merge's next step
+        (merge.step), a changed deck. `machine` is the tick's ProcessSet (sessions decide "in use", §6.10).
+        Standalone: nothing."""
+
+    def woke(self):
+        """The Mac woke from sleep. The old connection may be dead and could need 35 s to notice, so the carrier is
+        closed and a new one opened (§4.10). Standalone: nothing."""
 
     # ---- the state ----
-    def state(self, now):
+    def state(self, now, *, main=False):
         """The `link` block of /api/state (§8.1). `connection.heard_at`: on a Linked Mac, when the Main Mac was last
         heard; on the Main Mac, the newest note from any Linked Mac (None before the first). `macs[].holds` lists what
-        a Linked Mac holds and is empty for the Main Mac, whose rows say it themselves."""
+        a Linked Mac holds and is empty for the Main Mac, whose rows say it themselves. `main`: for the Main Mac's
+        view on a Linked Mac (§5.2); only which Mac it is about and the ids of accounts held here differ then."""
         prefs = self.engine.prefs
         return standalone_state(self.name(), return_minutes=prefs.get("link_return_minutes"),
                                 auto_borrow=prefs.get("link_auto_borrow"))
 
-    def banners(self, now):
-        """The link's banners (§8.3: link_offline, link_update, link_reconcile, link_unknown, link_removed,
-        link_slowed), each as engine.py's `banner` makes them. The contract requires link_offline on a Linked Mac
-        whose connection is offline. Standalone: none."""
+    def banners(self, now, *, main=False):
+        """The link's banners (§8.3: link_offline, link_update, link_unknown), each as engine.py's `banner` makes them;
+        `main` as in `state`. The contract requires link_offline on a Linked Mac whose connection is offline.
+        Standalone: none."""
         return []
 
-    def decorate(self, accounts, now):
+    def decorate(self, accounts, now, *, main=False):
         """Sets the per-account fields of §8.2 on each account of the enriched state, in place: place, in_use_on,
-        place_text, remote, returns_at, returns_text, kept, link_actions, lend_block. Standalone: the defaults."""
+        place_text, remote, returns_at, returns_text, kept, link_actions, lend_block; `main` as in `state`.
+        Standalone: the defaults."""
         for account in accounts:
             account.update(account_defaults())
 
     # ---- actions (§5.3) ----
+    def target(self, ref):
+        """Which Mac `ref` (mac_<6 hex>, as the state names it) is: "this" (this Mac's own, or None), "main" (the Main
+        Mac, on a Linked Mac) or "linked" (any other Mac of the link). `not_found` for any other: a page can still show
+        a Mac that has gone."""
+        mac = self.store.meta("mac")
+        if ref is None or (mac is not None and ref == protocol.short_ref("mac", mac)):
+            return "this"
+        raise DeckError("That Mac isn't linked any more.", "not_found")
+
     def route(self, name, body):
         """Where `Engine.action(name, body)` goes: "local" (run here as today), "remote" (a request to the Main
-        Mac), "link" (`action`), or "refuse" (DeckError "Import it on Mac Studio."). Standalone: always "local"."""
+        Mac), "link" (`action`), or "refuse" (DeckError "Do this on Mac Studio."). Standalone: always "local"."""
         return "local"
 
     def remote(self, name, body, *, query=False):
@@ -136,8 +160,9 @@ class LinkService:
 
     # ---- for pairing.py and moves.py ----
     def identity(self):
-        """This Mac's crypto.Identity from the keychain item, read once; None before its first link action (Pairing
-        then makes one and saves the item). KeychainError when the keychain cannot be read."""
+        """This Mac's crypto.Identity, asked of the keyring (`keyring.load().identity`) each time, because a set-up and
+        a join make new keys; None before the first one. It answers during a join already, so it is no sign of a link:
+        `store.role()` is. KeychainError when the keychain cannot be read."""
         raise NotImplementedError("LinkService.identity: P4")
 
     def next_seq(self):
@@ -153,27 +178,46 @@ class LinkService:
         raise NotImplementedError("LinkService.open_carrier: P4")
 
     def connect(self, carrier):
-        """Makes `carrier` the one in use: the link thread (started when it is not running) fetches from it, the one
-        before is closed, and `role` is read again from the store. Pairing calls it when the Main Mac is set up, when
-        a join starts (as the invite's member, still standalone) and when the join is done (as this Mac, linked)."""
+        """Makes `carrier` the one in use, or none with None: the link thread (started when it is not running) fetches
+        from it, the one before is closed, and `role` and the keys are read again. It never waits for the link thread,
+        which calls it too. Pairing calls it when the Main Mac is set up or its relay is set up again, when a join
+        starts (as the invite's member, still standalone), when one ends and when it is done (as this Mac, linked)."""
         raise NotImplementedError("LinkService.connect: P4")
 
     def raise_ledger(self):
-        """After a durable step of a move and before any note tells of it: LinkStore.bump_ledger, then the keychain
-        item (§3.4, §6.1)."""
+        """The keychain's half of a durable step, after its commit and before any note tells of it (§3.4, §6.1). A step
+        of Moves has raised `ledger` in its own transaction (LinkStore.bump_ledger); pairing's have not, so it is raised
+        here first when `Keyring.settled(store)` says that the two agree. Then `Keyring.record(store)`, whose
+        KeychainError goes to the caller. While `settled` is False no note leaves this Mac."""
         raise NotImplementedError("LinkService.raise_ledger: P4")
 
     def send_soon(self):
-        """This Mac's ctl changed (a move, an answer, a request): the link thread builds and sends it now instead of
-        at its next turn. Returns at once; safe under the account locks."""
+        """This Mac's ctl changed (a move, an answer, a request, a Mac added): the link thread builds and sends every
+        peer's now instead of at its next turn. Returns at once; safe under the account locks."""
         raise NotImplementedError("LinkService.send_soon: P4")
 
+    def fresh(self, mac):
+        """True once a fresh note has come from `mac` since this start (§6.11): one that echoes this service's `hello`.
+        Until then nothing that Mac sends is acted on, and no move with it starts. Standalone: False."""
+        return False
+
+    def alert(self, window, *, account=None, **args):
+        """Raises an alert of kind `link`. `window` says which one (§8.3's list, "moved_here" to "put_away"), `account`
+        is this Mac's row id or None, and `args` fill in the words, which are words.py's."""
+        raise NotImplementedError("LinkService.alert: P4")
+
     # ---- what the rest of the app asks ----
-    def deliver(self, provider, record):
-        """A sign-in just made on a Linked Mac (Add, Sign In Again) goes to the Main Mac instead of being saved here
-        (§6.5): cli_accounts.py and switch_codex.py call this when `role` is "linked", and Moves.deliver does it.
-        Answers {"move": <id>}."""
+    def deliver(self, provider, record, *, discard):
+        """A sign-in just made on a Linked Mac (Add, Sign In Again): cli_accounts.py, accounts.py and switch_codex.py
+        call this when `role` is "linked", and Moves.deliver decides (§6.5). It goes to the Main Mac, {"move": <id>}, or
+        it replaces this Mac's own copy of an account held here, {"kept": True}. `discard` is the caller's clean-up of
+        the sign-in folder; it is called once the sign-in is stored."""
         raise NotImplementedError("LinkService.deliver: P4")
+
+    def frozen_live(self, live):
+        """The mirror found a login in Claude Code whose account is frozen here (§6.1 rule 3). An old login this Mac
+        gave away or put away is replaced (Moves.ghost); any other was made by hand (§7.4). Standalone: nothing, and the
+        login is left alone as in 2.3."""
 
     def watched(self, visible):
         """The page polled /api/state (`visible`: with visible=1) or the menu opened (§5.4). Standalone: nothing."""
@@ -184,21 +228,23 @@ class LinkService:
         return False
 
     def in_use(self):
-        """True when this Mac is the Mac in use (§7.3), so its desktop notifications are delivered
-        (Notifier.poll(..., in_use=)). Standalone: True; it notifies as today."""
+        """True when this Mac is the Mac in use (§7.3). Which alerts it shows as notifications follows from that, and
+        `notifier_alerts` says so; Notifier.poll itself knows nothing of other Macs. Standalone: True."""
         return True
+
+    def notifier_alerts(self, alerts):
+        """The alerts this Mac may show as notifications (§7.3), given to the notifier in place of the state's: each
+        alert is shown on one Mac, the one in use when it was raised. One of the Main Mac's shown on a Linked Mac has
+        the id lk_al_<n>, which stands in no state. Standalone: `alerts`, as they are."""
+        return alerts
 
     def reachable(self, within=protocol.REACHABLE_WITHIN):
         """True when the Main Mac was heard within `within` seconds (a Linked Mac's automatic returns, §6.4; the
         99 % rule, §6.6). Standalone: False: there is no Main Mac to reach."""
         return False
 
-    def swap_needed(self, provider, reason):
-        """A Linked Mac's auto-switch says its borrowed account of `provider` must be left (§6.6): sends link-borrow
-        with swap_for, or keeps it to 99 % when that cannot happen. Only a Linked Mac calls it."""
+    def swap_needed(self, provider, leave):
+        """A Linked Mac's auto-switch says that its borrowed account of `provider` has to be left and nothing here can
+        take over (§6.6, §7.1). `leave` says why: cli_policy's "login", "out" or "threshold". Sends link-borrow with
+        swap_for, at most once a minute while the need lasts. Only a Linked Mac calls it."""
         raise NotImplementedError("LinkService.swap_needed: P4")
-
-    def reconciling(self):
-        """True while this Mac reconciles (§6.11): no account with link history is read, renewed, switched to or
-        moved. Standalone: False."""
-        return False
