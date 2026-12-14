@@ -112,7 +112,9 @@ AGY_TRANSACTION_PREFIX = "agy-transaction-"     # agy-transaction-<32 hex>: a sw
 AGY_ENROLLMENT = "agy-enrollment"               # an Add under way, one copy
 _AGY_ACCOUNT_KEY = re.compile(r"agy-([0-9a-f]{32})")
 _AGY_TRANSACTION_KEY = re.compile(r"agy-transaction-[0-9a-f]{32}")
-_SINGLE_COPY = ("transaction-", "quarantine-", AGY_TRANSACTION_PREFIX, AGY_ENROLLMENT)
+# Linked Macs' records (`link-out-<move id>`: a sign-in on its way to another Mac; `link-otk-<id>`: a one-time key's
+# private half) are single-copy too: an older generation of either would be a second copy of what must exist once.
+_SINGLE_COPY = ("transaction-", "quarantine-", AGY_TRANSACTION_PREFIX, AGY_ENROLLMENT, "link-")
 
 
 def agy_key(account_id):
@@ -745,16 +747,21 @@ class Store:
 
     def _migrate(self):
         """Create schema v2 in a new folder. One transaction: all or nothing. A schema-v2 database (every
-        AccountDeck 2 build) opens unchanged but for the one table this build adds inside schema 2,
-        `antigravity_accounts`: created when it is missing, after a `backup()` of a database that holds data.
-        The version stays 2, because older builds refuse a newer one and ignore a table they do not know. An
-        older or newer database is refused before anything changes."""
+        AccountDeck 2 build) opens unchanged but for the tables later builds add inside schema 2,
+        `antigravity_accounts` (2.2) and Linked Macs' `link_*` tables (2.4, link/store.py): those missing are
+        created, after a `backup()` of a database that holds data. The version stays 2, because older builds
+        refuse a newer one and ignore a table they do not know. An older or newer database is refused before
+        anything changes. `migrated` names the tables added, in order, and how the backup went."""
+        from .link.store import LINK_SCHEMA     # link.store imports this module: at the top it would be a cycle
+        added_inside_2 = ((AGY_TABLE, _AGY_TABLE), *LINK_SCHEMA)
         with self.lock:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            adding = version == SCHEMA_VERSION and not self._has_table(AGY_TABLE)
+            missing = ([name for name, _ in added_inside_2 if not self._has_table(name)]
+                       if version == SCHEMA_VERSION else [])
+            adding = bool(missing)
             backup = None
             if adding and self._holds_rows():
-                # Best effort: the table is created in one transaction that changes no other table, so a
+                # Best effort: the tables are created in one transaction that changes no other table, so a
                 # backup that cannot be made (a full disk) does not stop the start; the engine logs it.
                 try:
                     backup = "ok" if self.backup() else "failed"
@@ -774,13 +781,14 @@ class Store:
                     for statement in _statements(_ACCOUNTS + _TABLES):
                         self.db.execute(statement)
                     self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                self.db.execute(_AGY_TABLE)
+                for _, statement in added_inside_2:
+                    self.db.execute(statement)
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
                 raise
             if adding:
-                self.migrated = {"added": AGY_TABLE, "backup": backup}
+                self.migrated = {"added": missing, "backup": backup}
 
     def _has_table(self, name):
         return self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None

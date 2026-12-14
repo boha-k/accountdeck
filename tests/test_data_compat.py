@@ -8,10 +8,11 @@ ACCOUNTDECK_BASELINES: checkouts separated by ":", each naming its version in ac
 (tools/check.sh makes them from released tags with git archive where a checkout has them; 2.0.0 and 2.1.0
 predate this repository's history).
 
-What this build adds to a folder is Antigravity's data: a table of its own inside schema 2 (the one change the
-schema check allows), `agy-` vault records and two settings. The old builds must open a folder holding every kind of
-it and see none of it: an Antigravity account among theirs stops all their usage reads, and an open `transaction-`
-record blocks all their switching.
+What this build adds to a folder is Antigravity's data: a table of its own inside schema 2, `agy-` vault records and
+two settings. The old builds must open a folder holding every kind of it and see none of it: an Antigravity account
+among theirs stops all their usage reads, and an open `transaction-` record blocks all their switching. Linked Macs'
+tables (link/store.py) are added beside it, empty until a Mac is linked; those two are the only changes the schema
+check allows.
 """
 from dataclasses import dataclass
 import hashlib
@@ -31,6 +32,7 @@ from tests.test_frozen_identifiers import AGY_TABLE_SQL
 
 from accountdeck import resets, updates
 from accountdeck.core import AGY_ENROLLMENT, DeckError, Store, Vault, agy_key, agy_transaction_key
+from accountdeck.link.store import LINK_SCHEMA, LINK_TABLES
 from accountdeck.platform.keychain import VaultCipher
 from accountdeck.providers.antigravity import saved_record
 
@@ -183,9 +185,10 @@ class ReleaseData:
             db.close()
 
     def expected_schema(self):
-        """The fixture's schema with Antigravity's table beside it, and nothing else."""
+        """The fixture's schema with Antigravity's table and Linked Macs' tables beside it, and nothing else."""
         version, objects = self.schema
-        return version, sorted(set(objects) | {("antigravity_accounts", AGY_TABLE_SQL)})
+        link = {(name, sql.replace("IF NOT EXISTS ", "", 1)) for name, sql in LINK_SCHEMA}      # as SQLite keeps it
+        return version, sorted(set(objects) | {("antigravity_accounts", AGY_TABLE_SQL)} | link)
 
     def test_this_build_loads_every_account_secret_and_setting(self):
         engine, release = self.engine, self.release
@@ -212,10 +215,10 @@ class ReleaseData:
                          (release.threshold, "Fable", True))
         self.assertFalse(set(LEGACY_SETTINGS) & set(settings))
         self.assertEqual(engine.store.setting("claude_aumid"), "Claude_pzs8sxrjxfjjc!Claude")   # kept, not deleted
-        # Antigravity's table, added inside schema 2 the first time this build opens the folder, after a backup.
-        added = "antigravity_accounts" not in dict(self.schema[1])
-        self.assertEqual(engine.store.migrated, {"added": "antigravity_accounts", "backup": "ok"} if added else None)
-        self.assertEqual(engine.store.care()["backups"], self.backups + added)
+        # The tables added inside schema 2 the first time this build opens the folder, after one backup.
+        added = [name for name in ("antigravity_accounts", *LINK_TABLES) if name not in dict(self.schema[1])]
+        self.assertEqual(engine.store.migrated, {"added": added, "backup": "ok"})
+        self.assertEqual(engine.store.care()["backups"], self.backups + 1)
         self.assertEqual(self.read_schema(), self.expected_schema())
 
     def test_the_old_builds_still_open_the_folder_afterwards(self):
