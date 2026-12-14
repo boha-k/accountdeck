@@ -116,7 +116,9 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
     providers = copy.deepcopy(raw["providers"])
     providers.get("claude_cli", {}).pop("enrollment", None)
     settings = {key: value for key, value in raw["settings"].items() if key not in LOCAL_SETTINGS}
-    alerts = [{**alert, "for": link.alert_for(alert)} for alert in raw["alerts"][:protocol.DECK_ALERTS]]
+    sent = raw["alerts"][:protocol.DECK_ALERTS]
+    aimed = link.alerts_for(sent)
+    alerts = [{**alert, "for": aimed.get(alert["id"], me)} for alert in sent]
     lend = {}
     for provider in protocol.LINK_PROVIDERS:
         has = {key for key, row in rows.items() if row["provider"] == provider and _there(link, row, mac)}

@@ -203,6 +203,12 @@ class LinkService:
         self.removing = {}                  # the Main Mac: removals from afar until they are done, by account id
         self._act, self._act_wake = None, threading.Event()
         self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
+        # §7.3: which Mac shows each alert as a notification. §6.6, a Linked Mac's swaps: a cli_auto.SwapNeed for each
+        # app, (when, what the Main Mac said or None for no answer) of the last swap that came to nothing, and the args
+        # of the notice `keeping`.
+        from .. import notify
+        self.router = notify.Router(engine.clock())
+        self.swapping, self.swap_refused, self.keeping = {}, {}, {}
 
     def name(self):
         """This Mac's display name: the one its owner gave it (link_meta's `name`), else its own, read once."""
@@ -364,6 +370,8 @@ class LinkService:
             self.moves.tick(now, machine)
             if self.role == "linked":
                 merge_module.step(self, now, machine)
+        if self.role != "standalone":
+            self._tell_silence(now)
         if self.requests or self._asked_shown:         # a request turned late or went: the state says so
             shown = [(one["ref"], one["late"]) for one in self._asked_of_main()]
             if shown != self._asked_shown:
@@ -425,7 +433,7 @@ class LinkService:
         else:
             self._linked_block(block, now, kind, state, heard_at)
         block["moves"] = self._move_rows(block, now)
-        block["notice"] = self._notices(block, role, now)
+        block["notice"] = _one_each(self._notices(block, role, now))
         return block
 
     def _put_away(self):
@@ -715,12 +723,21 @@ class LinkService:
                     if key is not None:
                         found.append(words.notice("recall", role=role, me=name, now=now, provider=link["provider"],
                                                   account=key, main=main, label=label))
+            for provider, need in list(self.swapping.items()):     # a swap can't be made (§6.6)
+                said = self.keeping.get(provider)
+                if said is not None and need.keeping(now):
+                    found.append(words.notice("keeping", role=role, me=name, now=now, provider=provider,
+                                              account=said["account"], main=main, label=said["label"],
+                                              why=said["why"], reachable=said["reachable"], leave=said["leave"],
+                                              pays=said["pays"]))
             for move in self.store.moves(open_only=True):   # a new sign-in that waits for the Main Mac (§6.5)
                 since = move["created"] or now
                 if move["kind"] == "deliver" and move["giver"] == me and now - since > DELIVER_NOTICE:
                     key, label = self._account_of(move["provider"], move["identity"], move["main_id"])
                     found.append(words.notice("deliver", role=role, me=name, now=now, provider=move["provider"],
                                               account=key, main=main, label=label))
+            for one in merge_module.by_hand(self, self.deck):     # a sign-in of this Mac's own waits (§7.4)
+                found.append(words.notice("by_hand", role=role, me=name, now=now, **one))
         if block["slowed_until"] is not None:
             found.append(words.notice("budget", role=role, me=name, now=now, main=main, until=block["slowed_until"]))
         levels = ("bad", "warn", "wait", "info", "good")
@@ -1099,20 +1116,7 @@ class LinkService:
         main = self.main_name() or words.THE_MAIN
         if self.role != "linked" or not self._remote_ok():
             raise DeckError(words.setting_waits(main) if name == "settings" else words.unreachable(main), "network")
-        body = deck_module.bounded(body)
-        key, now = os.urandom(8).hex(), self._uptime()
-        label, provider = self._account_named(body.get("id") if name != "link-borrow" else body.get("account"))
-        entry = {"action": name, "body": body, "at": now, "since": self.engine.clock(), "result": None,
-                 "done": threading.Event(), "waits": True,
-                 "text": words.asking(name, label=label, provider=provider or body.get("provider"),
-                                      everything=body.get("id") is None)}
-        with self._lock:
-            self._expire(now)
-            if sum(one["result"] is None for one in self.requests.values()) >= protocol.LIST_MAX:
-                raise DeckError(words.wait_for_answers(main), "busy")
-            self.requests[key] = entry
-        self.send_soon()
-        self.engine.bump()                      # `link.requests` lists it
+        key, entry = self._ask(name, body)
         entry["done"].wait(protocol.QUERY_WAIT if query else protocol.ACTION_WAIT)
         with self._lock:
             entry["waits"] = False
@@ -1124,6 +1128,27 @@ class LinkService:
                 raise DeckError(words.no_answer(main), "network")
             return {"queued": True, "request": protocol.short_ref("rq", key)}
         return _outcome(result)
+
+    def _ask(self, name, body, *, swap=None):
+        """Puts the request in the next ctl and sends it at once: (its key, its entry in `requests`). `swap`: the app of
+        a swap that auto-switch asked for (`swap_needed`): nobody waits for its answer, which says whether it came to
+        nothing."""
+        main = self.main_name() or words.THE_MAIN
+        body = deck_module.bounded(body)
+        key, now = os.urandom(8).hex(), self._uptime()
+        label, provider = self._account_named(body.get("id") if name != "link-borrow" else body.get("account"))
+        entry = {"action": name, "body": body, "at": now, "since": self.engine.clock(), "result": None,
+                 "done": threading.Event(), "waits": swap is None, "swap": swap,
+                 "text": words.asking(name, label=label, provider=provider or body.get("provider"),
+                                      everything=body.get("id") is None)}
+        with self._lock:
+            self._expire(now)
+            if sum(one["result"] is None for one in self.requests.values()) >= protocol.LIST_MAX:
+                raise DeckError(words.wait_for_answers(main), "busy")
+            self.requests[key] = entry
+        self.send_soon()
+        self.engine.bump()                      # `link.requests` lists it
+        return key, entry
 
     def serve(self, name, body, via):
         """On the Main Mac: runs what the Linked Mac `via` asked for (`remote` there), as a click here would. What isn't in
@@ -1190,7 +1215,9 @@ class LinkService:
         limit = self._ttl() + LATE_FOR
         for key in [key for key, one in self.requests.items()
                     if now - one["at"] > limit or one["result"] is not None and not one["waits"]]:
-            del self.requests[key]
+            one = self.requests.pop(key)
+            if one.get("swap") and one["result"] is None:       # no answer came: a swap that came to nothing
+                self.swap_refused[one["swap"]] = (self.engine.clock(), None)
 
     def _open_requests(self, now=None):
         """A Linked Mac's requests that its ctl lists: no result yet, at most REQUEST_TTL old (§5.3 point 2)."""
@@ -1224,7 +1251,12 @@ class LinkService:
                     late.append((entry, result))
             still = any(one["result"] is None for one in self.requests.values())
         for entry, result in late:
-            if not result["ok"]:
+            if entry.get("swap"):           # the owner hears of it as `keeping` and `swap_blocked` (§6.6)
+                if result["ok"]:
+                    self.swap_refused.pop(entry["swap"], None)
+                else:
+                    self.swap_refused[entry["swap"]] = (self.engine.clock(), result.get("error") or None)
+            elif not result["ok"]:
                 self.engine.notice(words.not_finished(self.main_name() or words.THE_MAIN, entry["text"],
                                                       result.get("error") or words.failed_there(words.THE_MAIN)),
                                    "warning")
@@ -1484,11 +1516,12 @@ class LinkService:
     # ---- a Linked Mac's own sign-ins at linking (§7.4): the plan and its confirm here, the steps in merge.py ----
     def _link_merge_plan(self, body):
         """K2: the plan against the newest fresh deck, as `link.merge.rows` shows it; `link-merge` gives merge.confirm
-        these rows, so a plan that changed meanwhile is `stale_plan` there."""
+        these rows, so a plan that changed meanwhile is `stale_plan` there. A plan without rows is confirmed too: it
+        only says what linking means (§7.4 D1), and the Main Mac lends nothing before (reports/P3-merge.md, ask 9)."""
         merge = self._merge(self.deck if isinstance(self.deck, dict) else None, self.store.meta("main"))
         if merge is not None and merge["state"] == "waiting":
             raise DeckError(words.no_deck_yet(self.main_name() or words.THE_MAIN), "busy")
-        if merge is None or merge["state"] != "ready" or not merge["rows"]:
+        if merge is None or merge["state"] != "ready":
             raise DeckError("There is nothing to review on this Mac.", "not_found")
         return self._plan("link-merge-plan", None, rows=merge["rows"], keep=merge["rows"])
 
@@ -1971,9 +2004,60 @@ class LinkService:
                 best, least = peer["mac"], then
         return best
 
-    def alert_for(self, alert):
-        """`for` of an alert in the deck: the id of the Mac that shows it as a notification, the Mac in use (§7.3)."""
-        return self.mac_in_use()
+    def alerts_for(self, alerts):
+        """{alert id: the id of the Mac that shows it as a notification}: the deck's `for` (§7.3). The Mac in use when the
+        alert was new, kept for notify.EXPIRE; the Main Mac itself for an alert about what the Mac in use did; and the
+        Main Mac's own again once that Mac went silent before it can have shown it (notify.Router.aim)."""
+        me, now, names = self.store.meta("mac"), self.engine.clock(), self._names()
+        heard = {peer["mac"]: peer["heard"] for peer in self.store.peers() if peer["heard"] is not None}
+        in_use = self.mac_in_use()
+        with self._lock:
+            return self.router.aim(alerts, me, in_use, heard, now, names=names)
+
+    def _main_silent(self, now):
+        """A Linked Mac's own alerts are its own to show while the Main Mac is offline, and also once it was unheard for
+        HEARD_FOR while this Mac was used within ACTIVE_HOLD: its word on who is in use is too old then (P5's report,
+        section 5 point 1)."""
+        if self._connection("linked", now)[0] == "offline":
+            return True
+        main = self.store.peer(self.store.meta("main") or "")
+        heard, idle_s = (main or {}).get("heard"), idle.seconds_since_input()
+        return heard is None or now - heard > protocol.HEARD_FOR and idle_s is not None and (
+            idle_s <= protocol.ACTIVE_HOLD)
+
+    def _tell_silence(self, now):
+        """The alerts about a Mac that went quiet or can't speak with this one (§8.3), each once until it changes: on a
+        Linked Mac that holds an account of the deck `link_down` after ALERT_MAIN_UNHEARD; on the Main Mac `mac_quiet`
+        for a Linked Mac that holds an account after ALERT_HOLDER_UNHEARD (AlertEngine.tell, as it is about another
+        Mac); on both `version_gap` once per pair of versions when no protocol version is common (§4.8)."""
+        name, main, holds = self.name(), self.store.meta("main"), {}
+        if self.role == "main":
+            for link in self.store.accounts():
+                if link["holder"] is not None:
+                    holds.setdefault(link["holder"], []).append(self._account_of(link["provider"], link["identity"])[1])
+        for peer in self.store.peers():
+            if self.role == "linked" and peer["mac"] != main:
+                continue
+            info, heard = peer["info"], peer["heard"]
+            if protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), (peer["pv_min"], peer["pv_max"])) is None:
+                pair = [peer["app"] or "?", __version__]
+                if info.get("gap_told") != pair:
+                    self.store.note_peer(peer["mac"], gap_told=pair)
+                    older = peer["pv_max"] < protocol.PV_MAX
+                    self.alert("version_gap", mac=peer["name"] if older else name, old=pair[0] if older else pair[1],
+                               other=name if older else peer["name"], new=pair[1] if older else pair[0])
+            if heard is None or info.get("quiet_told") == heard:
+                continue
+            if self.role == "linked":
+                held = [row["label"] for row, _active, _kept in self._held_here().values()]
+                if held and now - heard >= protocol.ALERT_MAIN_UNHEARD:
+                    self.store.note_peer(peer["mac"], quiet_told=heard)
+                    self.alert("link_down", main=peer["name"], me=name, names=held, age=now - heard)
+                continue
+            held = holds.get(peer["mac"])
+            if held and now - heard >= protocol.ALERT_HOLDER_UNHEARD:
+                self.store.note_peer(peer["mac"], quiet_told=heard)
+                self.alert("mac_quiet", mac=peer["name"], days=int((now - heard) // 86400), names=held)
 
     def reading(self, main_id):
         """The Main Mac: the newest reading of an account by the Linked Mac that has it, or None (§4.5 `readings`)."""
@@ -2524,6 +2608,16 @@ class LinkService:
         the sign-in folder; it is called once the sign-in is stored."""
         return self.moves.deliver(provider, record, discard=discard)
 
+    def giving(self):
+        """The accounts, (provider, identity), whose open move has this Mac as its giver; a delivery or a retire that
+        only waits beside an open move doesn't count (LinkStore.open_move). Engine.targets reads none of them."""
+        found = set()
+        for move in self.store.moves(open_only=True):
+            key = move["provider"], move["identity"]
+            if move["side"] == "giver" and key not in found and (self.store.open_move(*key) or {}).get("side") == "giver":
+                found.add(key)
+        return found
+
     def frozen_live(self, live):
         """The mirror found a login in Claude Code whose account is frozen here (§6.1 rule 3). An old login this Mac
         gave away or put away is replaced (Moves.ghost), also on a Mac without a link, where one can come after the end
@@ -2555,15 +2649,39 @@ class LinkService:
         return any(move["state"] in ("freezing", "taking") for move in self.store.moves(open_only=True))
 
     def in_use(self):
-        """True when this Mac is the Mac in use (§7.3). Which alerts it shows as notifications follows from that, and
-        `notifier_alerts` says so; Notifier.poll itself knows nothing of other Macs. Standalone: True."""
+        """True when this Mac is the Mac in use (§7.3): on the Main Mac by `mac_in_use`, on a Linked Mac by the deck's
+        `in_use`, or while its Main Mac is silent (`_main_silent`). Standalone: True."""
+        me = self.store.meta("mac")
+        if self.role == "main":
+            return self.mac_in_use() == me
+        if self.role == "linked":
+            return self._main_silent(self.engine.clock()) or (self.deck or {}).get("in_use") == me
         return True
 
     def notifier_alerts(self, alerts):
         """The alerts this Mac may show as notifications (§7.3), given to the notifier in place of the state's: each
-        alert is shown on one Mac, the one in use when it was raised. One of the Main Mac's shown on a Linked Mac has
-        the id lk_al_<n>, which stands in no state. Standalone: `alerts`, as they are."""
-        return alerts
+        alert is shown on one Mac, the one in use when it was raised, and what another Mac did always at the Main Mac
+        (§0A A18 point 4). A Linked Mac shows its own critical ones always, its others while it is in use or its Main
+        Mac is silent, and the deck's alerts meant for it, as lk_al_<n>, which stands in no state. Each says which Mac
+        it is about where that isn't plain (alerts.of_mac). Standalone: `alerts`, as they are."""
+        if self.role == "standalone":
+            return alerts
+        from .. import alerts as alerts_module, notify
+        now, me, names = self.engine.clock(), self.store.meta("mac"), self._names()
+        everyone = sorted(set(names.values()))
+        if self.role == "main":
+            heard = {peer["mac"]: peer["heard"] for peer in self.store.peers() if peer["heard"] is not None}
+            in_use = self.mac_in_use()
+            with self._lock:
+                shown = self.router.main(alerts, me, in_use, heard, now, names=names)
+            return [alerts_module.of_mac(alert, names[me], everyone) for alert in shown]
+        silent, deck = self._main_silent(now), self.deck if isinstance(self.deck, dict) else None
+        with self._lock:
+            shown = self.router.linked(alerts, deck, self.deck_heard if self.deck_heard is not None else now, me, now,
+                                       offline=silent)
+        main = names.get(self.store.meta("main"), words.THE_MAIN)
+        return [alerts_module.of_mac(alert, main if alert["id"].startswith(notify.THEIRS) else names[me], everyone)
+                for alert in shown]
 
     def reachable(self, within=protocol.REACHABLE_WITHIN):
         """True when the Main Mac was heard within `within` seconds (a Linked Mac's automatic returns, §6.4; the
@@ -2574,11 +2692,70 @@ class LinkService:
     def swap_needed(self, provider, leave):
         """A Linked Mac's auto-switch says that its borrowed account of `provider` has to be left and nothing here can
         take over (§6.6, §7.1). `leave` says why: cli_policy's "login", "out" or "threshold". Sends link-borrow with
-        swap_for, at most once a minute while the need lasts. Only a Linked Mac calls it."""
-        raise NotImplementedError("LinkService.swap_needed: P4")
+        swap_for, at most once a minute while the need lasts. Only a Linked Mac calls it.
+
+        While none can come (the Main Mac can't be reached, has none to give, or the last swap came to nothing within
+        SWAP_EVERY) the owner is told after SWAP_GRACE: the alert `swap_blocked` and the notice `keeping`, once more
+        when the account starts to cost money (cli_auto.SwapNeed, cli_auto.pays)."""
+        if self.role != "linked":
+            return
+        from .. import cli_auto
+        engine, now = self.engine, self.engine.clock()
+        row = engine.store.find(provider, engine.active_identity.get(provider))
+        if row is None or is_frozen(row):
+            return
+        main = self.main_name() or words.THE_MAIN
+        offline = self._connection("linked", now)[0] not in ("ok", "slowed")
+        lend = ((self.deck or {}).get("lend") or {}).get(provider) or {}
+        swap_for = (self.store.account(provider, row["identity"]) or {}).get("main_id")     # its id there
+        with self._lock:
+            refused, said = self.swap_refused.get(provider, (None, None))
+            ttl, up = self._ttl(), self._uptime()
+            trying = any(one.get("swap") == provider and one["result"] is None and up - one["at"] <= ttl
+                         for one in self.requests.values())
+        me = self.store.meta("mac")
+        trying = trying or any(move["provider"] == provider and move["receiver"] == me
+                               for move in self.store.moves(open_only=True))
+        recent = refused is not None and 0 <= now - refused < cli_auto.SWAP_EVERY
+        can = (not offline and not recent and self._remote_ok() and lend.get("pick") is not None
+               and swap_for is not None)
+        pays = cli_auto.pays(engine, provider, leave)
+        need = self.swapping.setdefault(provider, cli_auto.SwapNeed())
+        was = need.keeping(now)
+        ask, tell = need.look(now, row["id"], can=can, trying=trying, pays=pays)
+        reachable = not offline and not (recent and said is None)
+        why = said if recent and said else lend.get("why")
+        self.keeping[provider] = {"account": row["id"], "label": row["label"], "why": why, "reachable": reachable,
+                                  "leave": leave, "pays": pays}
+        if ask:
+            self.moves_say("asked", None, provider, by_itself=True)
+            try:
+                self._ask("link-borrow", {"provider": provider, "swap_for": swap_for}, swap=provider)
+            except DeckError:               # too many open requests: the next tick asks again
+                pass
+        if tell:
+            self.alert("swap_blocked", account=row["id"], provider=provider, label=row["label"], main=main, leave=leave,
+                       reachable=reachable, why=why, pays=pays)
+        if tell or was != need.keeping(now):
+            engine.bump()
 
 
 CARRIER_KINDS = ("relay", "folder")
+
+
+def _one_each(notices):
+    """`link.notice` with at most one of a kind for each app and account, and of `unusable` and `claimed` one for each
+    Mac they are about (§8.1): the first of each stays, in the order given."""
+    kept, seen = [], set()
+    for notice in notices:
+        args = notice["args"]
+        about = (args.get("from"), args.get("to")) if notice["kind"] == "unusable" else args.get("mac") if (
+            notice["kind"] == "claimed") else None
+        key = (notice["kind"], notice["provider"], notice["account"], about)
+        if key not in seen:
+            seen.add(key)
+            kept.append(notice)
+    return kept
 
 
 def _outcomes(rows):

@@ -1,5 +1,6 @@
-"""The deck the Main Mac builds (SPEC §5.1), the requests a Linked Mac sends it (§5.3) and the `link-*` actions (§8.3),
-on the real LinkService in the rig of made-up Macs (tests/link_rig.py)."""
+"""The deck the Main Mac builds (SPEC §5.1), the requests a Linked Mac sends it (§5.3), the `link-*` actions (§8.3), and
+which Mac tells the owner what (§6.6, §7.3, §8.3), on the real LinkService in the rig of made-up Macs
+(tests/link_rig.py)."""
 from tests.link_rig import RELAY, SETUP_TOKEN, RigTestCase        # first: it turns safe mode on
 
 import copy
@@ -8,11 +9,12 @@ import time
 import unittest
 from unittest import mock
 
-from accountdeck import contract
+from accountdeck import __version__, cli_accounts, cli_auto, contract
 from accountdeck.core import DeckError
 from accountdeck.link import deck, protocol, service as service_module, words
 from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
+from accountdeck.switch_cli import CLISwitch
 from tests.test_link_rig import CODEX, SmallMoves
 
 
@@ -438,6 +440,221 @@ class ActionTests(RigTestCase):
         plan = self.act(laptop, "link-merge-plan")["plan"]
         self.assertEqual(self.act(laptop, "link-merge", {"plan_id": plan["plan_id"]}), {})
         self.assertEqual(laptop.engine.snapshot()["link"]["merge"]["state"], "running")
+
+    def test_a_sign_in_made_by_hand_is_said_once(self):
+        """§7.4, §8.1 (reports/P3-merge.md, ask 10): the notice `by_hand` for each sign-in that merge.by_hand names, on a
+        Linked Mac only, and one of each however often it is found."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        mine = laptop.add("claude_cli", "solo@example.test")
+        rig.run()
+        waits = {"provider": "claude_cli", "account": laptop.account(mine)["id"], "label": "solo", "main": "Main",
+                 "outcome": "coming"}
+        with mock.patch.object(service_module.merge_module, "by_hand", return_value=[waits, dict(waits)]) as by_hand:
+            notices = [one for one in laptop.engine.snapshot()["link"]["notice"] if one["kind"] == "by_hand"]
+            self.assertEqual(contract.validate_state(laptop.engine.snapshot()), [])
+            by_hand.assert_called_with(laptop.link, laptop.link.deck)
+            self.assertEqual([(one["level"], one["account"], one["args"]) for one in notices],
+                             [("info", waits["account"], {"main": "Main", "label": "solo", "outcome": "coming"})])
+            self.assertNotIn("by_hand", [one["kind"] for one in main.engine.snapshot()["link"]["notice"]])
+
+    def test_a_merge_plan_without_rows_is_confirmed_too(self):
+        """§7.4 D1 (reports/P3-merge.md, ask 9): a Linked Mac without a sign-in of its own has a plan that only says what
+        linking means. The Main Mac lends it nothing before the owner confirms it; confirmed like any other, it ends at
+        the next tick with "Linked.", and then a lend goes."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add("claude_cli", "home@example.test", live=True)
+        work = main.add("claude_cli", "work@example.test")
+        rig.link(main, laptop)
+        laptop.link.store.set_meta(merge={"state": "waiting", "outcomes": {}})      # as P7 writes it (the merge's ask 6)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        laptop.tick()
+        rig.run()
+        self.assertEqual(laptop.engine.snapshot()["link"]["merge"]["state"], "ready")
+        self.assertEqual(rig.lend(work, laptop), {"refused": words.lend_block("review", "claude_cli", "Main")})
+        plan = self.act(laptop, "link-merge-plan")["plan"]
+        self.assertEqual(plan["rows"], [])
+        self.assertEqual(self.act(laptop, "link-merge", {"plan_id": plan["plan_id"]}), {})
+        for _ in range(3):
+            laptop.tick()
+            rig.run()
+        self.assertEqual(laptop.engine.snapshot()["link"]["merge"]["state"], "done")
+        self.assertIn(words.LINKED, [event["message"] for event in laptop.engine.store.events(limit=50)])
+        self.assertIn("move", rig.lend(work, laptop))
+        rig.run()
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+
+
+
+class TellingTests(RigTestCase):
+    """A swap a Linked Mac needs (§6.6), the Mac that shows an alert as a notification (§7.3), and the alerts about a
+    Mac that went quiet or can't speak with this one (§8.3)."""
+    service = LinkService
+    WORK, SPARE = "work@example.test", "spare@example.test"
+
+    def linked(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        work = main.add("claude_cli", self.WORK)
+        main.add("claude_cli", self.SPARE)
+        rig.lend(work, laptop)
+        rig.run()
+        return rig, main, laptop, work
+
+    @staticmethod
+    def offer(mac, pick, why=None):
+        """The Main Mac's newest deck offers `pick` (its id there) to this Mac, or says `why` it has none."""
+        deck = mac.link.deck
+        mac.link.deck = {**deck, "lend": {**deck["lend"], "claude_cli": {"pick": pick, "why": why}}}
+
+    @staticmethod
+    def swaps(mac):
+        return [one for one in mac.link.requests.values() if one.get("swap")]
+
+    @staticmethod
+    def windows(mac, window):
+        return [alert for alert in mac.engine.store.alerts(include_dismissed=True, limit=1000)
+                if alert["window"] == window]
+
+    def test_a_swap_is_asked_for_once_a_minute_and_said_when_none_can_come(self):
+        """§6.6 and P5's report, section 6: a link-borrow with `swap_for` while the deck offers one; nothing more while it
+        is open; a refusal is the next telling's reason, and nobody's notice; with none to give, `swap_blocked` and the
+        notice `keeping` after SWAP_GRACE, once."""
+        rig, main, laptop, work = self.linked()
+        theirs, spare = main.account(work)["id"], main.account(self.SPARE)["id"]
+        with mock.patch.dict(laptop.engine.active_identity, {"claude_cli": work.identity}):
+            self.offer(laptop, spare)
+            laptop.link.swap_needed("claude_cli", "out")
+            asked, = self.swaps(laptop)
+            self.assertEqual((asked["action"], asked["body"]), ("link-borrow", {"provider": "claude_cli",
+                                                                               "swap_for": theirs}))
+            laptop.link.swap_needed("claude_cli", "out")            # it is under way: nothing more
+            self.assertEqual(len(self.swaps(laptop)), 1)
+            key, = (key for key, one in laptop.link.requests.items() if one.get("swap"))
+            laptop.link._results(main.id, [{"id": key, "ok": False, "body": {}, "code": "busy",
+                                            "error": "Every other account is in use."}])
+            self.assertEqual(laptop.link.swap_refused["claude_cli"][1], "Every other account is in use.")
+            self.assertFalse(any("didn’t finish" in notice["message"] for notice in laptop.engine.notices))
+            laptop.link.swap_needed("claude_cli", "out")            # refused a moment ago: not asked again
+            self.assertEqual(self.swaps(laptop), [])
+            self.offer(laptop, None, "Every account of Main is in use or out of room.")
+            for tick in range(int(cli_auto.SWAP_GRACE // 10) + 3):     # auto-switch's ticks, for two minutes and more
+                rig.pass_time(10)
+                laptop.link.swap_needed("claude_cli", "out")
+                if tick < 10:
+                    self.assertEqual(self.windows(laptop, "swap_blocked"), [], tick)
+            self.assertEqual(self.swaps(laptop), [])
+            told, = self.windows(laptop, "swap_blocked")
+            self.assertIn("Every account of Main is in use or out of room.", told["message"])
+            notice, = [one for one in laptop.engine.snapshot()["link"]["notice"] if one["kind"] == "keeping"]
+            self.assertEqual((notice["account"], notice["args"]["leave"], notice["args"]["reachable"]),
+                             (laptop.account(work)["id"], "out", True))
+            self.assertEqual(contract.validate_state(laptop.engine.snapshot()), [])
+        main.link.swap_needed("claude_cli", "out")                  # only a Linked Mac swaps
+        self.assertEqual(self.windows(main, "swap_blocked"), [])
+
+    def test_each_alert_is_shown_on_one_mac(self):
+        """§7.3: the Main Mac aims an alert at the Mac in use and shows what another Mac did itself; a Linked Mac shows
+        its own critical ones always, its others while it is in use, and the deck's alerts meant for it as lk_al_<n>."""
+        rig, main, laptop, _work = self.linked()
+        now = main.engine.clock()
+
+        def alert(key, level="warning", window="quiet", kind="link"):
+            return {"id": key, "kind": kind, "window": window, "level": level, "title": f"Laptop {key}",
+                    "message": "", "at": now, "account": None}
+        own, about = alert("al_1"), alert("al_2", window="removed_afar")
+        with mock.patch.object(main.link, "mac_in_use", return_value=laptop.id):
+            self.assertEqual(main.link.alerts_for([own, about]), {"al_1": laptop.id, "al_2": main.id})
+            self.assertEqual([one["id"] for one in main.link.notifier_alerts([own, about])], ["al_2"])
+        self.assertEqual(main.link.alerts_for([own]), {"al_1": laptop.id})        # kept from when it was new
+        deck = laptop.link.deck
+        laptop.link.deck = {**deck, "in_use": main.id, "alerts": [{**alert("al_7"), "for": laptop.id, "at": deck["at"]},
+                                                                  {**alert("al_8"), "for": main.id, "at": deck["at"]}]}
+        mine, critical = alert("al_3", kind="switch_result"), alert("al_4", level="critical", kind="switch_result")
+        self.assertEqual([one["id"] for one in laptop.link.notifier_alerts([mine, critical])], ["al_4", "lk_al_7"])
+        laptop.link.deck = {**laptop.link.deck, "in_use": laptop.id}
+        self.assertEqual([one["id"] for one in laptop.link.notifier_alerts([mine, critical])],
+                         ["al_3", "al_4", "lk_al_7"])
+        self.assertTrue(laptop.link.in_use())
+
+    def test_a_quiet_mac_and_a_version_gap_are_told_once(self):
+        """§8.3: `link_down` on the Linked Mac that holds an account after a day without its Main Mac, `mac_quiet` on the
+        Main Mac after three days without a Linked Mac that holds one (AlertEngine.tell), `version_gap` once per pair of
+        versions; each again only after a change."""
+        rig, main, laptop, _work = self.linked()
+        rig.pass_time(protocol.ALERT_HOLDER_UNHEARD + 1)
+        for _ in range(2):
+            laptop.link._tell_silence(laptop.engine.clock())
+            main.link._tell_silence(main.engine.clock())
+        down, = self.windows(laptop, "link_down")
+        self.assertEqual(down["title"], "Can’t reach Main")
+        quiet = [told for told in main.engine.alert_engine.told if told["window"] == "mac_quiet"]
+        self.assertEqual(len(quiet), 1, main.engine.alert_engine.told)
+        main.link.store.update_peer(laptop.id, pv_min=protocol.PV_MAX + 1, pv_max=protocol.PV_MAX + 1)
+        for _ in range(2):
+            main.link._tell_silence(main.engine.clock())
+        gap, = self.windows(main, "version_gap")
+        self.assertEqual(gap["title"], "Update AccountDeck on Main")
+        self.assertIn(__version__, gap["message"])
+
+
+class EngineAskTests(RigTestCase):
+    """What the moves asked of the engine (reports/P3.md, "Asks for P4"): no read of a sign-in on its way, the update
+    window under a public name, and a switch that leaves its telling to whoever asked for it."""
+    service = LinkService
+    WORK, SPARE = "work@example.test", "spare@example.test"
+
+    def test_an_account_this_mac_gives_is_not_read(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        main.add("claude_cli", self.WORK, live=True)
+        spare = main.add("claude_cli", self.SPARE)
+        key, store = main.account(spare)["id"], main.link.store
+        self.assertIn(key, [target.id for target in main.engine.targets()])
+        move = "ab" * 16
+        store.add_move(move, kind="lend", provider="claude_cli", identity=spare.identity, giver=main.id,
+                       receiver=laptop.id, epoch=store.next_epoch(), side="giver", state="freezing")
+        self.assertEqual(main.link.giving(), {("claude_cli", spare.identity)})
+        self.assertNotIn(key, [target.id for target in main.engine.targets()])
+        with self.assertRaises(DeckError) as refused:
+            main.engine.action("refresh", {"id": key})
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("busy", cli_accounts.ON_THE_MOVE))
+        self.assertEqual(laptop.link.giving(), set())             # the receiver gives nothing
+        store.set_move(move, "aborted")
+        self.assertEqual(main.link.giving(), set())
+        self.assertIn(key, [target.id for target in main.engine.targets()])
+
+    def test_the_update_window_has_a_public_name(self):
+        rig = self.rig(moves=SmallMoves)
+        mac = rig.mac("Main")
+        self.assertFalse(mac.engine.updating())
+        with mock.patch.object(mac.engine.updates, "_updating", return_value=True):
+            self.assertTrue(mac.engine.updating())
+
+    def test_a_quiet_switch_leaves_its_telling_to_whoever_asked(self):
+        rig = self.rig(moves=SmallMoves)
+        mac = rig.mac("Main")
+        work = mac.add("claude_cli", self.WORK, live=True)
+        spare = mac.add("claude_cli", self.SPARE)
+
+        def switch(signin, **how):
+            op = CLISwitch(mac.engine, mac.account(signin)["id"], kind="link", reason="It is on this Mac now.")
+            vars(op).update(how)
+            mac.engine.submit(op)
+            mac.engine.runner.wait(30)
+            self.assertEqual(mac.engine.active_identity["claude_cli"], signin.identity)
+            return [alert["title"] for alert in mac.engine.store.alerts(include_dismissed=True, limit=1000)
+                    if alert["kind"] == "switch_result"]
+
+        self.assertEqual(switch(spare, quiet=True), [])
+        told, = switch(work)                                      # any other switch says itself, as before
+        self.assertTrue(told.startswith("Switched Claude Code to "), told)
 
 
 if __name__ == "__main__":

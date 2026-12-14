@@ -33,7 +33,7 @@ from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, i
 from . import BUILD, doctor
 from .accounts import AccountService, default_label, restorable
 from .agy_accounts import AgyService
-from .cli_accounts import LIVE_LOST, ON_HOLD, REAUTH, CLIAccounts, login_ends, unheld, with_end
+from .cli_accounts import LIVE_LOST, ON_HOLD, ON_THE_MOVE, REAUTH, CLIAccounts, login_ends, unheld, with_end
 from .cli_policy import considered
 from .cli_watch import LimitWatch
 from .config import LOCAL_SETTINGS, SETTINGS_SCHEMA, Settings, Timings, safe_mode, validate_settings
@@ -340,10 +340,17 @@ class Engine:
         self.bump()
 
     def submit(self, op):
-        """Runs an operation on `ad2-ops`; DeckError `busy` while another one runs."""
+        """Runs an operation on `ad2-ops`; DeckError `busy` while another one runs. An operation whose `quiet` is true
+        raises no alert of its own when it succeeds: whoever submitted it says so (R7, link/moves.py)."""
         result = {"op": self.runner.submit(op)}
         self.bump()
         return result
+
+    def updating(self):
+        """True while an update window that this service opened still runs its command: what must not start during an
+        update waits for its end (link/moves.py). False without the update service."""
+        updates = getattr(self, "updates", None)
+        return updates is not None and updates._updating()
 
     def hold_readings(self, reason):
         """No usage reads start, and `ready` stays false, until every hold is released."""
@@ -567,14 +574,15 @@ class Engine:
 
     def targets(self, now=None, rows=None):
         """One scheduler Target per readable saved account and per unsaved signed-in account. Another
-        computer's account and a Desktop profile still waiting for conversion are never read."""
+        computer's account and a Desktop profile still waiting for conversion are never read, nor is an account this
+        Mac is giving to another one: a read could renew the sign-in on its way (LinkService.giving)."""
         now = self.clock() if now is None else now
         rows = self.store.accounts() if rows is None else rows
-        read_only = self.read_only
+        read_only, giving = self.read_only, self.link.giving()
         levels = {name: self.status(name, now)["level"] for name in self.providers}
         targets = []
         for row in rows:
-            if is_frozen(row) or not move_import.readable(row):
+            if is_frozen(row) or not move_import.readable(row) or (row["provider"], row["identity"]) in giving:
                 continue
             hot, exhausted, resets = self._pressure(row["last_good_usage"], now)
             if row["provider"] == "claude_cli":
@@ -1380,6 +1388,9 @@ class Engine:
             return None
         target = next((t for t in targets if t.id == key), None) if isinstance(key, str) else None
         if target is None:
+            row = self.store.account(key) if isinstance(key, str) else None
+            if row is not None and (row["provider"], row["identity"]) in self.link.giving():
+                raise DeckError(ON_THE_MOVE, "busy")
             raise DeckError("That account no longer exists.", "not_found")
         if target.paused_until and target.paused_until > now:
             raise DeckError("Usage checks are paused for this account.", "rate_limited", target.paused_until - now)
@@ -1668,7 +1679,9 @@ class Engine:
             interrupted = op.provider == "claude_cli" and report["outcome"] == "failed" and self.recovering("claude_cli")
             told = (self.watch.switched(op, now) if op.provider == "claude_cli" and report["outcome"] == "success"
                     and auto_kind != "repair" else "")       # a repair stays on the account: its limit episode goes on
-            if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed:
+            # A quiet switch that worked is told by whoever asked for it (R7: `took_one`, `moved_here`), not twice.
+            quiet = getattr(op, "quiet", False) and report["outcome"] == "success"
+            if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed and not quiet:
                 waits = bool(environment) and auto_kind not in ("manual", "repair") and not (interrupted or settled)
                 reason = None
                 if op.provider == "claude_cli" and getattr(op, "reason", "") and verified == "verified":
