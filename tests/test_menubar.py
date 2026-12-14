@@ -128,6 +128,27 @@ class WhichMac(unittest.TestCase):
                 remote = [args for kind, args in targets.values() if args.get("mac")]
                 self.assertEqual([args for args in remote if args.get("name") or args.get("id")], [])
 
+    def test_the_update_is_offered_once_and_checks_first_when_none_is_known(self):
+        """A Mac that must update says so in its own section, as its own list does now, and the menu's own update line
+        gives way (DESIGN §0 point 25). Pressed before this Mac has heard of the release, it checks first, as the window's
+        Update… does."""
+        def runs_update(item, targets):
+            return item.command in (menubar.UPDATE, menubar.CHECK_UPDATES) or targets.get(item.command, ("",))[0] == "update"
+
+        for scenario, said in (("link-update-linked", "Update AccountDeck on MacBook Pro…"), ("link-update", "Check for Updates…")):
+            with self.subTest(scenario):
+                menu, _engine, _bar, items, targets = bar_on(scenario)
+                self.assertEqual([text for text, item in lines(items) if runs_update(item, targets)], [said])
+                # One thing needs the owner, said in both lists: counted once.
+                self.assertTrue(menubar.tooltip(menu.state, NOW, menu.main).startswith("1 thing needs you."))
+        menu, engine, bar, items, targets = bar_on("link-update-linked", answer=1)          # Cancel
+        press(menu, targets, next(item for _, item in lines(items) if runs_update(item, targets)))
+        self.assertEqual((engine.asked, [prompt.title for prompt in bar.prompts]), ([], ["Update to AccountDeck 2.5.0?"]))
+        unheard = lambda own: own["update"].update(available=False, latest="2.4.0", status="current")    # noqa: E731
+        menu, engine, bar, items, targets = bar_on("link-update-linked", change=unheard)
+        press(menu, targets, next(item for _, item in lines(items) if runs_update(item, targets)))
+        self.assertEqual(engine.asked, [("check-update", {})])
+
     def test_a_copied_mac_offers_both_ways_out_or_neither(self):
         _menu, _engine, _bar, items, _targets = bar_on("link-copied")
         texts = [text for text, _ in lines(items)]

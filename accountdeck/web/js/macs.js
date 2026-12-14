@@ -30,7 +30,7 @@
   function segment(mac, i, ctx) {
     const on = mac.ref === ctx.mac.ref;
     return el('button', {
-      type: 'button', role: 'radio', class: ['picker__mac', word(mac, ctx) && 'picker__mac--word'], key: mac.ref, title: `⌥⌘${i + 1}`, 'aria-checked': String(on), tabindex: on ? '0' : '-1', 'aria-label': say(mac, ctx),
+      type: 'button', role: 'radio', class: 'picker__mac', key: mac.ref, title: `⌥⌘${i + 1}`, 'aria-checked': String(on), tabindex: on ? '0' : '-1', 'aria-label': say(mac, ctx),
       on: { click: () => AD.app.look(mac.ref), keydown: (event) => step(event, ctx) },
     }, icon(mac.kind), el('span', { class: 'name', title: mac.name }, mac.name), marked(mac, ctx), on ? null : count(asks(mac)));
   }
@@ -43,7 +43,9 @@
     AD.app.look(ctx.macs[(at + by + ctx.macs.length) % ctx.macs.length].ref);
   }
 
-  // From four Macs on, and for three in a narrow window: one button with a menu. Its count is about the other Macs.
+  // From four Macs on, for three in a narrow window, and wherever the segments can't show every word whole: one button
+  // with a menu. Its word stands whole; its name is the one thing that may end in an ellipsis. Its count is about the
+  // other Macs.
   function popup(ctx) {
     const P = AD.copy.picker;
     const { mac, macs } = ctx;
@@ -53,7 +55,7 @@
       text: one.name, word: word(one, ctx), icon: one.kind, radio: true, checked: one.ref === mac.ref, hint: `⌥⌘${i + 1}`,
       count: one.ref === mac.ref ? 0 : asks(one), say: say(one, ctx), run: () => { AD.app.look(one.ref); },
     }));
-    const node = button(mac.name, (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label }),
+    const node = button(el('span', { class: 'name', title: mac.name }, mac.name), (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label }),
       { popup: true, haspopup: 'menu', icon: mac.kind, className: 'picker__popup', label: [`${P.label}: ${say(mac, ctx)}`, others].filter(Boolean).join('. '), attrs: { id: 'macs' } });
     if (word(mac, ctx)) node.insertBefore(marked(mac, ctx), node.lastChild);
     if (elsewhere) node.append(count(elsewhere));
@@ -68,13 +70,12 @@
       macs.length < 3 && !narrow ? null : popup(ctx));
   }
 
-  // A Mac's name is never cut in the picker: the word after it gives way (components.css; a name doesn't shrink there),
-  // and where a segment's name and count no longer fit once its word is gone the picker is the pop-up, as for four Macs
-  // (review M5). `squeezed` is {names, width} of when that was so; wider, or with other names and words, the segments are
-  // tried again.
+  // No word and no name is ever cut in a segment: nothing in one shrinks (components.css), and as soon as what a segment
+  // holds doesn't fit, the picker is the pop-up, as for four Macs (DESIGN §0 point 25; review M5). `squeezed` is
+  // {names, width} of when that was so; wider, or with other names and words, the segments are tried again.
   let squeezed = null;
 
-  // What a segment holds runs into its padding: its word is gone and the rest doesn't shrink. Half a pixel is no overflow.
+  // What a segment holds runs into its padding. Half a pixel is no overflow: nothing is cut, it only comes closer.
   function crowded(mac) {
     const last = mac.lastElementChild;
     return !!last && last.getBoundingClientRect().right > mac.getBoundingClientRect().right - parseFloat(window.getComputedStyle(mac).paddingRight) + 0.5;

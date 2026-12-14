@@ -394,10 +394,14 @@ def _ring_view(state, main):
 
 
 def _needing(state) -> int:
-    """How many things need the owner on any linked Mac: the server's counts, never counted here (P9 §7)."""
+    """How many things need the owner on any linked Mac: the server's counts, never counted here (P9 §7). While two Macs
+    can't talk the other one's count is left out, as the window's picker leaves it out: what needs doing about the gap
+    stands in the list of the Mac that must update, and a Linked Mac's view of its Main Mac says it again (DESIGN §0
+    point 25)."""
     macs = [m for m in _link(state).get("macs") or () if isinstance(m, dict)]
     if _role(state) in ("main", "linked") and macs:
-        return sum(m["needs"] for m in macs if _num(m.get("needs")) and m["needs"] > 0)
+        return sum(m["needs"] for m in macs if _num(m.get("needs")) and m["needs"] > 0
+                   and (m.get("this") is True or m.get("state") != "update_needed"))
     count = _list(state).get("count")
     return count if _num(count) and count > 0 else 0
 
@@ -638,7 +642,10 @@ def menu_model(state, now, *, main=None, start_on_login=None, notifications=None
     items += [SEPARATOR, MenuItem(WORDS["bar.open"], OPEN, key="o"),
               MenuItem(WORDS["bar.openBrowser"], OPEN_IN_BROWSER, key="o", alternate=True), SEPARATOR,
               MenuItem(WORDS["bar.refresh"], REFRESH, key="r"), MenuItem(WORDS["bar.settings"], SETTINGS, key=",")]
-    items += _update_items((state or {}).get("update"))
+    # The update is offered once: where a section says this Mac must update, its line does it (as the window's toolbar
+    # leaves its button out while the page has one, DESIGN §0 point 25).
+    if not any(kind == "update" for kind, _ in targets.values()):
+        items += _update_items((state or {}).get("update"))
     items += [SEPARATOR, MenuItem(WORDS["bar.quit"], QUIT, key="q")]
     return tuple(items), targets
 
@@ -1625,7 +1632,12 @@ class MenuBar:
         self.open_dashboard(look={"mac": mac or "", "need": key or "", "press": id})
 
     def _do_update(self) -> None:
-        self.update_now()
+        """"Update AccountDeck on MacBook Pro…", which stands while two Macs can't talk, maybe before this Mac has heard
+        of the new release: as the window's Update…, a check first when none is offered yet, then the question."""
+        if ((self.state or {}).get("update") or {}).get("available"):
+            self.update_now()
+        else:
+            self.check_for_updates()
 
     def _do_switch(self, id, provider=None, mac=None, name=None) -> None:
         self.quick_switch(id, mac=mac, name=name)

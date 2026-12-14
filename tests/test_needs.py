@@ -670,10 +670,18 @@ class NeedsTests(unittest.TestCase):
             copied["macs"][1]["review"] = True
             copied["macs"][2].update(state="offline", heard_at=NOW - 4 * DAY, holds=["Beta"])
             self.assertEqual(self.kinds(state(link=copied, banners=[banner("paused")])), kinds)
-        # Two that can't talk: the Main Mac's list there says it, not this Mac's own.
+        # Two that can't talk. When the Main Mac must update, the Main Mac's list there says it and this Mac's own list
+        # stays as it is; when this Mac must, its own list says it too, with Update… (DESIGN §0 point 25).
         apart = linked("linked", connection={"state": "update_needed"})
         apart["macs"][0]["state"] = "update_needed"
+        self.assertEqual(self.items(state(link=apart)), [])                     # versions that don't tell: the one marked
+        apart["macs"][1]["version"] = "2.10.0"
         self.assertEqual(self.items(state(link=apart)), [])
+        apart["macs"][0]["version"], apart["macs"][1]["version"] = "2.10.0", "2.4.0"
+        (item,) = self.items(state(link=apart))
+        self.assertEqual((item["key"], item["args"], [(b["id"], b["where"], b["primary"]) for b in item["actions"]]),
+                         (f"link_version:{REFS[BOOK]}", {"mac": BOOK, "old": "2.4.0", "other": STUDIO, "new": "2.10.0"},
+                          [("update", "there", True)]))
         # Accounts of the deck in a Linked Mac's own list are the Main Mac's business.
         away = account("Beta", "codex", remote=True, credential={"state": "reauth_required"})
         self.assertEqual(self.items(state(away, link=linked("linked"))), [])

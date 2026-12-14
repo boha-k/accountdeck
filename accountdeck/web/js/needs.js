@@ -95,8 +95,9 @@
     health: ({ args }) => { const [check = {}] = args.checks || []; return [N.healthTitle, [check.text, check.action].filter(Boolean).join(' ')]; },
 
     link_down: ({ args }, ctx) => [say(N.linkDownTitle, args), tell(N.linkDownDetail, { ...args, clock: clock(args.heard_at), age: ago(args.heard_at, ctx) })],
-    // On the Linked Mac the other one of the two is the Mac you look at: it shows here again after the update.
-    link_version: ({ args }, ctx) => [say(N.versionTitle, args), tell(ctx.me.role === 'linked' && [args.mac, args.other].includes(ctx.me.name) ? N.versionDetail : N.versionDetailMain, args)],
+    // On a Linked Mac that looks at its Main Mac, the other one of the two is the Mac you look at: it shows here again
+    // after the update. In this Mac's own list (DESIGN §0 point 25) it says why, as the Main Mac's list does.
+    link_version: ({ args }, ctx) => [say(N.versionTitle, args), tell(ctx.me.role === 'linked' && ctx.away && [args.mac, args.other].includes(ctx.me.name) ? N.versionDetail : N.versionDetailMain, args)],
     signed_out: (item) => {
       const { n, accounts = [] } = item.args;
       const terminals = item.provider === 'claude_cli';
@@ -259,6 +260,9 @@
     const why = off(action, ctx);
     const reason = typeof why === 'string' ? why : null;
     const bare = action.id === 'dismiss';
+    // A ✕ that can't be pressed here isn't drawn: greyed, it has no words to say where it works, and the item's line says
+    // it (DESIGN §0 point 25). A button with words stays, drawn off.
+    if (bare && why) return null;
     return button(bare ? '' : text, () => press(action, ctx), {
       key: action.id, kind: bare ? 'icon' : action.primary && !reason ? 'primary' : '', icon: bare ? 'x' : null,
       label: bare ? text : null, title: reason || (bare ? text : null), disabled: !!why,

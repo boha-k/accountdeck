@@ -751,7 +751,7 @@
       folder: 'A shared folder',
       folderHint: 'Simplest. A folder both Macs can open, like one in iCloud Drive. Changes can take a few minutes.',
       folderPath: 'Folder',
-      folderPathHint: 'Its full path on this Mac.',
+      folderPathHint: 'Its full path on this Mac. To copy it, select the folder in Finder and press ⌥⌘C.',
       stopTitle: 'Stop linking?',
       stopLead: 'No Linked Mac is left. {main} works on its own again, and the link is deleted from {carrier}. Every account stays here.',
       stopRelay: 'the relay', stopFolder: 'the shared folder',

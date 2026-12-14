@@ -641,8 +641,9 @@ def _version(mac):
 
 
 def _versions(view):
-    """Two Macs can't talk until one of them updates."""
-    if view.joined:
+    """Two Macs can't talk until one of them updates. The Main Mac's own list says it whichever Mac that is; a Linked
+    Mac's own list only when it is this Mac: when it is the Main Mac, nothing is to be done here (DESIGN §0 point 25)."""
+    if view.joined or view.linked:
         apart = [mac for mac in view.others
                  if mac.get("role") == "main" and view.connection.get("state") == "update_needed"]
     else:
@@ -654,6 +655,8 @@ def _versions(view):
             behind = mine < theirs
         else:                                   # versions that don't tell: the Mac the state marks, else the other one
             behind = here.get("state") == "update_needed" and there.get("state") != "update_needed"
+        if view.linked and not view.joined and not behind:
+            continue
         old, new = (here, there) if behind else (there, here)
         update = _button("update", "sheet", "update", "here" if view.joined else "there") if behind else None
         yield _item("link_version", {"mac": _text(old.get("name")), "old": _text(old.get("version")),

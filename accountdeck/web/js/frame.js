@@ -43,12 +43,15 @@
     const T = AD.copy.toolbar;
     const lost = ctx.connection !== 'ok';
     const update = (ctx.mine && ctx.mine.update) || {};
+    // The page has the button itself: in place of the deck while two Macs can't talk, and under Needs you on the Mac that
+    // must update. The update is offered once (DESIGN §0 point 25).
+    const has = ctx.gap || ctx.needs.items.some((item) => (item.actions || []).some((action) => action.id === 'update'));
     const checked = Math.max(0, ...((ctx.state && ctx.state.accounts) || []).map((account) => account.last_good_at || 0));
     const seconds = ctx.now / 1000 - checked;
     const fresh = checked ? ` ${t(T.updated, { age: seconds < 60 ? 'just now' : `${age(seconds)} ago` })}.` : '';
     const checking = ctx.refreshing && !lost && !ctx.loading;       // while loading, the line under the name says it
     return el('div', 'toolbar__tools',
-      update.available && !ctx.gap                                  // that page has the button itself
+      update.available && !has
         ? button(t(T.update, { version: update.latest }), () => AD.app.run('update'), { kind: 'tint', disabled: lost }) : null,
       button('', () => AD.app.run('refresh'), {
         key: 'refresh', kind: 'icon', icon: 'refresh', busy: checking,
