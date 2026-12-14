@@ -142,11 +142,12 @@ class AccountService:
             raise DeckError("Choose Claude or Codex.", "invalid")
         return self.save(provider, profile, info, label=label, source="capture", owner=owner)
 
-    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2") -> str:
+    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2", back=False) -> str:
         """Stores a captured profile under its identity (a new account or the saved one). An account whose
-        sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event)."""
+        sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event). `back`: a
+        sign-in this Mac put away comes back by the link's own rule (SPEC §6.14, T7), so `left` doesn't hold it."""
         existing = self.store.find(provider, info["identity"])
-        if provider == "codex" and self.left(profile, existing):
+        if provider == "codex" and not back and self.left(profile, existing):
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason="gone",
                             acct=existing and diagnostics.account_ref(existing["id"]))
             raise DeckError(GIVEN_AWAY, "read_only")

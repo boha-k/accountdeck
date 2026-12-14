@@ -11,6 +11,7 @@ from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
 from accountdeck.link.moves import Moves
+from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers import codex
 from accountdeck.providers.claude_cli import profile
@@ -1845,10 +1846,8 @@ class RetireTests(TwoMacsTestCase):
         self.assertGreater(crash_everywhere(make, act, then, on="Laptop", meanwhile=(False,)), 5)
 
 
-class HighestEpochTests(TwoMacsTestCase):
-    """§6.11, the highest epoch wins on every fresh ctl. The Main Mac goes by each Linked Mac's holdings: a holder without
-    a working sign-in holds nothing, a higher epoch it has no lend for is a claim, the same epoch as another holder's a
-    conflict. A Linked Mac goes by the Main Mac's accounts."""
+class EpochTestCase(TwoMacsTestCase):
+    """What the tests of the highest epoch and of T7 share."""
 
     @staticmethod
     def link_of(mac, who, provider="claude_cli"):
@@ -1878,6 +1877,12 @@ class HighestEpochTests(TwoMacsTestCase):
         rig.live(9 * 3600, step=3600)                   # an access token lasts 8 hours
         self.assertEqual([one["health"] for one in laptop.link.moves.holdings()], ["needs_signin"])
         self.settle(rig, laptop, main)
+
+
+class HighestEpochTests(EpochTestCase):
+    """§6.11, the highest epoch wins on every fresh ctl. The Main Mac goes by each Linked Mac's holdings: a holder without
+    a working sign-in holds nothing, a higher epoch it has no lend for is a claim, the same epoch as another holder's a
+    conflict. A Linked Mac goes by the Main Mac's accounts."""
 
     def test_a_holder_whose_sign_in_died_holds_nothing(self):
         """Work's sign-in on the Laptop dies: its notes say so, and the Main Mac makes the account nobody's. Work signed
@@ -1993,6 +1998,187 @@ class HighestEpochTests(TwoMacsTestCase):
                 self.assertEqual((self.link_of(laptop, work, provider)["status"], laptop.record(work)), ("retired", None))
                 self.assertEqual((rig.where(work)["on"], laptop.live(provider)), ([], None))
                 self.assertEqual(len(laptop.link.moves._ids("link-retired-")), 1 if provider == "claude_cli" else 0)
+
+
+class BringBackTests(EpochTestCase):
+    """T7 of §6.14, on the Main Mac: put away is not final while nobody has a working sign-in of the account. Its newest
+    put-away one without the mark of a copied Mac comes back on `signin` or `dead`; Codex only on `dead`, and only one
+    that names the account (§0A A28 point 6); never on a refused look (§0A A29 point 1), nor after `conflict`."""
+
+    def claimed(self):
+        """The Laptop's true claim on Codex (§6.11): the Main Mac, put back whole from before the lend, puts its own
+        sign-in away, the very one the Laptop goes on using."""
+        rig, main, laptop, work = self.two_macs("codex")
+        main.use(work, "codex")
+        saved = main.copy()
+        main.use(HOME, "codex")
+        home = next(line for line in rig.authority.sign_ins if line.account == (
+            "codex", main.account(HOME, "codex")["identity"]))
+        rig.may_lose(home)
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        main.stop()
+        main.put_back(saved, "whole")
+        main.start()
+        self.settle(rig, main, laptop)
+        self.assertEqual((self.link_of(main, work, "codex")["holder"], len(main.link.moves._ids("link-retired-"))),
+                         (laptop.id, 1))
+        return rig, main, laptop, work, home
+
+    @staticmethod
+    def put_away(mac, provider, email, under, name):
+        """A new sign-in of `email`'s account, put away on `mac` under the account of SignIn `under`, as a switch puts
+        away a login typed by hand (§6.14): by a retire of its own, so that `ghost_of` knows it. Answers its SignIn."""
+        line, login = mac.rig.authority.sign_in(provider, email)
+        record = login if provider == "codex" else profile(*login, mac.clock())
+        moves = mac.link.moves
+        moves.store.add_move(name, kind="retire", provider=provider, identity=under.identity, giver=mac.id,
+                             receiver=mac.id, epoch=moves.store.account(provider, under.identity)["epoch"],
+                             side="giver", state="freezing", reason=TYPED, fingerprint=codex.fingerprint(record) if (
+                                 provider == "codex") else record["fingerprint"])
+        moves.store.set_move(name, "retired")
+        moves._put_away(name, provider, under.identity, record)
+        return line
+
+    def test_a_refused_look_brings_nothing_back(self):
+        """The architect's walk of §0A A29 point 1: a look at the Laptop's Codex sign-in is refused while its access
+        token has hours left, as a clock far behind makes it. That is not dead, so the copy of that very sign-in which
+        the Main Mac put away for the claim stays put away, and the Laptop's stays the only usable one."""
+        rig, main, laptop, work, home = self.claimed()
+        rig.authority.refuse(work.identity, "Laptop")
+        self.assertEqual(RefusedLookTests.look(laptop, work), ["refused"])
+        self.settle(rig, laptop, main)
+        link = self.link_of(main, work, "codex")
+        self.assertEqual((link["holder"], link["status"]), (laptop.id, "lent"))
+        self.assertFalse(main.link.dead(protocol.account_ref("codex", work.identity)))
+        self.assertEqual((rig.where(work)["on"], len(main.link.moves._ids("link-retired-"))), (["Laptop"], 1))
+        rig.nothing_lost(home)
+
+    def test_what_the_main_mac_signed_in_comes_back_when_the_holder_s_dies(self):
+        """Add on the Main Mac for an account the Laptop has is put away (§6.5). Once the Laptop says its own sign-in is
+        dead, the account is nobody's, and T7 brings the Add back: held here at a new epoch, its put-away copy gone, and
+        the Laptop puts its dead one out of use. One with the mark of a copied Mac stays put away."""
+        for marked in (False, True):
+            with self.subTest(marked=marked):
+                rig, main, laptop, work = self.lent()
+                again = main.sign_in(WORK)
+                self.settle(rig, main, laptop)
+                self.assertEqual((rig.where(work)["on"], rig.where(again)["on"]), (["Laptop"], []))
+                (name,) = main.link.moves._ids("link-retired-")
+                if marked:
+                    kept = main.link.moves._record("link-retired-" + name)
+                    main.link.moves._put_away(name, "claude_cli", work.identity, kept["record"], copied="copy")
+                epoch = self.link_of(main, work)["epoch"]
+                work.ended = "by its owner"
+                rig.live(9 * 3600, step=3600)           # an access token lasts 8 hours
+                self.settle(rig, laptop, main)
+                link = self.link_of(main, work)
+                if marked:
+                    self.assertEqual((link["holder"], link["status"], len(rig.where(again)["put away"])),
+                                     (None, "signin", 1))
+                    rig.nothing_lost(work, again)
+                    continue
+                self.assertEqual((link["holder"], link["status"]), (main.id, "held"))
+                self.assertGreater(link["epoch"], epoch)
+                self.assertEqual((rig.where(again)["on"], main.link.moves._ids("link-retired-")), (["Main"], []))
+                self.assertEqual((self.link_of(laptop, work)["status"], laptop.live()), ("retired", None))
+                rig.nothing_lost()
+
+    def test_merely_nobody_s_brings_back_claude_code_and_not_codex(self):
+        """The Laptop no longer lists the account: `signin`, and not `dead`. A Claude Code sign-in is proved on its way,
+        so the one that comes back is used up or new; nothing proves a Codex one, which stays put away (§6.14). And
+        while a leftover `link-out` of the account is there, nothing comes back (§0A A26 point 1)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                mine = self.put_away(main, provider, WORK, work, "a" * 32)
+                main.link.moves.vault.put("link-out-" + "c" * 32, {"v": 1, "move": "c" * 32, "provider": provider,
+                                                                     "identity": work.identity})
+                main.link.moves.on_holdings(laptop.id, [])
+                main.tick()
+                self.assertEqual((self.link_of(main, work, provider)["status"], rig.where(mine)["on"]), ("signin", []))
+                main.link.moves.vault.remove("link-out-" + "c" * 32)
+                main.tick()
+                link = self.link_of(main, work, provider)
+                if provider == "codex":
+                    self.assertEqual((link["status"], rig.where(mine)["on"]), ("signin", []))
+                    self.assertEqual(main.link.moves._ids("link-retired-"), ["a" * 32])
+                else:
+                    self.assertEqual((link["holder"], link["status"], rig.where(mine)["on"]), (main.id, "held", ["Main"]))
+                    self.assertEqual(main.link.moves._ids("link-retired-"), [])
+
+    def test_a_codex_one_comes_back_only_on_dead_and_only_its_own_account_s(self):
+        """§0A A28 point 6. Work's sign-in on the Main Mac dies, and three Codex sign-ins lie put away under Work's name,
+        each by a retire of this Mac's (`ghost_of` knows them): an older one of Work's, a newer one of Work's, and the
+        newest, which is Home's. The newer one of Work's comes back over the dead one, as Sign In Again saves it."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)
+        rig.run()
+        epoch = self.link_of(main, work, "codex")["epoch"]
+        older = self.put_away(main, "codex", WORK, work, "a" * 32)
+        rig.live(60, step=60)
+        newer = self.put_away(main, "codex", WORK, work, "b" * 32)
+        rig.live(60, step=60)
+        self.put_away(main, "codex", HOME, work, "c" * 32)
+        work.ended = "by its owner"
+        rig.live(9 * 3600, step=3600)
+        main.tick()
+        row, link = main.account(work, "codex"), self.link_of(main, work, "codex")
+        self.assertEqual((row["credential_state"], link["holder"], link["status"]), ("fresh", main.id, "held"))
+        self.assertGreater(link["epoch"], epoch)
+        self.assertEqual((rig.where(newer)["on"], rig.where(older)["on"]), (["Main"], []))
+        self.assertEqual(sorted(main.link.moves._ids("link-retired-")), ["a" * 32, "c" * 32])
+        rig.nothing_lost(work, older)
+
+    def test_nothing_comes_back_after_a_conflict(self):
+        """Nobody knows which copy is the newer one, also once a Mac says its own is dead."""
+        rig, main, laptop, work = self.lent()
+        rig.give_back(work)
+        rig.run()
+        rig.may_lose(work)
+        holding = {"provider": "claude_cli", "identity": work.identity, "main_id": None, "status": "held",
+                   "epoch": self.link_of(main, work)["epoch"], "keep": False, "idle_s": 0.0, "login_ends_at": None,
+                   "health": "ok"}
+        main.link.moves.on_holdings(laptop.id, [holding])
+        main.link.said[laptop.id] = [{**holding, "health": "needs_signin"}]
+        self.assertTrue(main.link.dead(protocol.account_ref("claude_cli", work.identity)))
+        main.tick()
+        self.assertEqual((self.link_of(main, work)["status"], len(main.link.moves._ids("link-retired-"))),
+                         ("conflict", 1))
+
+    def test_a_bring_back_cut_short(self):
+        """T7's crash column, as M2's: the record goes into the frozen row first, then one transaction; a crash before
+        it does it again, one after it leaves the put-away copy beside the row, which the next pass deletes."""
+        def make():
+            rig, main, laptop, work = self.lent()
+            main.sign_in(WORK)
+            self.settle(rig, main, laptop)
+            with mock.patch.object(Moves, "_bring_back"):
+                self.died(rig, main, laptop, work)
+            self.assertEqual(self.link_of(main, work)["status"], "signin")
+            return rig
+
+        def then(rig, last):
+            main = rig["Main"]
+            again = [line for line in rig.authority.sign_ins if line.email == WORK][-1]
+            # The same tick renews the sign-in that came back. Only between its note that it asks and the answer on the
+            # disk nobody can tell what became of the login, as with any renewal (RenewingTests).
+            stash = f"vault:cli-stash-{main.account(again)['id']}"
+            unsure = last.startswith("provider:") or last == stash and rig.steps.count(f"Main: {stash}") % 2
+            self.settle(rig, main, rig["Laptop"])
+            link = main.link.store.account("claude_cli", again.identity)
+            self.assertEqual((link["holder"], link["status"], main.link.moves._ids("link-retired-")),
+                             (main.id, "held", []))
+            if unsure:
+                self.assertIn(("claude_cli", again.identity), main.asks())
+                rig.nothing_lost(again)
+                return
+            self.assertEqual(rig.where(again)["on"], ["Main"])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].tick(), then, meanwhile=(False,)), 3)
 
 
 class RecallTests(TwoMacsTestCase):

@@ -2280,6 +2280,7 @@ class Moves:
                 self._try(self._consider, peer["mac"])
         if self.store.role() == "main":
             self._try(self._holders)
+            self._try(self._bring_back)
             self._try(self._watch_codex, machine)
             self._try(self._lend_again)
         else:
@@ -2418,16 +2419,18 @@ class Moves:
                                                          move["fingerprint"]) == ("giver", "deliver", provider, identity, fp)]
         return found[-1] if found else None
 
-    def _sign_in_here(self, provider, record, *, epoch=None, later=False):
+    def _sign_in_here(self, provider, record, *, epoch=None, later=False, back=False):
         """A new sign-in saved as 2.3 saves it: over the account's usable row (Sign In Again), or as a new account.
         `epoch`: the link's epoch it is saved at, beside it (§6.1). `later`: it waited sealed, so it is saved as one
-        made on another Mac is, and never replaces a newer version of the same sign-in (`older`; §0A A24 point 3)."""
+        made on another Mac is, and never replaces a newer version of the same sign-in (`older`; §0A A24 point 3).
+        `back`: a put-away one that T7 brings back, which `ghost_of` may name (§6.14)."""
         if provider == CLAUDE:
             record = {part: value for part, value in record.items() if part != "touched"}
             if epoch is not None:
                 record["link_epoch"] = epoch
             return self.cli.save(record, source="delivery" if later else "enrollment")
-        key = self.engine.accounts.save(CODEX, record, codex.Codex.identity(record), source="login", owner="v2")
+        key = self.engine.accounts.save(CODEX, record, codex.Codex.identity(record), source="login", owner="v2",
+                                        back=back)
         if epoch is not None:
             self.vault.put(EPOCH + key, {"v": 1, "epoch": epoch})
         return key
@@ -2873,6 +2876,78 @@ class Moves:
                 self.store.set_move(move["id"], "aborted", reason=reason)
         self.vault.remove(name)
         diagnostics.log("link.aborted", kind="retire", move=protocol.short_ref("mv", move["id"]), reason=reason)
+        self._changed()
+
+    # ---- put away is not final while nobody has a working sign-in (§6.14, T7) ----
+    def _put_aways(self):
+        """Each account's `link-retired` records, the newest first: {(provider, identity): [(move id, record)]}."""
+        found = {}
+        for name in self._ids(RETIRED):
+            one = self._record(RETIRED + name)
+            if one is not None and one.get("provider") in APPS and one.get("identity"):
+                found.setdefault((one["provider"], one["identity"]), []).append((name, one))
+        for kept in found.values():
+            kept.sort(key=lambda each: each[1].get("at") or 0, reverse=True)
+        return found
+
+    def _bring_back(self):
+        """T7, on the Main Mac: an account whose link row says `signin`, or that is `dead` (§5.1) on the Mac that has it
+        or here, gets the newest of its put-away sign-ins back, one without the mark of a copied Mac (§0A A24 point 5).
+        Codex only on `dead`, and only one that names the account itself (§0A A28 point 6): nothing renews a Codex
+        sign-in on its way, so the Mac that has the account may go on using the very same one. Not after `conflict`,
+        where nobody knows which copy is the newer one, nor on a `refused` look, which is not the provider's word on the
+        sign-in (§0A A29 point 1), nor while a move of the account is open or a leftover `link-out` holds it (§0A A26
+        point 1). A put-away one that the account's usable row has already goes: a crash cut the last step short."""
+        for (provider, identity), kept in self._put_aways().items():
+            row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+            if row is None or link is None:
+                continue                        # removed here: what it had put away went with it (§5.3)
+            if not is_frozen(row):
+                fp = _fingerprint(provider, self._record(row["id"]))
+                for name, one in [each for each in kept if fp is not None and _fingerprint(
+                        provider, each[1].get("record")) == fp]:
+                    self.vault.remove(RETIRED + name)
+                    kept.remove((name, one))
+            if not kept or link["status"] == "conflict" or self.store.open_move(provider, identity) is not None or (
+                    self._left_out(provider, identity)):
+                continue
+            if not self.service.dead(protocol.account_ref(provider, identity)) and (
+                    provider == CODEX or link["status"] != "signin" or not is_frozen(row)):
+                continue
+            for name, one in kept:
+                if not one.get("copied") and (provider == CLAUDE or codex.identity_key(one.get("record")) == identity):
+                    self._bring(name, one, row["id"])
+                    break
+
+    def _bring(self, name, one, key):
+        """Into a frozen row as M2 puts one back (§6.9): the record first, with its epoch, then one transaction (owner
+        "v2", held here at next_epoch()) and the ledger item. Into a usable one, whose sign-in is dead, as Sign In Again
+        saves it, so that the repair of a live login applies and the dead one goes, whichever ends later (§6.5). Its
+        `link-retired` goes last: after a crash the next pass finds it in the row."""
+        provider, identity, me = one["provider"], one["identity"], self.store.meta("mac")
+        record, epoch = one["record"], self.store.next_epoch()
+        with self._account(key):
+            row = self.rows.account(key)
+            if row is None or not is_frozen(row) and not self.service.dead(protocol.account_ref(provider, identity)):
+                return                          # changed meanwhile: a working sign-in is never replaced
+            if is_frozen(row):
+                with self._record_lock(provider, key):
+                    fields, digest, saved = self._fill(key, provider, record, epoch=epoch)
+                    with self._step():
+                        self.store.update_account(key, owner="v2", **fields)
+                        self.store.set_account(provider, identity, main_id=key, holder=me, status="held",
+                                               epoch=epoch, **NEW_HOLDING)
+                    if digest is not None:
+                        self.rows.record_generation(key, digest, source="link", health=saved["health"])
+            else:
+                self._sign_in_here(provider, record, epoch=epoch, back=True)
+                if _fingerprint(provider, self._record(key)) != _fingerprint(provider, record):
+                    raise _Wait(CHANGED)        # the vault kept the one it had: this one stays put away
+                with self._step():
+                    self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
+                                           **NEW_HOLDING)
+        self.vault.remove(RETIRED + name)
+        diagnostics.log("link.brought_back", provider=provider, move=protocol.short_ref("mv", name))
         self._changed()
 
     def adopt(self, provider: str, record: dict) -> None:
