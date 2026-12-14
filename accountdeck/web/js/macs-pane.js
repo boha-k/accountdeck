@@ -103,7 +103,7 @@
   function acceptNew(ctx) {
     const S = words();
     const mainMac = ctx.mine.link.role === 'main';
-    const on = mainMac ? ctx.mine.settings.link_accept_new : ctx.away && ctx.state ? (ctx.state.settings || {}).link_accept_new : undefined;
+    const on = mainMac ? ctx.mine.settings.link_accept_new : ctx.mine.link.accept_new;      // on a Linked Mac, the deck's
     if (typeof on !== 'boolean') return null;
     const label = mainMac ? S.acceptNew : t(S.acceptNewThere, { main: ctx.main });
     return row(label, mainMac ? S.acceptNewHint : t(AD.copy.picker.doThere, { mac: ctx.main }),

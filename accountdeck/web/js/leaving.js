@@ -64,21 +64,21 @@
     return [said(of('claude_cli'), L.lostClaude, L.lostClaudeMany), said(of('codex'), L.lostCodex, L.lostCodexMany)].filter(Boolean);
   }
 
-  /** Accounts another Mac added, by the e-mail the provider showed: never by a label alone, which that Mac chose (SPEC
-   * §0A A21). Those the provider hasn't named yet are counted. */
-  function whose(rows) {
+  /** Accounts another Mac added, by the e-mail the provider showed (the deck's own row has it): never by a label alone,
+   * which that Mac chose (SPEC §0A A21). Those the provider hasn't named yet are counted. */
+  function whose(rows, ctx) {
     const L = words();
-    const known = rows.map((one) => one.email).filter(Boolean);
+    const known = rows.map((one) => one.email || (account(one.provider, one.account, ctx.mine) || {}).email).filter(Boolean);
     const rest = rows.length - known.length;
     const unnamed = known.length ? (rest === 1 ? L.oneMore : t(L.nMore, { n: rest })) : rest === 1 ? AD.copy.needs.someAccount : t(L.nAccounts, { n: rest });
     return list(rest ? [...known, unnamed] : known);
   }
 
   /** What that Mac added: what you haven't accepted goes with it, the rest stays (SPEC §0A A18 point 1 g). */
-  function added(rows, about) {
+  function added(rows, about, ctx) {
     const L = words();
     const [go, stay] = [rows.filter((one) => one.accepted !== true), rows.filter((one) => one.accepted === true)];
-    return [go.length ? line(t(L.addedGo, { ...about, names: whose(go) })) : null, stay.length ? line(t(L.addedStay, { ...about, names: whose(stay) })) : null];
+    return [go.length ? line(t(L.addedGo, { ...about, names: whose(go, ctx) })) : null, stay.length ? line(t(L.addedStay, { ...about, names: whose(stay, ctx) })) : null];
   }
 
   const open = (refs, ctx) => (refs || []).map((ref) => (ctx.mine.link.moves || []).find((move) => move.ref === ref)).filter(Boolean);
@@ -105,7 +105,7 @@
             lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
             lately.length ? line([t(L.removeLately, { ...about, names: list(labels(lately)) }), ...ifLost(lately, about)].join(' ')) : null,
             line(some(labels(back), L.removeBackOne, L.removeBack, about)),
-            ...added(brought, about),
+            ...added(brought, about, ctx),
           ],
           actions: [safe(), risky(t(L.removeOk, about), send)],
         };
@@ -224,7 +224,7 @@
           body: [
             line(macs.length ? t(L.stopGone, { main: ctx.me.name }) : t(L.stopLead, { main: ctx.me.name, carrier })),
             lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
-            line(waits.length ? t(L.addedWait, { names: whose(waits) }) : null),
+            line(waits.length ? t(L.addedWait, { names: whose(waits, ctx) }) : null),
             line(some(names, L.stopThenOne, L.stopThen, { mac: names[0] })),
           ],
           actions: [safe(), risky(L.stopOk, send)],
