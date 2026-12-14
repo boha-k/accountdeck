@@ -1435,6 +1435,7 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 }
 
 .form__field { display: grid; gap: 5px; }
+.form__field > .form__hint { text-wrap: pretty; }   /* a span: like a paragraph, no single word left over on its last line */
 
 /* The app to add an account for. */
 .apps {
