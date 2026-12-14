@@ -61,7 +61,7 @@ IS_SET_UP = "Linking is already set up on this Mac."
 IS_MAIN = "This Mac is the Main Mac. Paste the invite on the Mac you want to link."
 IS_LINKED = "This Mac is already linked. Unlink it first."
 JOINING = "This Mac is joining another Mac. Cancel that first."
-KEYS_GONE = "This Mac's link keys are missing. Set up linking again."
+KEYS_GONE = "This Mac’s link keys are missing. Set up linking again."
 MOVING = "AccountDeck is still finishing a move. Try again in a minute."
 IS_A_COPY = "This AccountDeck was copied from {mac}. Choose Use Them Here first, or link this Mac to your Main Mac."
 QUIT_CODEX = "Quit Codex first. It still uses a sign-in that came from {mac}."
@@ -69,12 +69,12 @@ SIGNING_OUT = "AccountDeck is still signing {app} out. Try again in a minute."
 ANOTHER_MAC = "another Mac"                     # the one a copied Mac came from, when nothing here knows its name
 TOO_MANY = f"A Main Mac can have {protocol.MAX_LINKED} Linked Macs. Remove one first."
 BAD_CARRIER = "Choose your relay or a shared folder."
-BAD_RELAY = "That isn't a relay address. It looks like https://relay.example.workers.dev, without anything after it."
+BAD_RELAY = "That isn’t a relay address. It looks like https://relay.example.workers.dev, without anything after it."
 NO_TOKEN = "Paste the setup token you made when you deployed the relay."
-BAD_TOKEN = "The relay didn't accept this setup token. Check it and the relay address."
+BAD_TOKEN = "The relay didn’t accept this setup token. Check it and the relay address."
 BAD_FOLDER = "Choose a folder that exists on this Mac."
 NEED_FOLDER = "This invite uses the shared folder “{name}”. Where is it on this Mac?"
-WRONG_FOLDER = ("That isn't the shared folder of this invite: it has no folder named {name}. If it is still syncing, "
+WRONG_FOLDER = ("That isn’t the shared folder of this invite: it has no folder named {name}. If it is still syncing, "
                 "wait for it and try again.")
 NO_INVITE = "No Mac is being linked. Make an invite first."
 NO_CODE_YET = ("The other Mac has not answered this invite yet. If it shows a code and this stays so for a minute, the "
@@ -85,26 +85,26 @@ BURNED = ("Too many wrong codes. Make a new invite on {main}. If you typed the c
           "changed on its way: send the new one another way.")
 CLOSED = "{main} closed this invite. Make a new one there."
 UNFINISHED = "Linking could not be finished yet. AccountDeck tries again by itself."
-NOT_PROVEN = ("This Mac was not linked. The Mac that answered doesn't know the code shown here, so the invite is not "
+NOT_PROVEN = ("This Mac was not linked. The Mac that answered doesn’t know the code shown here, so the invite is not "
               "from your Main Mac. Nothing about your accounts was sent. Make a new invite there and send it another "
               "way.")
-MISMATCH = "The answer doesn't fit the invite, so this Mac was not linked. Make a new invite on {main}."
+MISMATCH = "The answer doesn’t fit the invite, so this Mac was not linked. Make a new invite on {main}."
 UPDATE_THIS = "The Main Mac runs a newer AccountDeck. Update AccountDeck on this Mac first."
 UPDATE_MAIN = "The Main Mac runs an older AccountDeck. Update AccountDeck there first."
-UNREACHABLE = {"relay": "Can't reach the relay. Check the connection and try again.",
-               "folder": "Can't use the shared folder. Check that it is there and try again."}
+UNREACHABLE = {"relay": "Can’t reach the relay. Check the connection and try again.",
+               "folder": "Can’t use the shared folder. Check that it is there and try again."}
 CARRIER_BUSY = "The relay is busy. Try again in a minute."
-RELAY_FORGOT = "The relay doesn't know this link any more. Set up the relay again."
+RELAY_FORGOT = "The relay doesn’t know this link any more. Set up the relay again."
 RELAY_DELETED = "This link was deleted at the relay. Stop linking, then set it up again."
 OLD_INVITES = "The relay still holds two earlier invites. Try again in a few minutes."
-CARRIER_ODD = "The relay gave an answer AccountDeck doesn't expect. Check the relay address and its version."
+CARRIER_ODD = "The relay gave an answer AccountDeck doesn’t expect. Check the relay address and its version."
 ONLY_A_RELAY = "This link uses a shared folder, so there is no relay to set up."
 THE_MAIN = "the Main Mac"    # until the new Mac has heard its name
 INVITE_TEXTS = {"waiting": NO_CODE_YET, "code_needed": None, "expired": EXPIRED, "burned": BURNED}
 
 WAITING = "Waiting for {main}…"
 ENTER_CODE = "Enter this code on {main}"
-DONE = "Linked. This Mac now shows {main}'s deck."
+DONE = "Linked. This Mac now shows {main}’s deck."
 LINKED_ANEW = "{name} was linked anew. Its earlier entry was removed."
 PUT_AWAY = "The sign-ins that came from {mac} were put away."
 
@@ -225,6 +225,7 @@ class Pairing:
                                              main=identity.mac, carrier=settings)
                 # `forget` runs first and does it all, unless the keychain is locked.
                 undo += [store.forget_link, lambda: service.keyring.forget(store)]
+                service.moves.after_forget()
                 service.raise_ledger()
                 self._clear(stale)
             except BaseException as error:
@@ -274,7 +275,7 @@ class Pairing:
 
     def cancel_invite(self) -> None:
         """link-invite-cancel: forgets the open invite and deletes its relay member. On a new Mac it ends the join under
-        way, or puts away what is left of one that ended."""
+        way, or puts away what is left of one that ended, and the keys made for it go."""
         with self._acting:
             with self._lock:
                 invited, self._invited = self._invited, None
@@ -288,6 +289,8 @@ class Pairing:
                     self._joining = None
                 if joining.ended is None:
                     self.service.connect(None)
+                    # P7 may have put the group into the secrets item already: no link was written with it.
+                    self._drop_keys(joining, group=joining.invite.group)
         _log("cancelled")
         self.service.engine.bump()
 
@@ -336,8 +339,10 @@ class Pairing:
                    "return_minutes": prefs.get("link_return_minutes")}
         # This Mac may have been here before under another id: added by us, but the welcome never got to it. A peer that
         # has sent no ctl cannot have been lent anything; all it does is take a place and look like a second Mac.
-        earlier = [peer["mac"] for peer in store.peers()
-                   if peer["name"] == joiner.name and peer["mac"] != joiner.mac and "ctl" not in peer["seq_in"]]
+        peers = [peer for peer in store.peers() if peer["mac"] != joiner.mac]
+        earlier = [peer["mac"] for peer in peers if _own_name(peer) == joiner.name and "ctl" not in peer["seq_in"]]
+        # Two Macs of one name can't be told apart on any page: the one that comes last gets a number (§0A A18, S7).
+        name = numbered(joiner.name, [service.name(), *(peer["name"] for peer in peers if peer["mac"] not in earlier)])
         try:
             self._let_in(joiner, carrier)
         except CarrierError as error:
@@ -349,12 +354,12 @@ class Pairing:
                 store.remove_peer(mac)
                 if mac in gone:
                     self._note(mac, gone=service.engine.clock())
-            store.add_peer(joiner.mac, name=joiner.name, role="linked", x25519=joiner.x25519, ed25519=joiner.ed25519,
+            store.add_peer(joiner.mac, name=name, role="linked", x25519=joiner.x25519, ed25519=joiner.ed25519,
                            pv_min=joiner.pv[0], pv_max=joiner.pv[1], app=joiner.app)
-            self._note(joiner.mac, token_sha256=joiner.token_sha256, since=since)
+            self._note(joiner.mac, token_sha256=joiner.token_sha256, since=since, own_name=joiner.name)
             store.accept_seq(joiner.mac, "join", joiner.seq)
         if earlier:                     # now: should the next step fail, the next try finds no earlier entry any more
-            service.engine.store.event("link", LINKED_ANEW.format(name=joiner.name))
+            service.engine.store.event("link", LINKED_ANEW.format(name=name))
         service.raise_ledger()
         service.send_soon()             # so that the others answer
         with self._lock:
@@ -364,7 +369,7 @@ class Pairing:
             for one in self._take_closing(mac):
                 self._drop_member(one)
         self._deliver(invited)
-        service.engine.store.event("link", f"Linked {joiner.name}.")
+        service.engine.store.event("link", f"Linked {name}.")
 
     def _let_in(self, joiner, carrier):
         """The new Mac's relay member. The relay has room for a full link and no more, and a removed Mac keeps its
@@ -453,18 +458,20 @@ class Pairing:
             if old is not None and old.ended is None:
                 service.connect(None)
             service.keyring.save(KeyringDoc.of(identity, relay_token=joining.relay_token))
-            joining.carrier = service.open_carrier(
-                settings, group=invite.group, member=f"invite-{invite.invite_id}",
-                token=crypto.invite_relay_token(invite) if settings["kind"] == "relay" else None)
-            payload = {**joining.base, "step": 1, "x25519": _b64(identity.x25519_public),
-                       "ed25519": _b64(identity.ed25519_public), "commit": joining.commit,
-                       # A folder has no tokens, but the note always names a hash: one of nothing anybody holds.
-                       "token_sha256": _sha256(joining.relay_token or os.urandom(crypto.KEY_SIZE)),
-                       "pv_range": [protocol.PV_MIN, protocol.PV_MAX]}
             try:
+                joining.carrier = service.open_carrier(
+                    settings, group=invite.group, member=f"invite-{invite.invite_id}",
+                    token=crypto.invite_relay_token(invite) if settings["kind"] == "relay" else None)
+                payload = {**joining.base, "step": 1, "x25519": _b64(identity.x25519_public),
+                           "ed25519": _b64(identity.ed25519_public), "commit": joining.commit,
+                           # A folder has no tokens, but the note always names a hash: one of nothing anybody holds.
+                           "token_sha256": _sha256(joining.relay_token or os.urandom(crypto.KEY_SIZE)),
+                           "pv_range": [protocol.PV_MIN, protocol.PV_MAX]}
                 joining.carrier.put(invite.main_mac, "join", joining.note(service.next_seq(), payload))
             except BaseException as error:
-                _try(joining.carrier.close, "link.join_undo")
+                if joining.carrier is not None:
+                    _try(joining.carrier.close, "link.join_undo")
+                self._drop_keys(joining)
                 if isinstance(error, CarrierError):
                     raise _refusal(error, settings["kind"], auth=CLOSED.format(main=_capital(THE_MAIN))) from None
                 raise
@@ -727,6 +734,8 @@ class Pairing:
                                        pv_min=main["pv_range"][0], pv_max=main["pv_range"][1])
                         store.update_peer(invite.main_mac, otk=joining.welcome["otk"], heard=service.engine.clock())
                         store.accept_seq(invite.main_mac, "welcome", joining.seq)
+                if not copied:                  # J3 deletes what the copied link left, all of it
+                    service.moves.after_forget()
                 service.raise_ledger()
                 self._clear(joining.stale)
                 if copied:
@@ -788,7 +797,13 @@ class Pairing:
         counters go on from the higher one of the item and the database (the item's `seq_block` is never the lower one,
         and `_before_link` has raised the floor), and `ledger` one further, so that the item is behind until it is
         written. An account `before` names has its row from the start: at a new epoch when it is usable here, else as
-        nobody's, at the epoch it had."""
+        nobody's, at the epoch it had.
+
+        Right after the transaction the caller lets Moves.after_forget() delete the put-away Codex sign-in of each
+        delivery that forget_link() has closed here, as Forget This Move does (§6.11; N60, §0A A19): the Main Mac may
+        have taken that very one, and an Unlink before the next start would bring it back. It writes into the vault, so
+        not in here; and not on a copied Mac, where J3 deletes every such record of the copied link. It finds nothing
+        to do where no link was ended, and the next pass of `_finish` does it again, should it fail."""
         service, store = self.service, self.service.store
         names = {protocol.account_ref(row["provider"], row["identity"]): row for row in store.accounts()}
         if away is None:
@@ -846,15 +861,24 @@ class Pairing:
         store.update_peer(mac, info={**store.peer(mac)["info"], **info})
 
     def _end(self, joining, text, step="failed"):
-        """A join that came to nothing: this Mac stays as it was."""
+        """A join that came to nothing: this Mac stays as it was, and the keys made for it go. It never had a welcome
+        that counts, so P7 has written nothing."""
         with self._lock:
             if self._joining is not joining or joining.ended is not None:
                 return
             joining.state, joining.ended = "failed", self.service.engine.clock()
             joining.text = _capital(text.format(main=joining.main or THE_MAIN))
         self.service.connect(None)
+        self._drop_keys(joining)
         _log(step, joining.identity.mac)
         self.service.engine.bump()
+
+    def _drop_keys(self, joining, *, group=None):
+        """The keys that `join` made for `joining`, which came to nothing, leave the secrets item at once (§4.7, §0A
+        A18): nobody will use them, as the next join makes new ones. Never those of a link written with them, nor the
+        newer ones of a join begun since. `group`: also when P7 has put that group in, which only a cancel before the
+        database's step may undo. A keychain that fails leaves them to the next start (§6.11, `none`)."""
+        _try(lambda: self.service.keyring.delete_unused(joining.identity.mac, group=group), "link.join_keys")
 
     # ---- helpers ----
     def _may_link(self, *, joining):
@@ -968,6 +992,27 @@ def clean_name(text, otherwise="Another Mac") -> str:
     """A Mac's name (or version) from a note, safe to show: one line of printable characters, at most NAME_MAX."""
     text = " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
     return text[:NAME_MAX].strip() or otherwise
+
+
+def numbered(name, taken) -> str:
+    """`name`, cleaned, or with the first number from 2 that sets it apart from every name in `taken`: "MacBook Pro 2"
+    (§4.7, §0A A18). Names are compared as they are shown, cleaned too, and case and spaces don't set two apart. It
+    stays within NAME_MAX. The Main Mac names a Mac that joins with it, and LinkService a Mac that renames itself."""
+    name = clean_name(name)
+    known, found, number = {_folded(other) for other in taken}, name, 1
+    while _folded(found) in known:
+        number += 1
+        found = f"{name[:NAME_MAX - len(str(number)) - 1].rstrip()} {number}"
+    return found
+
+
+def _folded(name):
+    return clean_name(name).casefold()
+
+
+def _own_name(peer):
+    """The name a Mac of the link gave itself, before `numbered` set it apart (link_peers.info's `own_name`)."""
+    return peer["info"].get("own_name") or peer["name"]
 
 
 def _seen(invite, new_mac, new_x25519, new_ed25519, commit, *, nonce_new, nonce_main):

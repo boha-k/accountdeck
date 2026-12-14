@@ -17,13 +17,19 @@ that 50 accounts and 8 Linked Macs stay small. A peer is named by its place in `
     {"v": 1, "mac": "<b64 16>", "main": "<b64 16>" | null, "hw": "<b64 32>" | null, "ledger": n, "seq": n, "floor": n,
      "peers": [["<b64 mac>", "name", "<b64 x25519>", "<b64 ed25519>", "<b64 sha256 of its relay token>" | null], ...],
      "out":  [["<16 hex ref>", peer | null, epoch, "<b64 move>" | null, "<fingerprint, 16 hex at most>" | null], ...],
-     "held": [["<16 hex ref>", peer | null, epoch, "<b64 move>" | null, "status"], ...]}
+     "held": [["<16 hex ref>", peer | null, epoch, "<b64 move>" | null, "status", 1 | null], ...]}
 
 It is the database's rows, said again (`record`): one function of those rows, not a second bookkeeping, so catching up
 after a crash is the same call as the step itself. `out`: the sign-ins this Mac gave away and has not got back; with no
 peer, nobody is known to hold it (it ends at Sign In Again). `held`: those it holds that belong to the link; on a Linked
-Mac, every usable Claude Code and Codex row. What it says of an account stays until a link row says something else: an
-account that was removed, or that an older copy doesn't know, may be back with the next copy.
+Mac, every usable Claude Code and Codex row. Its sixth element is 1 while the account waits for the owner, because
+another Mac brought it and nobody has accepted it here (§0A A18, A21): a database put back from before that, or from
+before the account existed, must not make it an accepted one. An item written before that element existed has five, and
+says that nothing waits. What the item says of an account stays until a link row says something else: an account that
+was removed, or that an older copy doesn't know, may be back with the next copy.
+
+`link-sync` in the data folder holds the database's `ledger` as core.full_sync last wrote it (`stamp`). When that is the
+item's number, the data folder beside the database is today's, whatever put the database back (`stamped`).
 
 It outlives the link (§0A A9). A data folder from before the link's end, put back later, would otherwise bring back what
 another Mac still has. So the end of a link rewrites it, without `main` and peers (`forget`), and nothing ever deletes
@@ -68,11 +74,14 @@ from .protocol import account_ref
 
 SERVICE = "AccountDeck2 link"                   # frozen once 2.4 is released, like "AccountDeck2 vault"...
 LEDGER_SERVICE = "AccountDeck2 link ledger"     # ... and so is this one
+STAMP = "link-sync"                             # ... and this file's name in the data folder (§3.3)
 FORMAT = 1
 _LEDGER_MAX = 1 << 20                           # no ledger item unpacks to more
+_STAMP_MAX = 64                                 # bytes; a file as long holds no number of ours
+BROUGHT = "brought"                             # the mark of an account another Mac brought (service.BROUGHT_FLAG)
 
-NEWER = "This Mac's link was saved by a newer AccountDeck. Update AccountDeck to use it."
-RESTORED = "AccountDeck's data on this Mac was restored from a copy. Quit AccountDeck and open it again."
+NEWER = "This Mac’s link was saved by a newer AccountDeck. Update AccountDeck to use it."
+RESTORED = "AccountDeck’s data on this Mac was restored from a copy. Quit AccountDeck and open it again."
 
 
 class NewerItem(KeychainError):
@@ -128,11 +137,14 @@ class OutMark:
 
 @dataclass(frozen=True)
 class HeldMark:
-    """A sign-in this Mac holds: the move that brought it and its giver (None: it was made here), and its status."""
+    """A sign-in this Mac holds: the move that brought it and its giver (None: it was made here), and its status.
+    `waits`: the account waits for the owner here (`waiting`). Not which Mac brought it: that may be a Mac of a link
+    that has ended, and the account goes on waiting after it."""
     origin: str | None
     epoch: int
     move: str | None
     status: str
+    waits: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +160,12 @@ class LedgerDoc:
     out: dict[str, OutMark] = field(default_factory=dict)           # {account_ref: ...}
     held: dict[str, HeldMark] = field(default_factory=dict)         # {account_ref: ...}
     hw: str | None = None
+
+    def knows(self, move: str) -> bool:
+        """Whether an entry names the move `move`. A `link-out` of a move that neither the database nor the item knows
+        is one that only the vault still knows (§6.11); one the item knows, the item decides. The Main Mac's own Add is
+        named once its sign-in has its place (§0A A24 point 3); an item written before that names none."""
+        return any(mark.move == move for mark in (*self.out.values(), *self.held.values()))
 
 
 @dataclass(frozen=True)
@@ -216,6 +234,18 @@ class Keyring:
         """Deletes the secrets item; no error when there is none. The ledger item always stays. To end a link use
         `forget`."""
         self._store(SERVICE, None, lambda: _keychain.delete(SERVICE, self.account, keychain=self.keychain))
+
+    def delete_unused(self, mac: str, *, group: str | None = None) -> bool:
+        """Deletes the keys of a join that came to nothing (§4.7, §0A A18): those of Mac id `mac`, while they have no
+        group, or the group `group` that the caller knows no link was written with. A link written since keeps its keys,
+        and so do the newer ones of a join begun since: the check and the deletion are one step against `save`. True
+        when they were deleted."""
+        with self._lock:
+            doc = self.load()
+            if doc is None or doc.mac != mac or doc.group not in (None, group):
+                return False
+            self.delete()
+            return True
 
     def forget(self, store) -> None:
         """Ends the link on this Mac: the last step of Unlink, a removal, Stop Linking and a failed set-up, of putting
@@ -313,6 +343,15 @@ class Keyring:
             # The item can't say. The secrets can, but only yes: a join begun here has written them anew.
             return "copied" in meta or doc is not None and doc.group is not None and _others(doc.hw, self.hw)
 
+    def stamped(self) -> bool:
+        """Whether the number in `link-sync` is the ledger item's (§6.11; §0A A19 point 5, A23 point 1). Then the data
+        folder around the database is today's, whatever put the database back: its vault, its sign-in windows and its
+        `link-` records. A start believes the note `db_restored` only when this is True as well, and the Main Mac's own
+        Add that only the vault still knows goes on only then. False without a ledger item, and with a `link-sync`
+        that is missing, empty, unreadable or older: a folder put back by hand, or a cut between the item and that
+        file, makes one start too careful, never too trusting. Reads the keychain at most once."""
+        return _stamped(self.data_dir, self.load_ledger())
+
     def check(self, store, epoch_of=None) -> Standing:
         """Compares the data folder with the two items, at start, before anything touches an account. Reads only.
         `ledger` goes on counting from one link to the next, so the numbers alone say which of the two is older.
@@ -337,7 +376,9 @@ class Keyring:
                 if not copied or not came_along(row) and (is_frozen(row) or not frozen_here)}
         removed = [peer["mac"] for peer in store.peers() if peer["mac"] not in ledger.peers] if (
             ledger.main and store.meta("mac") == ledger.mac) else []
-        return Standing(keys, "restored", doc, ledger, _rows_to_put_right(store, ledger, rows, epoch_of),
+        # AccountDeck itself puts back only the database: the vault beside it is today's, if the stamp says so too.
+        today = isinstance(store.store.setting(DB_RESTORED), dict) and _stamped(self.data_dir, ledger)
+        return Standing(keys, "restored", doc, ledger, _rows_to_put_right(store, ledger, rows, epoch_of, today),
                         [ref for ref in ledger.held if ref not in accounts], removed)
 
     # ---- one item ----
@@ -375,10 +416,34 @@ def _put_back(ledger, store):
     return not (ledger.main is None and store.meta("status") == "leaving" and ledger.ledger == store.ledger() + 1)
 
 
+def stamp(data_dir) -> int | None:
+    """The number in the data folder's `link-sync`: the database's `ledger` when core.full_sync last ran, which writes
+    it as ASCII digits and a newline, and nothing else (§3.3). None when the file is missing, empty or unreadable, or
+    holds anything but such a number."""
+    try:
+        with open(Path(data_dir) / STAMP, "rb") as file:
+            data = file.read(_STAMP_MAX)
+    except OSError:
+        return None
+    text = data.strip()
+    return int(text) if len(data) < _STAMP_MAX and text.isdigit() else None
+
+
+def _stamped(data_dir, ledger):
+    return ledger is not None and stamp(data_dir) == ledger.ledger
+
+
 def came_along(row) -> bool:
     """True when the sign-in of this account (a row of `accounts`) came with a copied Mac and its owner has not decided
     what becomes of it: the row is frozen and has the mark `copied` in its flags (§6.11)."""
     return bool((row["flags"] or {}).get("copied"))
+
+
+def _waiting(row) -> bool:
+    """Whether the account of this row of `accounts` waits for the owner: another Mac brought it, and nobody has
+    accepted it here yet (`flags.brought`, §3.3; §0A A18, A21, A23). `accepted` says when, or true."""
+    brought = (row["flags"] or {}).get(BROUGHT)
+    return isinstance(brought, dict) and not brought.get("accepted")
 
 
 def _others(hw, own):
@@ -386,14 +451,12 @@ def _others(hw, own):
     return None not in (hw, own) and hw != own
 
 
-def _rows_to_put_right(store, ledger, accounts, epoch_of):
+def _rows_to_put_right(store, ledger, accounts, epoch_of, vault_is_current):
     """Standing.rows of a data folder put back: each row of `accounts` ({ref: row}) that the ledger item speaks for.
 
     An account that is here has to have the sign-in it got with its epoch. The sign-in itself is asked for that, because
     often only the database is put back, beside today's vault. One without an epoch, as an older build saves it, goes by
-    its link row."""
-    # AccountDeck itself puts back only the database: the vault beside it is the current one.
-    vault_is_current = isinstance(store.store.setting(DB_RESTORED), dict)
+    its link row, or is today's when `vault_is_current`: only the database was put back."""
     epochs = {account_ref(row["provider"], row["identity"]): row["epoch"] for row in store.accounts()}
     rows = {}
     for ref, row in accounts.items():
@@ -518,7 +581,14 @@ def _ended(store, known: LedgerDoc | None, hw: str | None) -> LedgerDoc:
         if mark.epoch:                          # one that never moved can't be on another Mac either
             held[ref] = replace(mark, origin=None, move=None)
     return LedgerDoc(mac, None, max(known.ledger, store.ledger()) + 1, max(known.seq_block, store.seq_block()),
-                     _floor(store, known, rows, moves), {}, out, held, hw)
+                     _floor(store, known, rows, moves), {}, out, _waits(held, accounts), hw)
+
+
+def _waits(held, accounts):
+    """`held` with the sixth element as each account's row says it now; one this folder has no row for keeps what the
+    item said. The rows are the item's ground in this too: a restore marks them from the item before `record` runs."""
+    return {ref: replace(mark, waits=_waiting(accounts[ref])) if ref in accounts else mark
+            for ref, mark in held.items()}
 
 
 def _floor(store, known, rows, moves):
@@ -533,7 +603,11 @@ def _from_database(store, known: LedgerDoc | None, hw: str | None) -> LedgerDoc:
     Who has a sign-in is `link_accounts.holder`, which changes when a move closes (§6.3, §6.4), with two exceptions: a
     move that is `sent` is away whatever the row says, and one still `freezing` is here, since nothing was sent. But the
     retire of an account that another Mac has is about a login typed here by hand, and not about that Mac's (§6.14).
-    Any other frozen account isn't here, also when its link row says so: that row came with an older copy."""
+    Any other frozen account isn't here, also when its link row says so: that row came with an older copy.
+
+    What is held names the move that brought it at the row's epoch: a take, or the Main Mac's own Add, a delivery to
+    itself that ends `aborted` once its sign-in has its place and carries the epoch the row got then (§6.5; §0A A24
+    point 3). One that ended so without a place has an epoch no row has."""
     meta = store.all_meta()
     mac, main, known = meta["mac"], meta["main"], known or LedgerDoc(meta["mac"])
     moves, rows, accounts = store.moves(), _link_rows(store, known), _accounts(store)
@@ -552,6 +626,8 @@ def _from_database(store, known: LedgerDoc | None, hw: str | None) -> LedgerDoc:
             staying.add(ref)
         elif move["state"] == "took":
             took[ref, move["side"], move["epoch"]] = move
+        elif (move["kind"], move["giver"], move["receiver"], move["state"]) == ("deliver", mac, mac, "aborted"):
+            took[ref, "receiver", move["epoch"]] = move
     here = {ref for ref, row in accounts.items() if ref in staying or not is_frozen(row)}
     held = {}
     for ref, row in rows.items():
@@ -584,7 +660,7 @@ def _from_database(store, known: LedgerDoc | None, hw: str | None) -> LedgerDoc:
                      _floor(store, known, rows, moves), peers,
                      {ref: replace(mark, to=mark.to if mark.to in peers else None) for ref, mark in out.items()},
                      {ref: replace(mark, origin=mark.origin if mark.origin in peers else None)
-                      for ref, mark in held.items()}, hw)
+                      for ref, mark in _waits(held, accounts).items()}, hw)
 
 
 # ---- bytes ----
@@ -616,7 +692,7 @@ def _ledger_bytes(doc):
                   for mac, peer in doc.peers.items()],
         "out": [[ref, place.get(mark.to), mark.epoch, _hex_b64(mark.move), mark.fingerprint]
                 for ref, mark in doc.out.items()],
-        "held": [[ref, place.get(mark.origin), mark.epoch, _hex_b64(mark.move), mark.status]
+        "held": [[ref, place.get(mark.origin), mark.epoch, _hex_b64(mark.move), mark.status, 1 if mark.waits else None]
                  for ref, mark in doc.held.items()]}), 9)
 
 
@@ -629,8 +705,17 @@ def _read_ledger(data):
                      int(value["floor"]), peers,
                      {ref: OutMark(None if to is None else macs[to], int(epoch), _b64_hex(move, 16), fingerprint)
                       for ref, to, epoch, move, fingerprint in value["out"]},
-                     {ref: HeldMark(None if origin is None else macs[origin], int(epoch), _b64_hex(move, 16), status)
-                      for ref, origin, epoch, move, status in value["held"]}, _b64_hex(value["hw"], 32))
+                     {ref: HeldMark(None if origin is None else macs[origin], int(epoch), _b64_hex(move, 16), status,
+                                    _read_waits(waits))
+                      for ref, origin, epoch, move, status, *waits in value["held"]}, _b64_hex(value["hw"], 32))
+
+
+def _read_waits(found):
+    """The sixth element of a `held` entry, as the rest after its fifth: 1 or null. An entry with five, as the builds
+    of 2.4 before §0A A18 wrote it, says that the account doesn't wait."""
+    if found not in ([], [None]) and (len(found) != 1 or type(found[0]) is not int or found[0] != 1):
+        raise ValueError("not a mark of an account that waits")
+    return found == [1]
 
 
 def _versioned(data):
