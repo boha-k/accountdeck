@@ -1587,9 +1587,20 @@ class LastCopyTests(TwoMacsTestCase):
                 self.assertEqual((where["on"], [place.partition(":")[0] for place in where["put away"]]),
                                  ([], ["Laptop"]))
                 self.assertEqual(laptop.link.moves._ids("link-out-"), [])
-                retired = laptop.link.moves._record("link-retired-" + laptop.tables().moves[-1]["id"])
-                self.assertTrue(retired["declined"])                # nobody else has it: T6 may send it
-                rig.nothing_lost(work)
+                # Nobody has it now (`signin`): once the declined return's pause is over (§6.2), T6 offers a Claude
+                # Code one to the Main Mac, which takes it; a Codex one stays put away, as nothing proves it (§6.14).
+                HighestEpochTests.settle(rig, main, laptop)
+                self.assertEqual([move["kind"] for move in laptop.tables().moves], ["lend", "return"])
+                rig.live(protocol.RETURN_RETRY + 60, step=300)
+                HighestEpochTests.settle(rig, main, laptop)
+                if provider == "claude_cli":
+                    self.assertEqual((rig.where(work)["on"], laptop.link.moves._ids("link-retired-")), (["Main"], []))
+                    self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves][-1],
+                                     ("deliver", "took"))
+                    rig.nothing_lost()
+                else:
+                    self.assertEqual([place.partition(":")[0] for place in rig.where(work)["put away"]], ["Laptop"])
+                    rig.nothing_lost(work)
 
     def test_a_return_declined_after_something_newer_was_decided(self):
         """`_close` changes only a frozen row at the move's epoch (§6.1): with a newer one in the link row nothing is put
@@ -2179,6 +2190,185 @@ class BringBackTests(EpochTestCase):
             self.assertEqual(rig.where(again)["on"], ["Main"])
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].tick(), then, meanwhile=(False,)), 3)
+
+
+class OfferBackTests(EpochTestCase):
+    """T6 of §6.14, on a Linked Mac: put away is not final while nobody has a working sign-in of the account. Its newest
+    put-away one that the deck's `link` sends goes to the Main Mac as a delivery, and stays put away until the answer."""
+
+    def own(self, provider="claude_cli", *, live=False):
+        """The Laptop's own sign-in of Work, put away by T1 to T4 as the Main Mac has a working one: (rig, Main, Laptop,
+        the Main Mac's Work, the Laptop's)."""
+        rig, main, laptop, work = self.two_macs(provider)
+        mine = laptop.add(provider, WORK, live=live)
+        laptop.tick()
+        rig.run()
+        self.assertIn("move", laptop.link.moves.retire(provider, mine.identity))
+        return rig, main, laptop, work, mine
+
+    @staticmethod
+    def dies(rig, main, work):
+        """Work's sign-in on the Main Mac ends, and the Main Mac finds out."""
+        work.ended = "by its owner"
+        try:
+            main.renew(work, work.provider)     # refused: Claude Code's renewal raises, Codex's says so in the row
+        except DeckError:
+            pass
+
+    @staticmethod
+    def deck_says(mac, who, **link):
+        """The account's `link` in the Linked Mac's deck says so, as the Main Mac could."""
+        ref, deck = protocol.account_ref(who.provider, who.identity), mac.link.deck
+        mac.link.deck = {**deck, "accounts": [{**one, "link": {**one["link"], **link}} if (
+            one.get("link") or {}).get("ref") == ref else one for one in deck["accounts"]]}
+
+    @staticmethod
+    def offers(mac):
+        return [move for move in mac.tables().moves if move["kind"] == "deliver"]
+
+    def test_on_dead_it_goes_to_the_main_mac(self):
+        """The Main Mac's own sign-in of Work dies: the deck says `dead`, and the Laptop's put-away one goes there and
+        replaces it. Its put-away copy goes with the answer."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.own(provider)
+                self.dies(rig, main, work)
+                self.settle(rig, main, laptop)
+                (offer,) = self.offers(laptop)
+                self.assertEqual(offer["state"], "took")
+                self.assertEqual((rig.where(mine)["on"], laptop.link.moves._ids("link-retired-")), (["Main"], []))
+                rig.nothing_lost()
+
+    def test_what_the_deck_s_column_sends(self):
+        """The table of §6.14: on `dead` any; on `conflict` one without the mark; on `signin` a Claude Code one without
+        it; on `kept`, or on a refused look (§0A A29 point 1), none. One with the mark goes `rebuilt`."""
+        sends = {"dead": (True, True, True), "conflict": (True, True, False), "signin": (True, False, False),
+                 "kept": (False, False, False), "refused": (False, False, False)}
+        for column, (claude, plain_codex, marked) in sends.items():
+            for provider, copied in (("claude_cli", False), ("codex", False), ("claude_cli", True), ("codex", True)):
+                with self.subTest(column=column, provider=provider, copied=copied):
+                    rig, main, laptop, work, mine = self.own(provider)
+                    moves = laptop.link.moves
+                    (name,) = moves._ids("link-retired-")
+                    if copied:
+                        kept = moves._record("link-retired-" + name)
+                        moves._put_away(name, provider, mine.identity, kept["record"], copied="copy")
+                    self.deck_says(laptop, work, holder=None, status="lent" if column == "refused" else column,
+                                   dead=column == "dead", refused=column == "refused")
+                    laptop.tick()
+                    expected = marked if copied else claude if provider == "claude_cli" else plain_codex
+                    self.assertEqual(len(self.offers(laptop)), int(expected))
+                    if expected:
+                        out = moves._record("link-out-" + self.offers(laptop)[0]["id"])
+                        self.assertEqual((out["retired"], out["rebuilt"]), (name, copied))
+
+    def test_a_codex_one_of_another_account_is_never_sent(self):
+        """§0A A28 point 6: one that `codex.identity_key` says is another account's stays put away; the Main Mac would
+        decline it each time."""
+        rig, main, laptop, work, mine = self.own("codex")
+        moves = laptop.link.moves
+        (name,) = moves._ids("link-retired-")
+        _other, login = rig.authority.sign_in("codex", HOME)
+        moves._put_away(name, "codex", mine.identity, login)
+        self.deck_says(laptop, work, holder=None, status="conflict", dead=True)
+        laptop.tick()
+        self.assertEqual((self.offers(laptop), moves._ids("link-retired-")), ([], [name]))
+
+    def test_a_touched_one_is_renewed_first(self):
+        """§6.1 rule 1: a session here may remember the login, so it is renewed (`prove`) before it leaves, and the new
+        login takes the old one's place. Refused, the sign-in is dead and goes; another answer, or none, and it stays and
+        is tried again after 10 minutes."""
+        for step in (None, "refused", "lost", "rejected"):
+            with self.subTest(step=step):
+                rig, main, laptop, work, mine = self.own(live=True)
+                moves = laptop.link.moves
+                (name,) = moves._ids("link-retired-")
+                before = moves._record("link-retired-" + name)["record"]["fingerprint"]
+                self.assertTrue(laptop.engine.cli.touched(moves._record("link-retired-" + name)["record"]))
+                self.deck_says(laptop, work, holder=None, status="signin", dead=False)
+                if step:
+                    rig.authority.next(step, mac="Laptop")
+                laptop.tick()
+                kept = moves._record("link-retired-" + name)
+                if step == "refused":
+                    self.assertEqual((kept, self.offers(laptop)), (None, []))
+                    rig.may_lose(mine)
+                    continue
+                if step in ("lost", "rejected"):
+                    self.assertEqual((kept["record"]["fingerprint"], kept["tries"], self.offers(laptop)), (before, 1, []))
+                    laptop.tick()
+                    self.assertEqual((moves._record("link-retired-" + name)["tries"], self.offers(laptop)), (1, []))
+                    if step == "lost":
+                        continue
+                    rig.live(protocol.RETURN_RETRY + 60, step=300)
+                    self.deck_says(laptop, work, holder=None, status="signin", dead=False)
+                    laptop.tick()
+                    kept = moves._record("link-retired-" + name)
+                (offer,) = self.offers(laptop)
+                self.assertNotEqual(kept["record"]["fingerprint"], before)
+                self.assertFalse(kept["record"]["touched"])
+                self.assertEqual(moves._record("link-out-" + offer["id"])["record"]["fingerprint"],
+                                 kept["record"]["fingerprint"])
+
+    def test_not_while_claude_code_starts_nothing_by_itself(self):
+        """§6.1: for 10 minutes after a move without an answer nothing of Claude Code starts by itself, T6 neither."""
+        rig, main, laptop, work, mine = self.own()
+        laptop.link.moves._no_answer()
+        self.deck_says(laptop, work, holder=None, status="signin", dead=False)
+        laptop.tick()
+        self.assertEqual(self.offers(laptop), [])
+        rig.live(protocol.NO_ANSWER_PAUSE + 60, step=300)
+        self.deck_says(laptop, work, holder=None, status="signin", dead=False)
+        laptop.tick()
+        self.assertEqual(len(self.offers(laptop)), 1)
+
+    def test_kept_here_instead_it_takes_its_put_away_copy(self):
+        """N58: the Laptop holds Work with a dead sign-in, so the delivery T6 makes of a put-away one is saved here,
+        as Sign In Again saves one, and that `link-retired` goes right after."""
+        rig, main, laptop, work = self.lent()
+        moves = laptop.link.moves
+        again, login = rig.authority.sign_in("claude_cli", WORK)
+        moves._put_away("d" * 32, "claude_cli", work.identity, {**profile(*login, laptop.clock()), "touched": False})
+        work.ended = "by its owner"
+        rig.live(9 * 3600, step=3600)           # an access token lasts 8 hours
+        self.settle(rig, main, laptop)
+        (offer,) = self.offers(laptop)
+        self.assertEqual(offer["state"], "aborted")
+        self.assertEqual((rig.where(again)["on"], moves._ids("link-retired-")), (["Laptop"], []))
+        rig.nothing_lost()
+
+    def test_nothing_while_the_plan_waits_or_the_deck_is_old(self):
+        """T6 runs on a Linked Mac whose merge plan is confirmed, by the current deck (`deck_is_current`)."""
+        for why in ("plan", "deck"):
+            with self.subTest(why=why):
+                rig, main, laptop, work, mine = self.own()
+                self.deck_says(laptop, work, holder=None, status="signin", dead=False)
+                if why == "plan":
+                    laptop.link.store.set_meta(merge={"state": "ready", "outcomes": {}})
+                    laptop.tick()
+                else:
+                    with mock.patch.object(laptop.link, "deck_is_current", return_value=False):
+                        laptop.tick()
+                self.assertEqual(self.offers(laptop), [])
+
+    def test_an_offer_back_cut_short(self):
+        """T6's crash column, as D1 to D4's: the sign-in goes to the Main Mac, or stays put away and goes at a later
+        pass; never two usable copies, and never lost."""
+        def make():
+            rig, main, laptop, work, mine = self.own()
+            self.dies(rig, main, work)
+            with mock.patch.object(Moves, "_offer_back"):
+                self.settle(rig, main, laptop)
+            return rig
+
+        def then(rig, last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            self.settle(rig, laptop, main)
+            mine = [line for line in rig.authority.sign_ins if line.email == WORK][-1]
+            self.assertEqual((rig.where(mine)["on"], laptop.link.moves._ids("link-retired-")), (["Main"], []))
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop",
+                                            meanwhile=(False,)), 3)
 
 
 class NewerReturnTests(TwoMacsTestCase):

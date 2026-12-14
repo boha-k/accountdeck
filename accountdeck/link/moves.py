@@ -1189,7 +1189,7 @@ class Moves:
         if fp is None or row is not None and _fingerprint(provider, self._record(row["id"])) == fp or (
                 self._record(RETIRED + move["id"]) is not None):
             return
-        self._put_away(move["id"], provider, move["identity"], out["record"], declined=move["state"] in ("returned", "aborted"))
+        self._put_away(move["id"], provider, move["identity"], out["record"])
 
     @staticmethod
     def _goes_with(move):
@@ -1700,13 +1700,11 @@ class Moves:
         self.try_again(move["giver"], provider)
         self._changed()
 
-    def _put_away(self, name, provider, identity, record, *, copied=None, declined=False, seen=None):
+    def _put_away(self, name, provider, identity, record, *, copied=None, seen=None):
         """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
-        about it from here. `copied`: the mark of a copied Mac. `declined`: no other Mac has a copy of it, as the move
-        it went in was declined or never sent (§0A A27 point 1)."""
+        about it from here. `copied`: the mark of a copied Mac."""
         self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
-                                        "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied,
-                                        **({"declined": True} if declined else {})})
+                                        "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied})
         diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
     def _drop_taken(self, move):
@@ -2331,6 +2329,7 @@ class Moves:
             self._try(self._lend_again)
         else:
             self._try(self._outdated)
+            self._try(self._offer_back)
             self._try(self._swapped)
             self._try(self._returns)
             self._try(self._use)
@@ -2569,12 +2568,16 @@ class Moves:
 
     def _keep_delivery(self, move, out):
         """This Mac holds the account by now: the new sign-in replaces the record here, as Sign In Again does. One that
-        came with a folder put back by hand is never saved here: it is put away (§0A A16)."""
+        came with a folder put back by hand is never saved here: it is put away (§0A A16), and one that T6 made of a
+        put-away sign-in with the mark stays where it lay. One that T6 made of any other takes that `link-retired` with
+        it, right after its record is saved (§6.14, N58)."""
         provider, identity, key = move["provider"], move["identity"], None
-        if out.get("rebuilt"):
+        if out.get("rebuilt") and not out.get("retired"):
             self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
-        else:
+        elif not out.get("rebuilt"):
             key = self._sign_in_here(provider, out["record"], later=True)
+            if out.get("retired") and _fingerprint(provider, self._record(key)) == _fingerprint(provider, out["record"]):
+                self.vault.remove(RETIRED + out["retired"])     # T6 made it of that one, which is in its row now (N58)
         self._end_delivery(move)
         self._changed()
         return {"kept": key}
@@ -2935,6 +2938,86 @@ class Moves:
         for kept in found.values():
             kept.sort(key=lambda each: each[1].get("at") or 0, reverse=True)
         return found
+
+    def _offer_back(self):
+        """T6, on a Linked Mac whose merge plan is confirmed: an account that it has no working sign-in of, which the
+        current deck lists and says nobody has, gets the newest of its put-away sign-ins that the deck's `link` sends:
+        on `dead` any, on `conflict` one without the mark of a copied Mac, on `signin` (merely nobody's) a Claude Code
+        one without it, on `kept` none. It goes as a delivery (§6.5) whose `link-out` names it (`retired`; N63, N65), and
+        stays put away until the answer (`_goes_with`). Not while a move of the account is open or a leftover `link-out`
+        holds it, nor on a refused look, which is nobody's word on the sign-in (§0A A29 point 1). A Codex one of another
+        account is never sent (§0A A28 point 6): the Main Mac would decline it each time. After a try that came to
+        nothing it waits 10 minutes, doubling to 60 (§6.2). A Claude Code one also waits while nothing of Claude Code
+        starts by itself here (`silent`, §6.1)."""
+        merge = self.store.meta("merge")
+        current = getattr(self.service, "deck_is_current", None)
+        if self.store.role() != "linked" or isinstance(merge, dict) and merge.get("state") in ("waiting", "ready") or (
+                current is None or not current()):
+            return
+        for (provider, identity), kept in self._put_aways().items():
+            if self.silent(provider) or self._works(self.rows.find(provider, identity)) or self._left_out(
+                    provider, identity) or any(
+                    (move["provider"], move["identity"]) == (provider, identity)
+                    for move in self.store.moves(open_only=True)):
+                continue
+            link = (self._in_deck(provider, identity) or {}).get("link") or {}
+            dead, status = bool(link.get("dead")), link.get("status")
+            if link.get("refused") or not dead and status not in ("conflict", "signin"):
+                continue
+            for name, one in kept:
+                if one.get("copied") and not dead or provider == CODEX and (
+                        status == "signin" and not dead or codex.identity_key(one.get("record")) != identity):
+                    continue
+                self._send_back(name, one)
+                break
+
+    def _send_back(self, name, one):
+        """T6's delivery of `link-retired-<name>`: D1 and D2 as for a new sign-in, its `link-out` naming that record. One
+        with the mark goes `rebuilt` (§0A A16). A Claude Code one that a session here may remember is renewed first
+        (`_fresh`)."""
+        provider, identity, record = one["provider"], one["identity"], one["record"]
+        pause = min(protocol.RETURN_RETRY * 2 ** max(one.get("tries", 0) - 1, 0), protocol.RETURN_RETRY_MAX)
+        if one.get("tried") is not None and self.engine.clock() < one["tried"] + pause or self._rest(
+                provider, identity, _fingerprint(provider, record)):
+            return                              # whatever the clock says, as `_rest`
+        if provider == CLAUDE and self.cli.touched(record):
+            record = self._fresh(name, one)
+            if record is None:
+                return
+        link, move_id = self.store.account(provider, identity), os.urandom(16).hex()
+        self.store.add_move(move_id, kind="deliver", provider=provider, identity=identity, giver=self.store.meta("mac"),
+                            receiver=self.store.meta("main"), epoch=self.store.next_epoch(), side="giver",
+                            state="freezing", main_id=link and link["main_id"], fingerprint=_fingerprint(provider, record))
+        move = self.store.move(move_id)
+        self._seal_delivery(move, record, rebuilt=bool(one.get("copied")), retired=name)
+        diagnostics.log("link.offered_back", provider=provider, move=protocol.short_ref("mv", move_id))
+        with self._deliver_lock(provider):
+            self._decide_delivery(self.store.move(move_id))
+        self._changed()
+
+    def _fresh(self, name, one):
+        """§6.1 rule 1 for a put-away Claude Code sign-in that a session here may remember (`touched`): it is renewed
+        with `prove` before it leaves, which uses up what a session has; it is no account's record, so `renew_now`
+        can't. That it asks is on record first (`proof`). Refused, the sign-in is dead and goes. The new login takes its
+        place in `link-retired` before D1. Any other answer leaves it there, and T6 tries again later. Answers the
+        record to send, or None."""
+        key = RETIRED + name
+        if one.get("proof") != "sent":
+            one = {**one, "proof": "sent"}
+            self.vault.put(key, one)
+        try:
+            record = self.cli.prove(one["record"])
+        except DeckError as exc:
+            if exc.outcome == "no_answer":
+                self._no_answer()
+            if exc.outcome == "refused":
+                self.vault.remove(key)
+                diagnostics.log("link.put_away_dead", provider=CLAUDE, move=protocol.short_ref("mv", name))
+            else:
+                self.vault.put(key, {**one, "tries": one.get("tries", 0) + 1, "tried": self.engine.clock()})
+            return None
+        self.vault.put(key, {**one, "record": record, "proof": None, "tries": 0, "tried": None})
+        return record
 
     def _bring_back(self):
         """T7, on the Main Mac: an account whose link row says `signin`, or that is `dead` (§5.1) on the Mac that has it
