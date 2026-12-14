@@ -4,6 +4,7 @@ support folder, the owner lock, the port and the app's identity, Antigravity's o
 what linked Macs keep. They are spelled out here on purpose, so that changing one takes a deliberate edit of this file
 too.
 """
+import hashlib
 from pathlib import Path
 import re
 import sqlite3
@@ -13,9 +14,9 @@ from unittest import mock
 from tests.helpers import SyntheticTestCase, new_uuid, terminal_login     # safe mode before accountdeck loads
 
 from accountdeck import config, core
-from accountdeck.link import keyring
+from accountdeck.link import keyring, moves
 from accountdeck.link.store import LINK_SCHEMA
-from accountdeck.platform import keychain
+from accountdeck.platform import hwid, keychain
 from accountdeck.providers import antigravity
 
 REPO = Path(__file__).resolve().parent.parent
@@ -135,6 +136,41 @@ class LinkedMacsIdentifierTests(Frozen, SyntheticTestCase):
     def test_the_keychain_items(self):
         self.frozen((keyring.SERVICE, keyring.LEDGER_SERVICE), ("AccountDeck2 link", "AccountDeck2 link ledger"),
                     "The Keychain services of a link's keys and of its ledger (link/keyring.py)")
+
+    def test_which_mac_wrote_them(self):
+        """How `hw` is made. A build that worked it out in another way would take every Mac for a copy of itself."""
+        def hardware(uuid, _timeout):
+            uuid.raw = bytes(range(16))
+            return 0
+        with mock.patch.object(hwid, "safe_mode", return_value=False), \
+                mock.patch.object(hwid, "_gethostuuid", return_value=hardware):
+            made = hwid.hardware_hash()
+        self.frozen(made, hashlib.sha256(b"AD2 link hw v1" + bytes(range(16))).hexdigest(),
+                    "The hash of a Mac's hardware id in both Keychain items (platform/hwid.py)")
+
+    def test_the_vault_records(self):
+        self.frozen((moves.OUT, moves.IN, moves.RETIRED, moves.OTK, moves.EPOCH),
+                    ("link-out-", "link-in-", "link-retired-", "link-otk-", "link-epoch-"),
+                    "Linked Macs' vault records (link/moves.py)")
+
+    def test_what_stands_beside_a_signin(self):
+        """Read from records as 2.4.0 writes them: the epoch of the holding a sign-in belongs to, whose transaction it
+        is, and the mark of an account that came with a copied Mac."""
+        engine = self.make_engine()
+        link = moves.Moves(engine.link)
+        claude = self.save_terminal(engine, *terminal_login(new_uuid(), "ada@example.test"))
+        engine.vault.put(claude, {**engine.vault.get(claude), "link_epoch": 7, "link_move": "ab" * 16})
+        codex = engine.store.save_account("codex", "acct-1", "Codex", "ada@example.test")
+        engine.vault.put("link-epoch-" + codex, {"v": 1, "epoch": 8})
+        self.frozen([link.epoch_of(engine.store.account(key)) for key in (claude, codex)], [7, 8],
+                    "The epoch beside a sign-in: `link_epoch` in a Claude Code record, the record `link-epoch-<id>` for Codex")
+        engine.vault.put("transaction-" + "cd" * 16, {"status": "prepared", "link_move": "ab" * 16})
+        self.frozen([name for name, _ in link._clearing("ab" * 16)], ["transaction-" + "cd" * 16],
+                    "The key `link_move` of a transaction that belongs to a move")
+        engine.vault.remove("transaction-" + "cd" * 16)
+        for name in ("MacBook Pro", True):
+            engine.store.update(claude, owner="moved", flags={"copied": name})
+            self.frozen(keyring.came_along(engine.store.account(claude)), True, "The mark `copied` in accounts.flags")
 
     def test_the_marks_of_a_claude_code_signin(self):
         """`touched` in an account's record, which `cli-live` vouches for with its "v"."""
