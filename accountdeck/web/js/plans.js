@@ -14,7 +14,7 @@
   const SETTLE_MS = 10000;                     // a job that was just ended is out of the way by then
   const PAUSE_MS = 400;
   // Warnings that stand elsewhere in the sheet: under "Running now", in the numbers, or under what stays.
-  const SAID = new Set(['busy', 'unknown', 'consumers', 'foreign', 'limited']);
+  const SAID = new Set(['busy', 'unknown', 'consumers', 'foreign', 'limited', 'rate_limited']);
 
   const pause = (ms) => new Promise((done) => { window.setTimeout(done, ms); });
   const sheetWords = () => AD.copy.sheet;
@@ -107,14 +107,15 @@
     const rows = runningRows(flow, plan);
     const busy = plan.provider === 'claude' ? working(plan) : rows;
     const say = { ...verbs(ctx, plan.purpose, macOf(flow, ctx)), ...spec.verbs };
+    const out = !!spec.out;                                         // to an account that is out, Return is Cancel
     const actions = [];
     if (spec.keep) {                                                // it ends something: the safe answer is the default
       actions.push({ text: spec.keep, default: true, run: flow.back }, { text: busy.length ? say.idle : say.ok, kind: 'destructive', arm: true, run: () => go(flow, busy.length ? 'idle' : 'now') });
     } else if (busy.length && say.idle) {
       if (plan.provider === 'claude') actions.push({ text: say.now, left: true, run: () => stage(flow, { name: 'sure' }) });
-      actions.push({ text: S.cancel }, { text: say.idle, kind: 'primary', default: true, run: () => go(flow, 'idle') });
+      actions.push({ text: S.cancel, default: out }, { text: say.idle, kind: out ? '' : 'primary', default: !out, run: () => go(flow, 'idle') });
     } else {
-      actions.push({ text: S.cancel }, { text: say.ok, kind: 'primary', default: true, run: () => go(flow, 'now', flow.remember ? { remember_idle: true } : {}) });
+      actions.push({ text: S.cancel, default: out }, { text: say.ok, kind: out ? '' : 'primary', default: !out, run: () => go(flow, 'now', flow.remember ? { remember_idle: true } : {}) });
     }
     const unseen = plan.provider === 'claude' && plan.invisible && !busy.length && !/login/.test(plan.purpose);      // at its sign-in screen there are none
     return {

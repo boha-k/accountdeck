@@ -6,7 +6,7 @@
   'use strict';
   const AD = window.AD = window.AD || {};
   const { el, button } = AD.dom;
-  const { steps, callout, waiting, quiet, field, choices, account, list, offHere } = AD.parts;
+  const { steps, callout, waiting, quiet, field, choices, account, list, offHere, more } = AD.parts;
   const { t } = AD;
 
   const CODE = 8;                              // characters of a code, without its dash
@@ -29,10 +29,10 @@
 
   // ---- On the Main Mac: how the Macs reach each other ---------------------------------------------------
 
-  /** Your relay, or a shared folder. Then the first invite. With `again` a relay that has lost the link is set up once more;
-   * its address stays. */
+  /** A shared folder, the simplest and chosen first, or your own relay. Then the first invite. With `again` a relay that has
+   * lost the link is set up once more; its address stays (DESIGN §0 point 24). */
   function setUp({ again } = {}) {
-    let kind = 'relay';
+    let kind = 'folder';
     let made = false;                          // set up, and only the invite went wrong
     const typed = { url: '', token: '', path: '' };
     const input = (name, more) => ({ type: 'text', value: typed[name], on: { input: (event) => { typed[name] = event.target.value; AD.sheet.redraw(); } }, ...more });
@@ -70,8 +70,8 @@
         ] : [
           el('p', 'sheet__lead', L.setupLead),
           choices(AD.copy.settings.carrier, 'carrier', [
-            { value: 'relay', name: L.relay, what: L.relayHint, more: kind === 'relay' ? place.relay() : null, disabled: made },
             { value: 'folder', name: L.folder, what: L.folderHint, more: kind === 'folder' ? place.folder() : null, disabled: made },
+            { value: 'relay', name: L.relay, what: L.relayHint, more: kind === 'relay' ? place.relay() : null, disabled: made },
           ], kind, (picked) => { kind = picked; AD.sheet.redraw(); }),
         ],
         actions: [cancel(), { text: AD.copy.sheet.continue, kind: 'primary', default: true, disabled: !ready, run: again ? once : first }],
@@ -156,7 +156,8 @@
           el('ol', 'steps steps--numbered', L.addSteps.map((line, i) => el('li', null, el('span', { class: 'steps__number num', 'aria-hidden': 'true' }, String(i + 1)), el('span', null, line)))),
           el('div', 'invite', el('span', { class: 'invite__text', 'aria-hidden': 'true' }, MASKED), button(copied ? L.copied : L.copy, copy, { icon: copied ? 'check' : 'copy', key: 'copy' })),
           waiting(L.waiting),
-          late ? quiet(now.text) : el('p', 'form__hint', L.addSsh),
+          late ? quiet(now.text) : null,
+          more(L.addAway, el('p', null, L.addAwayText)),               // over SSH: closed, at the bottom (DESIGN §0 point 24)
         ],
         actions: [cancel()], waits: true,                              // Cancel is all there is: the focus starts on the title
       };

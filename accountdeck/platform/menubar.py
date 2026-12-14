@@ -80,6 +80,7 @@ WORDS = {
     "app.claude_cli": "Claude Code", "app.codex": "Codex", "app.claude": "Claude Desktop", "app.antigravity": "Antigravity",
     "bar.out": "Out until {clock}",
     "bar.tip": "Claude Code: {label} in use · room across {n} accounts: 5-hour {five}%, weekly {week}%",
+    "bar.tipOn": "{mac}’s terminals: {label} · room across {n} accounts: 5-hour {five}%, weekly {week}%",
     "bar.tipNeeds": "{n} things need you",
     "bar.tipNeedsOne": "1 thing needs you",
     "bar.tipOut": "Every Claude Code account is out. {label} is back at {clock}.",
@@ -88,7 +89,7 @@ WORDS = {
     "bar.needsOne": "{name} · 1 thing needs you",
     "bar.allOut": "{name} · Every Claude Code account is out",
     "bar.offline": "{mac} · Can’t be reached",
-    "bar.heard": "Last heard from at {clock}, {age} ago",
+    "bar.heard": "Last heard from {age} ago, at {clock}",
     "bar.tryAgain": "Try Again",
     "bar.signIn": "Sign In Again to {label}…",
     "bar.signInMany": "Sign In Again to {n} Accounts…",
@@ -99,6 +100,7 @@ WORDS = {
     "bar.useReset": "Use a Limit Reset…",
     "bar.line": "{app}: {label} · {value}% {unit} ({limit})",
     "bar.none": "{app}: no account in use",
+    "bar.noneOn": "{mac}’s terminals: no account in use",
     "bar.lineSignedOut": "{app}: {label} · signed out",
     "bar.waits": "{app}: out until {label} is back at {clock}",
     "bar.switching": "{app}: switching to {label} when idle",
@@ -115,7 +117,7 @@ WORDS = {
     "bar.terminals": "Terminals",
     "bar.account": "{label} · {value}% {unit}",
     "bar.next": "next up",
-    "bar.leftOut": "left out",
+    "bar.leftOut": "not in auto-switch",
     "bar.signedOut": "{label} · signed out",
     "bar.accountOut": "{label} · out, back {when}",
     "bar.inUseOn": "{label} · in use on {mac}",
@@ -123,6 +125,14 @@ WORDS = {
     "bar.keep": "Keep {label} Here",
     "bar.askBack": "Ask {mac} for {label} Back",
     "bar.noSwitching": "{main} can’t be reached",
+    "bar.waitsSwitch": "Switching waits for the {app} switch to finish",
+    "bar.waitsAction": "Switching waits for the current action to finish",
+    "bar.updateFirst": "Update AccountDeck on {mac} first",
+    "bar.updateFirstLong": "Update AccountDeck on {mac} first. Until then nothing can move here.",
+    "bar.addedOn": "added on {mac}",
+    "bar.addedOnSome": "added on another Mac",
+    "bar.onHold": "on hold",
+    "bar.notSaved": "not saved",
     "bar.useHere": "Use {mac}’s Sign-Ins Here…",
     "bar.useHereCopied": "Use the Copied Sign-Ins Here…",
     "bar.join": "Link to a Main Mac…",
@@ -192,6 +202,14 @@ WORDS = {
     "sheet.skipVersion": "Skip This Version",
     "sheet.updateOk": "Update",
     "plan.verbs.switch": "Switch",
+    "plan.changed": "What is running changed since you opened this. Check it and confirm again.",
+    "plan.expired": "This was open for a while, so AccountDeck checked again. Nothing changed. Confirm again.",
+    "plan.out": "{label} is out of its {window} limit until {when}.",
+    "plan.outOpen": "{label} is out of its {window} limit.",
+    "plan.held": "{label} has less left than auto-switch’s {at}%. Auto-switch leaves your choice for 2 hours, or until "
+                 "{last}% is left.",
+    "plan.heldUsed": "{label} has used more than auto-switch’s {at}%. Auto-switch leaves your choice for 2 hours, or "
+                     "until {last}% is used.",
     "plan.doing.switch": "Switching",
     "plan.unknown": "status unknown",
     "plan.desktopOpens": "Claude opens as {label}.",
@@ -200,12 +218,12 @@ WORDS = {
     "plan.agyNext": "agy uses {label} the next time it starts.",
     "plan.kinds.tui": "Codex in a terminal", "plan.kinds.app_server_child": "Codex in an editor",
     "plan.kinds.desktop": "The Codex app", "plan.kinds.agy": "agy", "plan.kinds.other": "A session",
-    "windows.five": "5-hour", "windows.week": "Weekly", "windows.gemini": "Gemini",
+    "windows.five": "5-hour", "windows.week": "Weekly", "windows.gemini": "Gemini", "windows.other": "Claude and GPT",
     "notify.test": "Notifications are on. Alerts look like this.",
 }
+# A plan asked about again, in the window's words (plans.js `again`): one voice, never "please" (DESIGN §0 point 24, P6).
+RECONFIRM, EXPIRED = WORDS["plan.changed"], WORDS["plan.expired"]
 # The menu's own sentences, which no page says.
-RECONFIRM = "{name}'s sessions changed — please confirm again."
-EXPIRED = "That confirmation expired — please confirm again."
 UNSETTLED = "The sessions kept changing, so nothing was switched. Try again from the dashboard."
 FINISH_FIRST = "Finish or cancel the current action first."
 NOT_READY = "AccountDeck 2 is still starting. Try again in a moment."
@@ -343,8 +361,10 @@ def _rows(state, provider) -> list:
 
 
 def _agy_rows(state) -> list:
+    """Antigravity's accounts, each with the `provider` the other apps' rows have: the server's have none
+    (contract.py `_AGY_ACCOUNT_KEYS`), and the menu reads it for their number and for whether they are signed out."""
     block = ((state or {}).get("providers") or {}).get("antigravity") or {}
-    accounts = [a for a in block.get("accounts") or () if isinstance(a, dict)]
+    accounts = [{**a, "provider": "antigravity"} for a in block.get("accounts") or () if isinstance(a, dict)]
     return accounts if block.get("installed") or any(a.get("saved") for a in accounts) else []
 
 
@@ -526,7 +546,7 @@ def tooltip(state, now, main=None) -> str:
         words = t("bar.tipOut", label=args.get("label") or "", clock=clock(args["at"], now)) if _num(args.get("at")) \
             else t("bar.tipOut", label="", clock="").split(".")[0] + "."
     else:
-        words = _tip(view)
+        words = _tip(view, _main_of(state).get("name") if _role(state) == "linked" and main is not None else None)
     needing = _needing(state)
     if needing:
         words = f"{t('bar.tipNeedsOne') if needing == 1 else t('bar.tipNeeds', n=needing)}. {words}" if words else \
@@ -537,13 +557,17 @@ def tooltip(state, now, main=None) -> str:
     return words or APP_NAME
 
 
-def _tip(view) -> str:
-    """"Claude Code: Alpha in use · room across 9 accounts: 5-hour 77%, weekly 58%", without what isn't known."""
+def _tip(view, mac=None) -> str:
+    """"Claude Code: Alpha in use · room across 9 accounts: 5-hour 77%, weekly 58%", without what isn't known. On a
+    Linked Mac `mac` names the Main Mac, whose terminals these are: "Mac Studio’s terminals: Alpha · room across …"."""
     if not _rows(view, "claude_cli"):
         return ""
     active = active_account(view)
-    using, room = WORDS["bar.tip"].split(" · ", 1)
-    first = using.replace("{label}", active.get("label") or "") if active else t("bar.none", app=WORDS["app.claude_cli"])
+    using, room = WORDS["bar.tipOn" if mac else "bar.tip"].split(" · ", 1)
+    if active:
+        first = using.replace("{mac}", mac or "").replace("{label}", active.get("label") or "")
+    else:
+        first = t("bar.noneOn", mac=mac) if mac else t("bar.none", app=WORDS["app.claude_cli"])
     pool = _pool(view)
     if pool is None:
         return first
@@ -650,12 +674,31 @@ def _version_gap(section, lists):
     return None
 
 
+def _older(one, other) -> bool:
+    """Whether version `one` ("2.4.0") comes before `other`; False when either can't be read."""
+    try:
+        return tuple(int(part) for part in str(one).split(".")) < tuple(int(part) for part in str(other).split("."))
+    except ValueError:
+        return False
+
+
+def _behind(state):
+    """While two linked Macs run versions that can't talk, the name of the one that must update: the older one, which
+    `macs[].state` alone can't say (it marks the Mac this one can't talk to). None when no versions are apart."""
+    macs = [m for m in _link(state).get("macs") or () if isinstance(m, dict)]
+    other = next((m for m in macs if m.get("state") == "update_needed"), None)
+    if other is None:
+        return None
+    me = next((m for m in macs if m.get("this")), None)
+    return (me if me is not None and _older(me.get("version"), other.get("version")) else other).get("name")
+
+
 def _header(section, state, lists) -> str:
     name = t("bar.thisMac", mac=section.name) if section.linked and section.this else section.name
     entry = section.entry or {}
     if _down(section, state) is not None or (section.holder and entry.get("state") == "offline"):
         return t("bar.offline", mac=section.name)
-    if _version_gap(section, lists):
+    if _version_gap(section, lists) or (section.linked and section.name == _behind(state)):
         return t("bar.updateNeeded", mac=section.name)
     if section.holder:
         count = entry.get("needs") if _num(entry.get("needs")) else 0
@@ -682,6 +725,9 @@ def _section(section, state, now, targets, lists) -> list:
         return items
     if section.view is None:            # the Main Mac's view hasn't come yet
         return items
+    if section.remote and (_link(state).get("connection") or {}).get("state") == "update_needed" and _behind(state):
+        # As the window shows that Mac: one sentence, naming the Mac that must update (DESIGN §0 point 24, M4).
+        return items + [MenuItem(t("bar.updateFirstLong", mac=_behind(state)), enabled=False)]
     if section.holder:
         return items + _held(section, state, now, targets)
     items += _commands(section, state, targets)
@@ -844,8 +890,12 @@ def _next_up(view):
                 None)
 
 
-def _entry_words(account, now, display, *, next_up=None) -> str:
+def _entry_words(account, now, display, *, next_up=None, why=None) -> str:
+    """"Beta · 90% left · next up"; with `why`, why its line is off in place of its number: "Kappa · held by MacBook
+    Air"."""
     label = _label(account)
+    if why:
+        return f"{label} · {why}"
     if _signed_out(account):
         return t("bar.signedOut", label=label)
     if account.get("in_use_on") and not account.get("active"):
@@ -865,42 +915,104 @@ def _entry_words(account, now, display, *, next_up=None) -> str:
     return text
 
 
+# A job no longer holds its Mac's one place for a job in these phases (operations.py TERMINAL_PHASES, model.js OVER).
+_OVER = frozenset({"done", "unconfirmed", "failed", "cancelled", "needs_reconfirm"})
+
+
+def _busy(view):
+    """Why nothing switches on the Mac `view` describes while an action runs there, in the window's words: that Mac's
+    server takes one action at a time (operations.py) and every app's plan is blocked meanwhile. None when none runs."""
+    pending = (view or {}).get("pending")
+    if not isinstance(pending, dict) or pending.get("phase") in _OVER:
+        return None
+    app = WORDS.get(f"app.{pending.get('provider')}")
+    return t("bar.waitsSwitch", app=app) if pending.get("kind") == "switch" and app else WORDS["bar.waitsAction"]
+
+
+def _waits(account) -> bool:
+    """An account another Mac added, which nothing switches to until the owner accepts it (model.js `waits`)."""
+    brought = account.get("brought")
+    return isinstance(brought, dict) and brought.get("accepted") is not True
+
+
+def _plain(sentence) -> str:
+    """A sentence as a menu line or header: without its full stop."""
+    return re.sub(r"\.$", "", (sentence or "").strip())
+
+
+_LOWER = re.compile(r"^(In use|Held|Moving|Coming|Waiting|Copied|Kept|Goes|Added)\b")
+
+
+def _why_off(account, state, borrowing):
+    """Why an account's line is off, in the window's words (its row's note: `place_text`, `lend_block`, "Added on …"),
+    or None when the line's own words say it (signed out, in use on, out) or nothing does."""
+    if _signed_out(account) or account.get("in_use_on"):
+        return None
+    if borrowing and account.get("lend_block"):
+        return _plain(account["lend_block"])
+    if not borrowing and _waits(account):
+        mac = next((m.get("name") for m in _link(state).get("macs") or ()
+                    if isinstance(m, dict) and m.get("ref") == account["brought"].get("mac") and m.get("name")), None)
+        return t("bar.addedOn", mac=mac) if mac else WORDS["bar.addedOnSome"]
+    if account.get("place_text"):
+        text = _plain(account["place_text"])
+        return text[0].lower() + text[1:] if _LOWER.match(text) else text
+    if account.get("health") == "on_hold":
+        return WORDS["bar.onHold"]
+    if account.get("saved") is False:
+        return WORDS["bar.notSaved"]
+    return None
+
+
 def _entries(section, state, provider, rows, active, now, targets) -> list:
     """The app's submenu: its header, every account with the one in use checked, and on a Linked Mac's own section
-    Give Back and Keep It Here for the one in use there."""
+    Give Back and Keep It Here for the one in use there. The menu follows the window (DESIGN §0 point 24): a line is
+    off only where the window's button is, and it says why in the window's words; when every line is off for one
+    reason (an action runs on that Mac, a version gap, the Main Mac takes no requests), the header says it once."""
     view, display = section.view, _display(section.view)
     borrowing = _role(state) == "linked" and section.this and provider in SHARED
-    down = borrowing and (_item(state, "link_down") is not None
-                          or (_link(state).get("connection") or {}).get("state") == "offline")
+    connection = _link(state).get("connection") or {}
+    down = borrowing and (_item(state, "link_down") is not None or connection.get("state") == "offline")
     main_name = _main_of(state).get("name") or ""
     if down:
         entries = [MenuItem(t("bar.noSwitching", main=main_name), header=True, enabled=False)]
     else:
-        header = t("bar.switchToOn", mac=section.name, what=_what(provider)) if section.linked else \
-            t("bar.switchTo", what=_what(provider))
-        entries = [MenuItem(header, header=True, enabled=False)]
-        busy = bool((view or {}).get("pending"))
-        if provider == "antigravity":
-            block = ((view or {}).get("providers") or {}).get("antigravity") or {}
-            busy = busy or bool(block.get("recovery")) or (block.get("enrollment") or {}).get("phase") == "signing_in"
+        busy = _busy(view)
         remote_ok = not section.remote or bool(_link(state).get("remote_actions"))
+        behind = _behind(state) if connection.get("state") == "update_needed" else None
+        whole = (None if borrowing else busy) or (
+            t("bar.updateFirst", mac=behind) if behind and (borrowing or not remote_ok) else None) or (
+            None if remote_ok else _plain(connection.get("text")) or None)
         next_up = _next_up(view)
+        lines = []
         for account in rows:
-            text = _entry_words(account, now, display, next_up=next_up)
             if account.get("active"):
-                entries.append(MenuItem(text, checked=True))
+                lines.append((account, None, None))
                 continue
-            if borrowing:
-                usable = "use_here" in (account.get("link_actions") or ())
+            if borrowing and "use_here" in (account.get("link_actions") or ()) and not behind:
                 command = targets.add("borrow", provider=provider, id=account.get("id"), label=_label(account),
-                                      swap_for=(active or {}).get("id") if active and active.get("remote") else None) \
-                    if usable else 0
-            else:
-                usable = (account.get("switchable") and account.get("saved", True) and not busy and remote_ok
-                          and not _signed_out(account) and not account.get("in_use_on"))
+                                      swap_for=(active or {}).get("id") if active and active.get("remote") else None)
+            elif ((not borrowing or account.get("place") == "here") and account.get("switchable")
+                  and account.get("saved", True) and not busy and remote_ok and not _signed_out(account)
+                  and not account.get("in_use_on") and not _waits(account)):
+                # As the window's Switch (model.js `way`): on a Linked Mac also a sign-in that is here already.
                 command = targets.add("switch", provider=provider, id=account.get("id"), mac=section.ref if section.remote
-                                      else None, name=section.name if section.linked else None) if usable else 0
-            entries.append(MenuItem(text, command, enabled=bool(command)))
+                                      else None, name=section.name if section.linked else None)
+            else:
+                command = 0
+            lines.append((account, command, None if command or whole else _why_off(account, state, borrowing)))
+        off = [why for account, command, why in lines if not account.get("active") and not command]
+        others = [one for one in lines if not one[0].get("active")]
+        # A Linked Mac's own lines that are all off for the same reason of the Main Mac's: said once.
+        if not whole and borrowing and others and len(off) == len(others) and off[0] and len(set(off)) == 1:
+            whole, lines = off[0], [(account, command, None) for account, command, _ in lines]
+        header = whole or (t("bar.switchToOn", mac=section.name, what=_what(provider)) if section.linked else
+                           t("bar.switchTo", what=_what(provider)))
+        entries = [MenuItem(header, header=True, enabled=False)]
+        for account, command, why in lines:
+            text = _entry_words(account, now, display, next_up=next_up, why=why)
+            entries.append(MenuItem(text, checked=True) if account.get("active") else
+                           MenuItem(text, command, enabled=bool(command)))
     if borrowing and active is not None:
         actions = active.get("link_actions") or ()
         label = _label(active)
@@ -993,6 +1105,56 @@ def _consumers_line(consumers) -> str:
     return f"{WORDS['sheet.sessionsRunning']}: {names}."
 
 
+def _outs(plan, view, now) -> list:
+    """switch.js outs: the limit that keeps the account you picked from working longest, as [(name, reset or None)], or
+    []; from its row in the view (model.js tightest), else from the plan's target."""
+    provider, target = plan.get("provider"), plan.get("target") or {}
+    rows = _agy_rows(view) if provider == "antigravity" else _rows(view, provider)
+    row = next((a for a in rows if a.get("id") == target.get("id")), None)
+    if row is None:
+        found = [(_inside(w.get("label") or ""), w.get("reset") if _num(w.get("reset")) else None)
+                 for w in target.get("windows") or () if isinstance(w, dict) and w.get("primary") and w.get("state") == "out"]
+    elif provider == "antigravity":
+        found = _agy_outs(row, now)
+    else:
+        found = [(one.name, one.reset) for one in limits(row, now) if one.left is not None and one.left <= OUT and not one.locked]
+    return [max(found, key=lambda one: math.inf if one[1] is None else one[1])] if found else []
+
+
+def _agy_outs(row, now) -> list:
+    """_outs for Antigravity, each limit that is out named as model.js groupsOf names it ("Gemini weekly")."""
+    groups = [g for g in (row.get("usage") or {}).get("groups") or () if isinstance(g, dict)]
+    gemini = next((g for g in groups if re.search("gemini", g.get("name") or "", re.IGNORECASE)), None)
+    rest = [g for g in groups if g is not gemini]
+    named = ([(gemini, WORDS["windows.gemini"])] if gemini else []) + [
+        (g, WORDS["windows.other"] if i == 0 else g.get("name") or "") for i, g in enumerate(rest)]
+    spans = {"5h": WORDS["windows.five"], "weekly": WORDS["windows.week"]}
+    found = []
+    for group, label in named:
+        for bucket in group.get("buckets") or ():
+            reset = bucket.get("resets_at") if _num(bucket.get("resets_at")) else None
+            if bucket.get("disabled") or not _num(bucket.get("remaining")) or (reset is not None and reset <= now):
+                continue
+            if bucket["remaining"] * 100 <= OUT:
+                found.append((f"{label} {spans.get(bucket.get('window'), bucket.get('name') or '').lower()}", reset))
+    return found
+
+
+def _over_point(plan, view, label) -> list:
+    """switch.js held: the server's "over your auto-switch threshold", in the unit the page shows its numbers in."""
+    found = next((w for w in plan.get("warnings") or () if w.get("code") == "rate_limited"), None)
+    if not found:
+        return []
+    point = ((view or {}).get("settings") or {}).get("cli_threshold")
+    if not _num(point):
+        return [found.get("message") or ""]
+    last = re.search(r"(\d+)%", found.get("message") or "")
+    last = int(last.group(1)) if last else 99
+    used = _display(view) == "used"
+    return [t("plan.heldUsed" if used else "plan.held", label=label, at=js_round(point if used else 100 - point),
+              last=last if used else 100 - last)]
+
+
 def switch_prompt(plan, note: str | None = None, *, mac: str | None = None, view=None, now=None) -> Prompt:
     """The consent alert for a switch plan, in the dashboard's words: what changes, what runs, one button per choice. With
     linked Macs `mac` names the Mac it switches, in the message and on the button (DESIGN §6.4). Claude Code: Switch.
@@ -1030,22 +1192,30 @@ def switch_prompt(plan, note: str | None = None, *, mac: str | None = None, view
         how.append(t("sheet.savesOld", **words))
     if plan.get("invisible"):
         extra.append(plan["invisible"])
-    # The busy warning repeats the sessions above.
-    extra += [w["message"] for w in plan.get("warnings") or () if w.get("code") != "busy" and w.get("message")]
+    # As the window says them (switch.js): that the account is out and until when, for every app; the threshold in the
+    # page's unit. Then the server's other warnings; the busy one repeats the sessions above.
+    outs = _outs(plan, view, now)
+    extra += [t("plan.out", label=target, window=name, when=clock(reset, now)) if reset is not None
+              else t("plan.outOpen", label=target, window=name) for name, reset in outs]
+    extra += _over_point(plan, view, target)
+    extra += [w["message"] for w in plan.get("warnings") or ()
+              if w.get("code") not in ("busy", "limited", "rate_limited") and w.get("message")]
     text = _sections([note] if note else [], compare, how, runs, extra)
     title = _title(provider, target, mac)
     plain = t("sheet.switchOn", mac=mac) if mac else verb
+    cancel = (None, WORDS["sheet.cancel"])
     if provider == "claude":
         idle = t("sheet.whenIdleOn", verb=verb, mac=mac) if mac else t("sheet.whenIdle", verb=verb)
-        buttons = (("idle", idle), ("now", t("sheet.rightNow", verb=verb)), (None, WORDS["sheet.cancel"]))
-        return Prompt(title, text, buttons, 1 if plan.get("default_button") == "now" else 0)
+        buttons = (("idle", idle), ("now", t("sheet.rightNow", verb=verb)), cancel)
+        return Prompt(title, text, buttons, 2 if outs else 1 if plan.get("default_button") == "now" else 0)
+    # To an account that is out, Return is Cancel (plans.js review).
     if provider == "codex" and running.get("codex_consumers"):
         waiting = t("sheet.codexWhenOn", mac=mac) if mac else WORDS["sheet.codexWhen"]
-        return Prompt(title, text, (("idle", waiting), (None, WORDS["sheet.cancel"])))
+        return Prompt(title, text, (("idle", waiting), cancel), 1 if outs else 0)
     if provider == "antigravity" and running.get("agy_consumers"):
         waiting = t("sheet.agyWhenOn", mac=mac) if mac else WORDS["sheet.agyWhen"]
-        return Prompt(title, text, (("idle", waiting), (None, WORDS["sheet.cancel"])))
-    return Prompt(title, text, (("now", plain), (None, WORDS["sheet.cancel"])))
+        return Prompt(title, text, (("idle", waiting), cancel), 1 if outs else 0)
+    return Prompt(title, text, (("now", plain), cancel), 1 if outs else 0)
 
 
 def interrupt_prompt(plan, mac: str | None = None) -> Prompt:
@@ -1491,7 +1661,7 @@ class MenuBar:
             except DeckError as exc:
                 if exc.code in ("needs_reconfirm", "confirm_required") and getattr(exc, "plan", None):
                     plan = exc.plan
-                    note = RECONFIRM.format(name=WORDS.get(f"app.{plan['provider']}", plan["provider"]))
+                    note = RECONFIRM
                 elif exc.code == "stale_plan":
                     plan, note = self._plan(account_id, mac), EXPIRED
                 else:

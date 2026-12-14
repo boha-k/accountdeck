@@ -154,8 +154,8 @@
   const signIn = (account) => AD.app.run('renew', { provider: account.provider, ids: [account.id] });
   const save = (account) => AD.app.run('save', { provider: account.provider, id: account.id });
 
-  // Switching here needs the Main Mac's sign-in.
-  const cut = (account, ctx) => ctx.off || (borrowed(account, ctx) && ctx.linkDown);
+  // Switching here needs the Main Mac's sign-in; a switch on the Mac you look at waits for the job that runs there.
+  const cut = (account, ctx) => ctx.off || (borrowed(account, ctx) && ctx.linkDown) || (!!ctx.running && AD.model.way(account, ctx) === 'switch');
 
   /** A row's one button, the next sensible step: Save, Sign In… or Switch; null when there is none. */
   function act(account, ctx) {

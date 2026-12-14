@@ -188,5 +188,16 @@
     }) || null;
   }
 
-  AD.model = { OUT, SHARED, SORTS, limits, tightest, shown, tone, accounts, inUse, signedOut, way, waits, ranked, best };
+  // A job no longer holds its Mac's one place for a job in these phases (operations.py TERMINAL_PHASES).
+  const OVER = new Set(['done', 'unconfirmed', 'failed', 'cancelled', 'needs_reconfirm']);
+
+  /** The job that runs on the Mac `state` describes, or null. That Mac takes one job at a time and refuses every switch
+   * meanwhile (operations.py submit, the plans' `busy`), so Switch is off there and the list says why; a sign-in that is
+   * asked for from the Main Mac waits for it by itself. */
+  function running(state) {
+    const pending = (state || {}).pending;
+    return pending && !OVER.has(pending.phase) ? pending : null;
+  }
+
+  AD.model = { OUT, SHARED, SORTS, limits, tightest, shown, tone, accounts, inUse, signedOut, way, waits, ranked, best, running };
 })();

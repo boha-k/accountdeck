@@ -70,12 +70,23 @@
     return pool && pool.counted > 1 ? pool : null;
   }
 
+  /** Why Switch is off while a job runs on the Mac you look at: "Switching waits for the Claude Desktop switch to finish."
+   * The menu says the same (menubar.py `_busy`). */
+  function waits(job) {
+    const L = AD.copy.list;
+    return job.kind === 'switch' && AD.copy.app[job.provider] ? t(L.waitsSwitch, { app: AD.copy.app[job.provider] }) : L.waitsAction;
+  }
+
   // The line under the title: what the other accounts mean for you, in one sentence.
   function note(ctx, inUse, others, pool) {
     const L = AD.copy.list;
     const label = inUse ? AD.accounts.label(inUse) : '';
-    if (!others.length) return inUse ? { text: t(L.noMoreLead, { label }) } : null;
-    if (ctx.own && AD.model.SHARED.has(ctx.app)) return ctx.linkDown ? { text: t(L.noSwitching, { main: ctx.main }), tone: 'warn' } : null;
+    if (!others.length) return inUse && !ctx.readOnly ? { text: t(L.noMoreLead, { label }) } : null;      // read-only adds none
+    if (ctx.own && AD.model.SHARED.has(ctx.app)) {
+      if (!ctx.linkDown) return null;
+      return { text: ctx.behind ? t(L.updateFirst, { mac: ctx.behind.name }) : t(L.noSwitching, { main: ctx.main }), tone: 'warn' };
+    }
+    if (ctx.running && !ctx.off) return { text: waits(ctx.running) };
     if (ctx.old) return ctx.heard ? { text: t(L.asOf, { clock: AD.clock(ctx.heard) }) } : null;
     if (!pool) return null;
     const { runway } = ctx.state.providers[TERMINALS];

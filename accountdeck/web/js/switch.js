@@ -10,13 +10,37 @@
   const t = (...args) => AD.t(...args);
 
   const isOut = (item) => item.primary && item.state === 'out';
-  // "5-hour", "weekly", "Fable 5.1 weekly": inside a sentence.
-  const limitName = (item) => item.label.replace(/^Weekly/, 'weekly');
+  // "5-hour", "weekly", "Fable 5.1 weekly", "Gemini weekly": inside a sentence.
+  const limitName = (name) => name.replace(/^Weekly/, 'weekly');
 
   // The page's own row says more than the plan's: Antigravity's limits are only in it.
   function pair(ctx, plan, { provider, id }) {
     const rows = [plan ? account(provider, (plan.current || {}).id, ctx.state) : AD.model.inUse(provider, ctx.state), account(provider, id, ctx.state)];
     return plan ? [rows[0] || plan.current, rows[1] || plan.target] : rows;
+  }
+
+  /** The limit that keeps the account you picked from working longest, with when it is back: [{window, reset}], or []. From
+   * the page's row, which has them for every app (its ring speaks for the same one), else from the plan's target. */
+  function outs(ctx, plan, row) {
+    if (row && row !== plan.target) {
+      const { binding } = AD.model.limits(row, ctx);
+      return binding && binding.state === 'out' ? [{ window: limitName(binding.name || binding.label), reset: binding.reset }] : [];
+    }
+    const found = (plan.target.windows || []).filter(isOut);
+    const last = found.reduce((one, item) => (one && (one.reset === null || (item.reset !== null && one.reset >= item.reset)) ? one : item), null);
+    return last ? [{ window: limitName(last.label), reset: last.reset }] : [];
+  }
+
+  /** The server's "over your auto-switch threshold", for the terminals, in the unit the page shows its numbers in. */
+  function held(ctx, plan, label) {
+    const found = plan.warnings.find((one) => one.code === 'rate_limited');
+    if (!found) return [];
+    const W = AD.copy.plan;
+    const used = ctx.display === 'used';
+    const point = ((ctx.state.settings || ctx.mine.settings) || {}).cli_threshold;      // kept as a share used
+    const last = Number((/(\d+)%/.exec(found.message) || [])[1]) || 99;                  // the server's DRAIN_CEILING
+    if (typeof point !== 'number') return [{ text: found.message }];
+    return [{ text: t(used ? W.heldUsed : W.held, { label, at: used ? point : 100 - point, last: used ? last : 100 - last }) }];
   }
 
   const TITLES = {
@@ -57,12 +81,15 @@
       const vars = { mac: ctx.mac.name, label: mask(plan.target.label), old: plan.current ? mask(plan.current.label) : '' };
       const when = IDLE[provider] && IDLE[provider][ctx.linked ? 1 : 0];
       const agy = provider === 'antigravity';
-      // In the page's own words, so that they say the limit and the time as the numbers above them do.
-      const limited = plan.warnings.some((one) => one.code === 'limited');
+      // In the page's own words, so that they say the limit and the time as the numbers above them do; for every app.
+      const out = outs(ctx, plan, pair(ctx, plan, asked)[1]);
       return {
-        title, top,
+        title, top, out: out.length > 0,
         how: [...HOW[provider](ctx, vars, RUNS[provider](plan)), plan.saves_outgoing ? t(S.savesOld, vars) : null],
-        warnings: limited ? plan.target.windows.filter(isOut).map((item) => ({ text: t(item.reset ? W.out : W.outOpen, { label: vars.label, window: limitName(item), when: item.reset ? AD.clock(item.reset) : '' }) })) : [],
+        warnings: [
+          ...out.map(({ window, reset }) => ({ text: t(reset ? W.out : W.outOpen, { label: vars.label, window, when: reset ? AD.clock(reset) : '' }) })),
+          ...held(ctx, plan, vars.label),
+        ],
         quiet: agy ? [W.agyUnseen, ctx.state.providers.antigravity.t3_code ? S.agyT3 : null] : [],
         verbs: when ? { idle: t(S[when], vars) } : {},
       };

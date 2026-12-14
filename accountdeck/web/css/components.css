@@ -1848,6 +1848,10 @@ a.btn:hover { text-decoration: none; }
 .list__note,
 .need__title,
 .need__detail { min-width: 0; overflow-wrap: anywhere; }
+.need__there { color: var(--label-2); font-size: var(--text-small); }      /* where its buttons work (review M6) */
+
+/* A sheet opened with the pointer: no ring on the button or tab it focuses until a key is pressed (sheet.js; review P1). */
+.sheet[data-pointer] :is(.btn, .settings__tab):focus-visible { outline: none; }
 .list__head:not(.list__head--plain) > .list__about { padding-block: 10px; }
 .hero__none .btn { max-width: 100%; height: auto; min-height: 34px; padding-block: 6px; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }
 
@@ -1908,3 +1912,10 @@ a.btn:hover { text-decoration: none; }
 .menu__label { min-width: 0; }
 .picker__popup { max-width: 100%; }
 .menu__label { overflow: hidden; text-overflow: ellipsis; }
+
+/* In a narrow window the word after a Mac's name gives way first, with an ellipsis; the name only once the word is gone, and
+   a name that would be cut turns the picker into the pop-up (macs.js fit; review M5). */
+.picker__mac--word { flex-shrink: 1000; }       /* a Mac without a word would have its name cut first */
+.picker__mac > .picker__word { flex-shrink: 1000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.picker--narrow .picker__macs { display: none; }
+.picker--narrow .picker__popup { display: inline-flex; }

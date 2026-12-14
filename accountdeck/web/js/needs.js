@@ -127,14 +127,18 @@
     link_keys: ({ args }) => [say(N.keysTitle, args), tell(N.keysDetail, args)],
     relay_lost: ({ args }) => [N.relayLostTitle,
       args.deleted ? (args.main ? t(N.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
-    claimed: ({ args }) => {
-      const values = { ...args, names: together(args.labels) };
-      return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedOne, N.claimedMany), values)];
+    // Read on the Mac it names (its key ends in that Mac's ref), it can't tell the owner to remove the Mac they sit at.
+    claimed: ({ args, key }, ctx) => {
+      const values = { ...args, main: args.main || ctx.main, names: together(args.labels), label: (args.labels || [])[0] };
+      const here = !!ctx.me.ref && key === `claimed:${ctx.me.ref}`;
+      const detail = here ? plural((args.labels || []).length, N.claimedHere, N.claimedHereMany) : plural((args.labels || []).length, N.claimedOne, N.claimedMany);
+      return [say(N.claimedTitle, values), tell(detail, values), here];
     },
     // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose. Read on
     // the Mac that added it, the detail is only what the Add sheet said there (DESIGN §0 point 22): its buttons are off.
     added: ({ args, provider, account }, ctx) => [t(N.addedTitle, { mac: args.mac || N.someMac, email: args.email || N.someAccount }),
-      broughtHere(provider, account, ctx) ? t(AD.copy.signin.addedWaits, { main: ctx.main }) : tell(args.mac ? N.addedDetail : N.addedDetailAlone, args)],
+      broughtHere(provider, account, ctx) ? t(AD.copy.signin.addedWaits, { main: ctx.main }) : tell(args.mac ? N.addedDetail : N.addedDetailAlone, args),
+      broughtHere(provider, account, ctx)],
     unusable: (item) => {
       const { from: main, to: mac, label } = item.args;
       return [say(N.unusableTitle, { app: app(item), main, mac }), tell(N.unusableDetail, { label, main })];
@@ -204,11 +208,11 @@
     const given = { ...item, args: item.args || {}, actions: item.actions || [] };
     const { title: theirs, text } = given.args;
     const said = SAYS[item.kind] ? SAYS[item.kind](given, ctx) : [];
-    const [title, detail] = said[0] ? said : theirs ? [theirs, text] : split(text);
+    const [title, detail, where] = said[0] ? said : theirs ? [theirs, text] : split(text);
     if (!title) return null;
     return {
       icon: ICONS[item.kind] || BY_LEVEL[item.level] || 'info', waits: item.level === 'wait' && !ICONS[item.kind],
-      title: maskEmail(title), detail: maskEmail(detail) || null,
+      title: maskEmail(title), detail: maskEmail(detail) || null, where: !!where,       // `where`: its words say where to act
     };
   }
 
@@ -278,7 +282,10 @@
   function draw(ctx) {
     const lines = ctx.needs.items.filter((item) => !inSheet(item)).map((item) => {
       const said = words(item, ctx);
-      return said && AD.frame.need({ key: item.key, level: item.level, ...said, actions: (item.actions || []).map((action) => act(action, item, ctx)) });
+      if (!said) return null;
+      // A button that works only on the other Mac says so in a line of its own, never only as a tooltip (review M6).
+      const there = said.where ? null : (item.actions || []).map((action) => off(action, ctx)).find((why) => typeof why === 'string') || null;
+      return AD.frame.need({ key: item.key, level: item.level, ...said, there, actions: (item.actions || []).map((action) => act(action, item, ctx)) });
     }).filter(Boolean);
     return lines.length ? el('section', { class: 'panel needs', 'aria-label': N.region }, lines) : null;
   }

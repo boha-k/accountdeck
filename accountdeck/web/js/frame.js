@@ -91,10 +91,10 @@
 
   /** One line of Needs you: level (bad, warn, wait, info, good), icon or `waits` for a spinner, title, detail and up to
    * two buttons. */
-  function need({ key, level, icon: sign, waits, title, detail, actions }) {
+  function need({ key, level, icon: sign, waits, title, detail, there, actions }) {
     return el('div', { key, class: ['need', `need--${level}`], role: level === 'bad' ? 'alert' : null },
       el('span', 'need__mark', waits ? spinner() : icon(sign)),
-      el('div', 'need__text', el('h2', 'need__title', title), detail ? el('p', 'need__detail', detail) : null),
+      el('div', 'need__text', el('h2', 'need__title', title), detail ? el('p', 'need__detail', detail) : null, there ? el('p', 'need__there', there) : null),
       el('div', 'need__actions', actions));
   }
 

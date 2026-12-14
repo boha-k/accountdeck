@@ -39,7 +39,7 @@
     const one = heldIn(app, ctx);
     if (!one) {
       return el('section', { class: 'hero hero--empty', 'aria-labelledby': 'open-app', key: `${app} empty` }, AD.deck.top(app),
-        el('div', 'hero__none', el('p', 'hero__title', H.heldNone), el('p', 'hero__lead', t(H.heldNoneLead, { mac: ctx.mac.name }))));
+        el('div', 'hero__none', el('p', 'hero__title', t(H.heldNone, { main: ctx.main })), el('p', 'hero__lead', t(H.heldNoneLead, { mac: ctx.mac.name }))));
     }
     const { binding } = AD.model.limits(one, ctx);
     const name = mask(one.label);
@@ -54,7 +54,7 @@
     const C = AD.copy.card;
     const sign = AD.app.SIGNS[app];
     const who = (text) => el('span', 'app__who', el('span', 'app__name', AD.copy.app[app]), el('span', { class: 'app__account', title: text }, text));
-    if (!one) return el('div', { class: 'app app--empty app--still', key: app }, ring(0, { size: 44, width: 4, tone: 'unknown', icon: sign }), who(C.notHeld));
+    if (!one) return el('div', { class: 'app app--empty app--still', key: app }, ring(0, { size: 44, width: 4, tone: 'unknown', icon: sign }), who(t(C.notHeld, { main: ctx.main })));
     const { binding } = AD.model.limits(one, ctx);
     const value = binding ? AD.model.shown(binding.left, ctx) : 0;
     const tone = AD.model.tone(binding ? binding.left : null);

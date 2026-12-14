@@ -21,7 +21,7 @@
   function doing(mac, ctx) {
     const S = words();
     const state = mac.state === 'offline' ? (mac.heard_at ? t(S.lastHeard, { when: `${AD.age(ctx.now / 1000 - mac.heard_at)} ago` }) : AD.copy.picker.offline)
-      : mac.state === 'update_needed' ? AD.copy.picker.old : S.connected;
+      : ctx.behind && ctx.behind.ref === mac.ref ? AD.copy.picker.old : mac.state === 'update_needed' ? null : S.connected;
     const used = (mac.holds || []).filter((one) => one.in_use).map((one) => (account(one.provider, one.account, ctx.mine) || {}).label).filter(Boolean);
     return [state, mac.version ? t(S.macVersion, { version: mac.version }) : null, used.length ? t(S.holds, { label: mask(list(used)) }) : null].filter(Boolean).join(' · ');
   }

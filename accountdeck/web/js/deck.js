@@ -82,6 +82,9 @@
         button(H.undo, () => AD.app.run('switch', { provider: TERMINALS, id: last.from }), { kind: 'hero', disabled: ctx.off }), maskEmail(last.reason));
     }
     if (auto.enabled && hold && !ctx.old) {
+      // Waiting for a job is not "On hold", which is what Claude does to an account (review P6).
+      const job = ctx.running;
+      if (job && hold.startsWith('Waiting for the ')) return foot(job.kind === 'switch' && AD.copy.app[job.provider] ? t(H.autoWaits, { app: AD.copy.app[job.provider] }) : H.autoWaitsAction);
       return foot(t(H.autoHold, { reason: maskEmail(goingOn(hold, ['AccountDeck', 'Claude', 'Codex', ...all.map((account) => account.label)])) }));
     }
     const next = (auto.next_up || []).find((row) => !row.skip);

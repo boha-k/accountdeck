@@ -154,6 +154,18 @@
     return APPS.filter((app) => (app === 'antigravity' ? saved.length : (state.accounts || []).some((account) => account.provider === app)));
   }
 
+  // While two Macs run versions that can't talk, the one that must update: the older of the Mac you sit at and the one it
+  // can't talk to, which `state` marks (it may be either). Null without such a gap; a version that can't be read is newer.
+  function behindOf(macs) {
+    const other = macs.find((mac) => !mac.this && mac.state === 'update_needed');
+    if (!other) return null;
+    const me = macs.find((mac) => mac.this);
+    const parts = (version) => String(version || '').split('.').map(Number);
+    const [mine, theirs] = [parts(me && me.version), parts(other.version)];
+    const at = mine.findIndex((part, i) => part !== (theirs[i] || 0));
+    return me && at >= 0 && mine[at] < (theirs[at] || 0) ? me : other;
+  }
+
   // Something is under way whose end the owner waits for: read more often.
   function busy(state) {
     return !!state && (!!(state.pending || state.login) || (linkOf(state).requests || []).length > 0
@@ -186,9 +198,11 @@
    *   connection  'ok', 'offline' (the app doesn't answer), 'signin' (signed out) or 'closed' (you quit it from here)
    *   linkDown    a Linked Mac that can't ask its Main Mac for anything
    *   gap         … and you look at that Main Mac, because the two run versions that can't talk: one sentence is the page
+   *   behind      in such a gap, the Mac that must update (an entry of macs); else null
    *   old         what you see is not live: the card is drained
    *   readOnly    another AccountDeck holds the sign-ins
    *   off         old or readOnly: every button that changes something on that Mac is off
+   *   running     the job that runs on the Mac you look at, or null: nothing switches there meanwhile (AD.model.running)
    *   loading     the first readings aren't in: placeholders where the numbers will stand
    *   refreshing  a check of the usage is running
    *   heard       when what you see was last heard, in Unix seconds, or null
@@ -217,13 +231,14 @@
     const apps = state && !device ? appsOf(state) : [];
     const target = remote ? mac.ref : null;
     return {
-      state, mine, mac, me, macs, device, old, linkDown, gap, connection, apps, now,
+      state, mine, mac, me, macs, device, old, linkDown, gap, connection, apps, now, behind: behindOf(macs),
       main: link.role === 'main' ? me.name : (link.main || {}).name || null,
       linked: macs.length > 0,
       away: !mac.this,
       own: link.role === 'linked' && mac.this,
       readOnly: !!(state && state.read_only),
       off: old || !!(state && state.read_only),
+      running: AD.model.running(state),
       loading: !state || !state.ready,
       refreshing: !!refresh || (!!state && (state.accounts || []).some((account) => account.refreshing)),
       heard: heard || null,

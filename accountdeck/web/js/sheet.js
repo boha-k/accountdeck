@@ -11,6 +11,11 @@
   const SIGN = { good: ['check', 'good'], info: ['info', 'muted'], warn: ['warning', 'warn'], bad: ['alert', 'bad'] };
 
   let open = null;                             // the sheet on screen: {node, parts, draw, spec, about, back, said, armed}
+  // Whether the last thing the owner did was with the pointer: a sheet opened so shows no focus ring until a key is pressed,
+  // as macOS shows none after a click (review P1). WebKit counts the focus a sheet moves as :focus-visible.
+  let pointer = false;
+  document.addEventListener('pointerdown', () => { pointer = true; }, true);
+  document.addEventListener('keydown', () => { pointer = false; }, true);
 
   /** Open a sheet, in place of the one that is open. `what` is a spec, or a function (ctx) → spec that is asked again at
    * every drawing (null closes the sheet). The spec:
@@ -42,6 +47,7 @@
       },
     });
     open = { node, parts, draw, spec: null, about: subject(), back, said: null, armed: new Map() };
+    if (pointer) node.dataset.pointer = '';
     try {
       redraw();
     } catch (error) {
@@ -91,7 +97,8 @@
     const sheet = open;
     // Its words are its key: a button never turns into another one under the pointer or the focus.
     return AD.dom.button(action.text, () => press(sheet, action), {
-      key: action.text, kind: action.kind, large: true, disabled: action.disabled || (action.arm && !armed(sheet, action.text)), attrs: action.default ? { 'data-default': '' } : null,
+      key: action.text, kind: action.kind, large: true, disabled: action.disabled || (action.arm && !armed(sheet, action.text)),
+      attrs: { 'data-default': action.default ? '' : null, 'data-close': action.run ? null : '' },
     });
   }
 
@@ -150,13 +157,18 @@
   function focusFirst() {
     const { node, spec } = open;
     const field = node.querySelector('[data-focus]');
-    const target = field || node.querySelector('[data-default]:not(:disabled)')
-      || (spec.waits ? null : node.querySelector(`.sheet__body :is(${CONTROLS})`) || node.querySelector(CONTROLS)) || node.querySelector('.sheet__title') || node;
+    // A default that is off hands the focus to what is left to fill in the body, else to the button that closes the sheet:
+    // never to another action (review P4).
+    const off = !!node.querySelector('[data-default]:disabled');
+    const body = spec.waits ? null : node.querySelector(`.sheet__body :is(${CONTROLS})`);
+    const target = field || node.querySelector('[data-default]:not(:disabled)') || body
+      || (off ? node.querySelector('[data-close]:not(:disabled)') : spec.waits ? null : node.querySelector(CONTROLS)) || node.querySelector('.sheet__title') || node;
     target.focus();
     if (field && field.select) field.select();
   }
 
   function onKey(event) {
+    delete open.node.dataset.pointer;
     if (event.key === '.' && event.metaKey) {
       event.preventDefault();
       close();

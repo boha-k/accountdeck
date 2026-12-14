@@ -170,5 +170,48 @@ class WhichMac(unittest.TestCase):
         _menu, _engine, _bar, items, _targets = bar_on("link-main", change=waiting(None))
         self.assertEqual([text for text, _ in lines(items) if text.startswith(("Use ", "Remove "))], [])
 
+
+class WhatTheMenuSays(unittest.TestCase):
+    """The menu follows the window (DESIGN §0 point 24): a line is off only where the window's button is, and says why in
+    the window's words."""
+
+    def test_a_line_that_is_off_says_why(self):
+        # While a Claude Desktop switch waits, the server takes no other action (operations.py): once, in each header.
+        _menu, _engine, _bar, items, _targets = bar_on("attention")
+        for app in ("Claude Code:", "Codex:", "Antigravity:"):
+            submenu = next(item for text, item in lines(items) if text.startswith(app)).submenu
+            self.assertEqual(submenu[0].text, "Switching waits for the Claude Desktop switch to finish")
+            self.assertEqual([item.text for item in submenu[1:] if item.enabled and not item.checked], [])
+        # One line off, for its own reason, in its row's words.
+        _menu, _engine, _bar, items, _targets = bar_on("link-main")
+        texts = [text for text, _ in lines(items)]
+        self.assertIn("Kappa · held by MacBook Air", texts)
+        self.assertIn("Codex spare · moving to MacBook Pro…", texts)
+        _menu, _engine, _bar, items, _targets = bar_on("link-added")
+        self.assertIn("Lambda · added on MacBook Pro", [text for text, _ in lines(items)])
+
+    def test_antigravity_says_how_much_is_left(self):
+        # Its rows have no `provider` of their own (contract.py): without one the menu read no number and no sign-in.
+        _menu, _engine, _bar, items, _targets = bar_on("typical")
+        line = next(item for text, item in lines(items) if text.startswith("Antigravity:"))
+        self.assertEqual(line.text, "Antigravity: Personal · 45% left (Gemini)")
+        self.assertEqual(line.ring.tone, "plenty")
+
+    def test_a_switch_to_an_account_that_is_out_says_until_when_and_return_cancels(self):
+        # As the window's sheet says it (switch.js): out, until when, and the threshold in the page's unit, not "used".
+        own, _main = states("all-out")
+        beta = next(a for a in own["accounts"] if a["provider"] == "claude_cli" and a["label"] == "Beta")
+        held = {"code": "rate_limited", "message": "This account is over your auto-switch threshold. Auto-switch leaves "
+                                                   "your choice alone for 2 hours, or until the account reaches 99% or a limit."}
+        plan = {"provider": "claude_cli", "target": {"id": beta["id"], "label": "Beta"}, "current": None, "running": {},
+                "warnings": [held]}
+        prompt = menubar.switch_prompt(plan, view=own, now=NOW)
+        self.assertIn(f"Beta is out of its 5-hour limit until {menubar.clock(beta['windows'][0]['reset'], NOW)}.", prompt.text)
+        self.assertIn("Beta has less left than auto-switch’s 5%. Auto-switch leaves your choice for 2 hours, or until 1% is "
+                      "left.", prompt.text)
+        self.assertNotIn("reaches", prompt.text)
+        self.assertEqual(prompt.buttons[prompt.default], (None, "Cancel"))
+
+
 if __name__ == "__main__":
     unittest.main()

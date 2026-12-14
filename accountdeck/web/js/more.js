@@ -31,6 +31,10 @@
 
   const TIMES = new Set(['at', 'started', 'finished']);
   const near = (one, other) => isNum(one) && isNum(other) && Math.abs(one - other) < 5;
+  // The history keeps no app with a line (core.py events), so a line is about the record's app only when it names it, or
+  // when it is auto-switch's own reason for it: another app's switch at the same time is not this one (review P3).
+  const NAMES = { claude_cli: /\b(Terminals?|Claude Code)\b/, claude: /\bClaude\b(?! Code)/, codex: /\bCodex\b/, antigravity: /\b(Antigravity|agy)\b/ };
+  const about = (event, record, auto) => !NAMES[record.provider] || NAMES[record.provider].test(event.message) || (!!auto && event.message === auto.reason);
   const inWords = (key) => { const text = key.replace(/[_-]+/g, ' '); return text[0].toUpperCase() + text.slice(1); };
 
   /** A value of the record, as it was written down: names, numbers, yes or no, lists and groups of them. */
@@ -51,9 +55,9 @@
     const W = AD.copy.explain;
     const { mine } = ctx;
     const report = mine.report && mine.report.op === record.op ? mine.report : null;
-    const event = mine.events.find((one) => near(one.at, record.finished) && !['refresh', 'usage'].includes(one.kind));
     const cli = record.provider === 'claude_cli' ? mine.providers.claude_cli : null;
     const auto = cli && cli.autoswitch.last && near(cli.autoswitch.last.at, record.finished) ? cli.autoswitch.last : null;
+    const event = mine.events.find((one) => near(one.at, record.finished) && !['refresh', 'usage'].includes(one.kind) && about(one, record, auto));
     const hit = cli && cli.watch && cli.watch.last;
     const moved = hit && hit.counted && W.limits[hit.kind] && isNum(hit.reaction_s) && near(hit.at + hit.reaction_s, record.finished) ? hit : null;
     const whose = moved && AD.model.accounts('claude_cli', mine).find((one) => one.id === moved.account);

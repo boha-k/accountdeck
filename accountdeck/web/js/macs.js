@@ -11,26 +11,28 @@
 
   // ---- The picker -----------------------------------------------------------------------------------
 
-  // What stands after a Mac's name. One that can't be reached has no count: what needs you there can't be done now.
-  const word = (mac) => (mac.this ? AD.copy.picker.thisMac : { offline: AD.copy.picker.offline, update_needed: AD.copy.picker.old }[mac.state] || null);
+  // What stands after a Mac's name. One that can't be reached has no count: what needs you there can't be done now. In a
+  // version gap "Update needed" stands by the Mac that must update, which may be this one (review M4).
+  const late = (mac, ctx) => !!ctx.behind && ctx.behind.ref === mac.ref;
+  const word = (mac, ctx) => (late(mac, ctx) ? AD.copy.picker.old : mac.this ? AD.copy.picker.thisMac : mac.state === 'offline' ? AD.copy.picker.offline : null);
   const asks = (mac) => (mac.this || mac.state === 'ok' ? mac.needs : 0);
 
   const count = (n) => (n ? el('span', { class: 'count', 'aria-hidden': 'true' }, String(n)) : null);
 
-  function say(mac) {
+  function say(mac, ctx) {
     const P = AD.copy.picker;
     const n = asks(mac);
-    return [mac.this ? t(P.sayThis, { mac: mac.name }) : mac.name, mac.this ? null : word(mac), n ? (n === 1 ? P.sayNeedsOne : t(P.sayNeeds, { n })) : null].filter(Boolean).join(', ');
+    return [mac.this ? t(P.sayThis, { mac: mac.name }) : mac.name, mac.this && !late(mac, ctx) ? null : word(mac, ctx), n ? (n === 1 ? P.sayNeedsOne : t(P.sayNeeds, { n })) : null].filter(Boolean).join(', ');
   }
 
-  const marked = (mac) => (word(mac) ? el('span', { class: ['picker__word', !mac.this && 'tone-warn'] }, word(mac)) : null);
+  const marked = (mac, ctx) => (word(mac, ctx) ? el('span', { class: ['picker__word', (!mac.this || late(mac, ctx)) && 'tone-warn'] }, word(mac, ctx)) : null);
 
   function segment(mac, i, ctx) {
     const on = mac.ref === ctx.mac.ref;
     return el('button', {
-      type: 'button', role: 'radio', class: 'picker__mac', key: mac.ref, title: `⌥⌘${i + 1}`, 'aria-checked': String(on), tabindex: on ? '0' : '-1', 'aria-label': say(mac),
+      type: 'button', role: 'radio', class: ['picker__mac', word(mac, ctx) && 'picker__mac--word'], key: mac.ref, title: `⌥⌘${i + 1}`, 'aria-checked': String(on), tabindex: on ? '0' : '-1', 'aria-label': say(mac, ctx),
       on: { click: () => AD.app.look(mac.ref), keydown: (event) => step(event, ctx) },
-    }, icon(mac.kind), el('span', { class: 'name', title: mac.name }, mac.name), marked(mac), on ? null : count(asks(mac)));
+    }, icon(mac.kind), el('span', { class: 'name', title: mac.name }, mac.name), marked(mac, ctx), on ? null : count(asks(mac)));
   }
 
   function step(event, ctx) {
@@ -48,24 +50,53 @@
     const elsewhere = macs.filter((one) => one.ref !== mac.ref).reduce((sum, one) => sum + asks(one), 0);
     const others = !elsewhere ? null : elsewhere === 1 ? P.elsewhereOne : t(P.elsewhere, { n: elsewhere });
     const entries = () => macs.map((one, i) => ({
-      text: one.name, word: word(one), icon: one.kind, radio: true, checked: one.ref === mac.ref, hint: `⌥⌘${i + 1}`,
-      count: one.ref === mac.ref ? 0 : asks(one), say: say(one), run: () => { AD.app.look(one.ref); },
+      text: one.name, word: word(one, ctx), icon: one.kind, radio: true, checked: one.ref === mac.ref, hint: `⌥⌘${i + 1}`,
+      count: one.ref === mac.ref ? 0 : asks(one), say: say(one, ctx), run: () => { AD.app.look(one.ref); },
     }));
     const node = button(mac.name, (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label }),
-      { popup: true, haspopup: 'menu', icon: mac.kind, className: 'picker__popup', label: [`${P.label}: ${say(mac)}`, others].filter(Boolean).join('. '), attrs: { id: 'macs' } });
-    if (word(mac)) node.insertBefore(marked(mac), node.lastChild);
+      { popup: true, haspopup: 'menu', icon: mac.kind, className: 'picker__popup', label: [`${P.label}: ${say(mac, ctx)}`, others].filter(Boolean).join('. '), attrs: { id: 'macs' } });
+    if (word(mac, ctx)) node.insertBefore(marked(mac, ctx), node.lastChild);
     if (elsewhere) node.append(count(elsewhere));
     return node;
   }
 
   function picker(ctx) {
     const { macs } = ctx;
-    return el('div', { class: ['picker', macs.length === 3 && 'picker--three'] },
+    const narrow = !!squeezed && macs.length <= 3;
+    return el('div', { class: ['picker', macs.length === 3 && 'picker--three', narrow && 'picker--narrow'] },
       macs.length > 3 ? null : el('div', { class: 'picker__macs', role: 'radiogroup', 'aria-label': AD.copy.picker.label }, macs.map((mac, i) => segment(mac, i, ctx))),
-      macs.length < 3 ? null : popup(ctx));
+      macs.length < 3 && !narrow ? null : popup(ctx));
   }
 
+  // A Mac's name is the last thing the picker cuts: the word after it gives way first (components.css), and where a name
+  // would still be cut the picker is the pop-up, as for four Macs (review M5). `squeezed` is {names, width} of when that
+  // was so; wider, or with other names and words, the segments are tried again.
+  let squeezed = null;
+
+  function fit(ctx) {
+    if (!ctx.macs.length || ctx.macs.length > 3) return;
+    const names = ctx.macs.map((mac) => [mac.name, word(mac, ctx), asks(mac), mac.ref === ctx.mac.ref].join('|')).join(' ');
+    if (squeezed) {
+      if (squeezed.names === names && window.innerWidth <= squeezed.width) return;
+      squeezed = null;
+      AD.app.draw();
+      return;
+    }
+    const cut = Array.from(document.querySelectorAll('.picker__mac > .name')).some((name) => name.scrollWidth > name.clientWidth + 1);
+    if (!cut) return;
+    squeezed = { names, width: window.innerWidth };
+    AD.app.draw();
+  }
+
+  // A window made narrower or wider asks again, once a frame; the page is drawn only when the picker changes.
+  let resizing = 0;
+  window.addEventListener('resize', () => {
+    if (resizing) return;
+    resizing = window.requestAnimationFrame(() => { resizing = 0; if (AD.app.context) fit(AD.app.context); });
+  });
+
   AD.app.view('picker', { name: 'the picker', draw: picker });
+  AD.app.watch('fitting the picker', fit);
 
   // ---- Words ----------------------------------------------------------------------------------------
 
@@ -91,6 +122,7 @@
     if (one.kept) return H.kept;
     if (one.recalled) return t(H.recalled, main);
     if (!one.returns_text && !(one.link_actions || []).includes('give_back')) return null;       // this Mac's own: it doesn't go back
+    if (ctx.linkDown && ctx.behind) return t(H.goesBackUpdate, { mac: ctx.behind.name });        // waiting won't bring it back
     if (ctx.linkDown) return t(H.goesBackLater, main);
     if (!one.returns_at) return after(H.goesBack, ctx);
     const left = ctx.until(one.returns_at);
@@ -121,6 +153,8 @@
     const { link } = ctx.mine;
     const coming = (link.moves || []).find((move) => move.kind === 'lend' && move.provider === ctx.app && move.state === 'moving');
     if (coming) return waiting(t(AD.copy.card.switching, { label: coming.label }));
+    // Two versions that can't talk: the deck's reason would be that the Main Mac can't be reached (review M4).
+    if (ctx.behind) return el('p', 'hero__lead', t(AD.copy.list.updateFirst, { mac: ctx.behind.name }));
     const given = (link.lend || {})[ctx.app];
     if (!given) return null;
     const best = given.pick && account(ctx.app, given.pick, ctx.state);
