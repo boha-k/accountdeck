@@ -150,17 +150,25 @@ def comparable(deck):
 
 def bounded(value, depth=0):
     """`value` cut to what a note's free parts may hold (protocol.FREE_*): longer lists keep their newest (last)
-    items, longer texts are cut, what is deeper is left out. So a deck or a reading is never dropped for its size."""
+    items, longer texts are cut, what is deeper is left out. A control character (but a tab and a new line in a text),
+    a character UTF-8 can't carry and a number beyond the protocol's go too. So a deck, a reading, a request or its
+    result is never dropped for its size or its characters."""
     if isinstance(value, str):
-        return value[:protocol.FREE_TEXT_MAX]
+        return protocol.FREE_CONTROL.sub("", _utf8(value))[:protocol.FREE_TEXT_MAX]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value if -protocol.SEQ_MAX <= value <= protocol.SEQ_MAX else None
     if isinstance(value, (dict, list)) and depth >= protocol.FREE_DEPTH_MAX - 1:
         return None
     if isinstance(value, dict):
-        return {str(key)[:protocol.TEXT_MAX]: bounded(item, depth + 1)
+        return {protocol.CONTROL.sub("", _utf8(str(key)))[:protocol.TEXT_MAX]: bounded(item, depth + 1)
                 for key, item in list(value.items())[:protocol.FREE_ITEMS_MAX]}
     if isinstance(value, list):
         return [bounded(item, depth + 1) for item in value[-protocol.FREE_ITEMS_MAX:]]
     return value
+
+
+def _utf8(text):
+    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _timeless(account, now):

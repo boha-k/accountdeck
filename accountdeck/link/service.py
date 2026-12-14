@@ -15,6 +15,7 @@ before enrich on a Linked Mac, and `deck.main_raw` for the Main Mac's view there
 from __future__ import annotations
 
 import base64
+import collections
 import copy
 import json
 import os
@@ -59,8 +60,21 @@ STOP_WAIT = 10.0
 DELIVER_NOTICE = 10.0                   # a delivery open this long is shown (§8.1 `deliver`)
 DROPPED_KEPT = 100
 DECK_KEEP_EVERY = 60.0              # a Linked Mac stores the deck it shows at most this often (link_meta `deck`, §3.1)
-# Whether core.full_sync takes the database's ledger number (§0A A27 point 3, P1). Before it does, the stamp reads as
-# behind, which makes a start too careful, never too trusting.
+# Requests from afar (§5.3). An entry of `link.requests` stays LATE_FOR after REQUEST_TTL, saying it wasn't confirmed.
+# The Main Mac runs `refresh` and `verify` for one Mac and account at most every READ_GAP: no deck could bring an
+# answer sooner (§0A A18, A23 point 4). A result goes into a ctl only while it stays well under a note's size, by
+# itself (RESULT_BYTES) and with the others (RESULTS_BYTES; the rest go with the next ctl), counted compressed and
+# not; `history` from afar sends at most HISTORY_FROM_AFAR readings.
+LATE_FOR = 30.0
+READ_GAP = protocol.DECK_GAP
+RESULT_BYTES, RESULTS_BYTES = protocol.NOTE_MAX // 4, protocol.NOTE_MAX // 2
+HISTORY_FROM_AFAR = 300
+REMOVAL_WAIT = 600.0                # a removal from afar not done by then failed, and its job's report says so
+# A request from afar that failed with one of these changed nothing, and leaves no line in the history (§4.9); and the
+# ones that never leave one: the queries but `cli-undo`, `refresh` and `verify` (§5.3).
+NOTHING_DONE = ("invalid", "not_found", "unsupported", "confirm_required", "needs_reconfirm", "stale_plan", "busy",
+                "read_only", "safety")
+UNTOLD = ("switch-plan", "reset-plan", "remove-plan", "history", "refresh", "verify")
 
 # ---- where an action runs (§5.3) ----
 # Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
@@ -178,6 +192,16 @@ class LinkService:
         self.needs = 0                      # this Mac's own count of what needs the owner, as its last state had it
         self.dropped = []                   # why notes were dropped, the newest DROPPED_KEPT
         self.budget_day, self.budget_used, self.slowed_until = None, 0, None      # §4.13
+        # Requests from afar (§5.3). A Linked Mac: its open ones by id, {"action", "body", "text", "at" (uptime), "since"
+        # (clock), "result", "done" (an Event), "waits" (a caller waits for it)}. The Main Mac: the ids it took, by (Mac,
+        # id), for REQUEST_MEMORY; what waits to run, in order, on `ad2-link-act`; each Linked Mac's results, {id:
+        # (result, sizes)}, until its ctl no longer lists their ids; the lends handed to the moves, {(Mac, id): (move,
+        # history line)}; when each Mac last had an account read (READ_GAP).
+        self.requests = {}
+        self.served, self.asked, self.results, self.lending, self.reads = {}, collections.deque(), {}, {}, {}
+        self.removing = {}                  # the Main Mac: removals from afar until they are done, by account id
+        self._act, self._act_wake = None, threading.Event()
+        self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
 
     def name(self):
         """This Mac's display name: the one its owner gave it (link_meta's `name`), else its own, read once."""
@@ -315,10 +339,13 @@ class LinkService:
         with self._lock:
             carrier, self.carrier = self.carrier, None
             threads, self._threads = self._threads, []
+            if self._act is not None:
+                threads, self._act = [*threads, self._act], None
         if carrier is not None:
             _close(carrier)
         self._wake.set()
         self._kick.set()
+        self._act_wake.set()
         for thread in threads:
             if thread is not threading.current_thread():
                 thread.join(STOP_WAIT)
@@ -334,6 +361,11 @@ class LinkService:
             return
         if self.copied or self.role != "standalone" or self.store.all_meta().get("resume"):
             self.moves.tick(now, machine)
+        if self.requests or self._asked_shown:         # a request turned late or went: the state says so
+            shown = [(one["ref"], one["late"]) for one in self._asked_of_main()]
+            if shown != self._asked_shown:
+                self._asked_shown = shown
+                self.engine.bump()
 
     def woke(self):
         """The Mac woke from sleep. The old connection may be dead and could need 35 s to notice, so the carrier is
@@ -506,6 +538,7 @@ class LinkService:
         block["deck"] = None if deck is None or self.deck_heard is None else {
             "at": self.deck_heard, "age_text": words.deck_age(max(0.0, now - self.deck_heard))}
         block["remote_actions"] = state in ("ok", "slowed") and self.fresh(main)
+        block["requests"] = self._asked_of_main()
         if deck is not None:
             block["accept_new"] = bool(deck.get("accept_new"))
         block["macs"] = self._linked_macs(deck, main, name, main_kind, peer, state, now)
@@ -1053,25 +1086,334 @@ class LinkService:
         return "local"
 
     def remote(self, name, body, *, query=False):
-        """A remote action on a Linked Mac: the request {"id": <16 hex>, "action", "body"} goes in the next ctl, sent at
-        once; waits ACTION_WAIT (QUERY_WAIT with `query`). Returns the result's body; raises DeckError(error, code)
-        for a refused one. On timeout an action returns {"ok": True, "queued": True, "request": id} and a query
-        raises DeckError("Mac Studio didn't answer in time. Try again.", "network")."""
-        raise NotImplementedError("LinkService.remote: P4")
+        """A remote action on a Linked Mac (§5.3): the request {"id": <16 hex>, "action", "body"} goes in the next ctl,
+        sent at once, and this waits ACTION_WAIT for its result (QUERY_WAIT with `query`). Returns the result's body;
+        raises DeckError(error, code) for a refused one, with the fresh plan or `retry_after` it carries. On timeout an
+        action answers {"queued": True, "request": <rq ref>} and stays in `link.requests` until its result comes or
+        REQUEST_TTL is over; a query raises "Mac Studio didn't answer in time. Try again." (`network`). While
+        `link.remote_actions` is false nothing is sent: "Can't reach Mac Studio." (`network`)."""
+        main = self.main_name() or words.THE_MAIN
+        if self.role != "linked" or not self._remote_ok():
+            raise DeckError(words.setting_waits(main) if name == "settings" else words.unreachable(main), "network")
+        body = deck_module.bounded(body)
+        key, now = os.urandom(8).hex(), self._uptime()
+        label, provider = self._account_named(body.get("id") if name != "link-borrow" else body.get("account"))
+        entry = {"action": name, "body": body, "at": now, "since": self.engine.clock(), "result": None,
+                 "done": threading.Event(), "waits": True,
+                 "text": words.asking(name, label=label, provider=provider or body.get("provider"),
+                                      everything=body.get("id") is None)}
+        with self._lock:
+            self._expire(now)
+            if sum(one["result"] is None for one in self.requests.values()) >= protocol.LIST_MAX:
+                raise DeckError(words.wait_for_answers(main), "busy")
+            self.requests[key] = entry
+        self.send_soon()
+        self.engine.bump()                      # `link.requests` lists it
+        entry["done"].wait(protocol.QUERY_WAIT if query else protocol.ACTION_WAIT)
+        with self._lock:
+            entry["waits"] = False
+            result = entry["result"]
+            if result is not None or query:
+                self.requests.pop(key, None)
+        if result is None:
+            if query:
+                raise DeckError(words.no_answer(main), "network")
+            return {"queued": True, "request": protocol.short_ref("rq", key)}
+        return _outcome(result)
 
     def serve(self, name, body, via):
         """On the Main Mac: runs what the Linked Mac `via` asked for (`remote` there), as a click here would. What isn't in
-        protocol.REMOTE_ACTIONS is refused, and so is a setting every Mac keeps for itself."""
-        if name not in protocol.REMOTE_ACTIONS:
+        protocol.REMOTE_ACTIONS is refused, and so is a setting every Mac keeps for itself, and the dismissal or snooze
+        of an alert about what another Mac did (§5.3, §0A A18). `refresh` and `verify` of one account run at most every
+        READ_GAP for each Mac; one that comes sooner runs nothing and answers as if it had."""
+        if name not in protocol.REMOTE_ACTIONS or name == "link-borrow":     # a borrow goes to the moves (`_serve_one`)
             raise DeckError(words.do_this_on(self.name()), "unsupported")
         if name == "history":
-            return self.engine.history(body.get("id"), body.get("since"), body.get("limit") or 700)
+            limit = body.get("limit") if isinstance(body.get("limit"), int) and body["limit"] > 0 else HISTORY_FROM_AFAR
+            return self.engine.history(body.get("id"), body.get("since"), min(limit, HISTORY_FROM_AFAR))
         if name == "settings":
             patch = body.get("patch")
             if not isinstance(patch, dict) or LOCAL_SETTINGS & set(patch):
                 raise DeckError("These settings belong to each Mac.", "invalid")
             return self.engine.update_settings(patch)
+        if name in ("dismiss-alert", "snooze-alert") and self._about_a_mac(body.get("alert")):
+            raise DeckError(words.do_this_on(self.name()), "unsupported")
+        if name in ("refresh", "verify"):
+            key, now = (via, name, body.get("id") if isinstance(body.get("id"), str) else None), self._uptime()
+            with self._lock:
+                if now - self.reads.get(key, -READ_GAP) < READ_GAP:
+                    return {}
+                self.reads[key] = now
         return self.engine.action(name, {**body, "via": via})
+
+    def _about_a_mac(self, alert_id):
+        """Whether the alert with this id tells what another Mac did (notify.about_another_mac), looked up by its id
+        among all that are kept, not among the newest 50 that another Mac could push it out of (§5.3)."""
+        from ..notify import about_another_mac
+        return any(alert["id"] == alert_id and about_another_mac(alert)
+                   for alert in self.engine.store.alerts(include_dismissed=True, limit=1_000_000))
+
+    def _account_named(self, key):
+        """(label, app) of the account with the id `key` in this Mac's state: a row of its own, an Antigravity account,
+        or on a Linked Mac one of the deck's; (None, None) for any other."""
+        if not isinstance(key, str):
+            return None, None
+        row = self.engine.store.account(key)
+        if row is not None:
+            return row["label"], row["provider"]
+        agy = getattr(self.engine, "agy", None)
+        if agy is not None and agy.owns(key):
+            row = self.engine.store.agy_account(key)
+            return (row["label"], "antigravity") if row is not None else (None, "antigravity")
+        for one in (self.deck or {}).get("accounts") or () if self.role == "linked" else ():
+            if isinstance(one, dict) and one.get("id") == key:
+                return one.get("label"), one.get("provider")
+        return None, None
+
+    def _remote_ok(self):
+        """`link.remote_actions`: the Main Mac can be asked now (§5.3 point 1)."""
+        state, _heard = self._connection("linked", self.engine.clock())
+        return state in ("ok", "slowed") and self.fresh(self.store.meta("main"))
+
+    def _ttl(self):
+        """REQUEST_TTL, over a shared folder REQUEST_TTL_FOLDER (§5.4)."""
+        folder = getattr(self.carrier, "kind", None) == "folder"
+        return protocol.REQUEST_TTL_FOLDER if folder else protocol.REQUEST_TTL
+
+    def _expire(self, now):
+        """A Linked Mac forgets an open request LATE_FOR after REQUEST_TTL; one that has its result and that nobody waits
+        for goes. Under `_lock`."""
+        limit = self._ttl() + LATE_FOR
+        for key in [key for key, one in self.requests.items()
+                    if now - one["at"] > limit or one["result"] is not None and not one["waits"]]:
+            del self.requests[key]
+
+    def _open_requests(self, now=None):
+        """A Linked Mac's requests that its ctl lists: no result yet, at most REQUEST_TTL old (§5.3 point 2)."""
+        now, ttl = self._uptime() if now is None else now, self._ttl()
+        with self._lock:
+            return [{"id": key, "action": one["action"], "body": one["body"]} for key, one in self.requests.items()
+                    if one["result"] is None and now - one["at"] <= ttl]
+
+    def _asked_of_main(self):
+        """`link.requests` (§8.1): what this Linked Mac asked and has no answer for, `late` after REQUEST_TTL."""
+        now, ttl = self._uptime(), self._ttl()
+        with self._lock:
+            self._expire(now)
+            return [{"ref": protocol.short_ref("rq", key), "text": one["text"], "since": one["since"],
+                     "late": now - one["at"] > ttl} for key, one in self.requests.items() if one["result"] is None]
+
+    def _results(self, sender, results):
+        """A Linked Mac takes the results in a fresh ctl of the Main Mac (§5.3 point 4): each wakes the request that
+        waits for it. One that nobody waits for any more goes, and a failure is said in a notice. While a request is
+        still open, every ctl of the Main Mac is answered at once, so the request comes again with a fresh echo."""
+        late = []
+        with self._lock:
+            for result in results:
+                entry = self.requests.get(result["id"])
+                if entry is None or entry["result"] is not None:
+                    continue
+                entry["result"] = result
+                entry["done"].set()
+                if not entry["waits"]:
+                    del self.requests[result["id"]]
+                    late.append((entry, result))
+            still = any(one["result"] is None for one in self.requests.values())
+        for entry, result in late:
+            if not result["ok"]:
+                self.engine.notice(words.not_finished(self.main_name() or words.THE_MAIN, entry["text"],
+                                                      result.get("error") or words.failed_there(words.THE_MAIN)),
+                                   "warning")
+        if still:
+            self.owed.add(sender)
+            self._kick.set()
+
+    def _requests(self, mac, listed):
+        """The Main Mac takes the requests in a fresh ctl of Linked Mac `mac` (§5.3 point 3): the results that ctl no
+        longer lists go; a request it hasn't taken in REQUEST_MEMORY waits to run once, in order, when the ctl is
+        recent. One in a ctl with an older echo is neither run nor refused: that Mac is sent a ctl at once, which it
+        answers with the request again. One whose result is kept here is answered with a ctl at once too: the last one
+        that carried it may be lost."""
+        ids, now = {one["id"] for one in listed}, self._uptime()
+        recent = bool(listed) and self.recent(mac)
+        with self._lock:
+            if mac in self.results:
+                self.results[mac] = {key: kept for key, kept in self.results[mac].items() if key in ids}
+                if self.results[mac]:
+                    self.owed.add(mac)
+                    self._kick.set()
+            for key in [key for key, at in self.served.items() if now - at > protocol.REQUEST_MEMORY]:
+                del self.served[key]
+            if not listed:
+                return
+            if not recent:
+                self.owed.add(mac)
+                self._kick.set()
+                return
+            for one in listed:
+                if (mac, one["id"]) not in self.served:
+                    self.served[mac, one["id"]] = now
+                    self.asked.append((mac, one))
+
+    def _run_asked(self):
+        """What a fresh ctl asked runs on `ad2-link-act`, started at the first request; inline where the engine is."""
+        if not self.asked:
+            return
+        if getattr(self.engine, "inline", False):
+            self._serve_all()
+            return
+        with self._lock:
+            if self._stopping.is_set():
+                return
+            if self._act is None or not self._act.is_alive():
+                self._act = threading.Thread(target=self._acting, name="ad2-link-act", daemon=True)
+                self._act.start()
+        self._act_wake.set()
+
+    def _acting(self):
+        """`ad2-link-act`: runs each request once, in order, as a click on this Mac would (§5.3 point 3)."""
+        while not self._stopping.is_set():
+            self._act_wake.wait(protocol.DECK_GAP)
+            self._act_wake.clear()
+            if not self._stopping.is_set():
+                try:
+                    self._serve_all()
+                except Exception as exc:
+                    diagnostics.log_exception("link.act_failed", exc)
+
+    def _serve_all(self):
+        while True:
+            with self._lock:
+                if not self.asked:
+                    return
+                mac, request = self.asked.popleft()
+            self._serve_one(mac, request)
+
+    def _serve_one(self, mac, request):
+        """One request of Linked Mac `mac`: its result goes into that Mac's next ctl, sent at once, and a line in the
+        history says what it changed, with that Mac's name. A borrow is handed to the moves (Moves.lend): its result
+        follows when the sign-in is sent or the lend refused (`_lent`); one that meets an unread answer or another
+        move (`later`) runs again with that Mac's next fresh ctl."""
+        key, name, body = request["id"], request["action"], request["body"]
+        peer = self.store.peer(mac)
+        if peer is None or peer["removed"] is not None:
+            return
+        who = peer["name"]
+        label, provider = self._account_named(body.get("account") if name == "link-borrow" else body.get("id"))
+        text = words.asking(name, label=label, provider=provider or body.get("provider"),
+                            everything=body.get("id") is None)
+        try:
+            if name == "link-borrow":
+                if body.get("provider") not in protocol.LINK_PROVIDERS:
+                    raise DeckError("Choose Claude Code or Codex.", "invalid")
+                said = self.moves.lend(mac, body)
+                if said.get("later"):
+                    with self._lock:
+                        self.served.pop((mac, key), None)
+                    return
+                if "refused" in said:
+                    raise DeckError(said["refused"], "busy")
+                with self._lock:
+                    self.lending[mac, key] = said["move"]
+                self._kick.set()
+                return
+            result = {"id": key, "ok": True, "body": self.serve(name, body, mac) or {}}
+        except DeckError as exc:
+            extra = {"plan": exc.plan} if isinstance(exc.plan, dict) else {}
+            if isinstance(exc.retry_after, (int, float)) and not isinstance(exc.retry_after, bool):
+                extra["retry_after"] = exc.retry_after
+            result = {"id": key, "ok": False, "error": str(exc), "code": exc.code, "body": extra}
+        except Exception as exc:
+            diagnostics.log_exception("link.request_failed", exc, action=name)
+            result = {"id": key, "ok": False, "error": words.failed_there(self.name()), "code": "internal"}
+        if name not in UNTOLD and (result["ok"] or result.get("code") not in NOTHING_DONE):
+            if not result["ok"]:
+                self.engine.store.event("link", words.not_finished(who, text, result["error"]))
+            elif name == "remove":              # told once it is done (`_removed`)
+                with self._lock:
+                    self.removing[body.get("id")] = who, label, provider, self._uptime()
+                self._kick.set()
+            else:
+                self.engine.store.event("link", words.did(name, who, label=label, provider=provider,
+                                                          new=body.get("label"), excluded=body.get("excluded")))
+                if name == "switch" and body.get("remember_idle") is True:
+                    self.engine.store.event("link", words.idle_off(who))
+        self._answer(mac, result)
+
+    def _removed(self):
+        """The Main Mac: a removal from afar that is done is told here (§5.3, §0A A18, A25 point 4): its history line,
+        and the alert `removed_afar` with the app, the name of the Mac that asked and the label, and no account, as the
+        row is gone. One that isn't done after REMOVAL_WAIT failed, and its job's report says so."""
+        now = self._uptime()
+        with self._lock:
+            watched = list(self.removing.items())
+        for key, (who, label, provider, at) in watched:
+            gone = self._account_named(key)[0] is None
+            if not gone and now - at < REMOVAL_WAIT:
+                continue
+            with self._lock:
+                self.removing.pop(key, None)
+            if gone:
+                self.engine.store.event("link", words.did("remove", who, label=label))
+                self.alert("removed_afar", provider=provider or "claude_cli", mac=who, label=label or words.AN_ACCOUNT)
+
+    def _lent(self):
+        """The Main Mac: the borrows handed to the moves whose outcome is known now get their results (§5.3 point 3)."""
+        with self._lock:
+            lending = list(self.lending.items())
+        for (mac, key), move in lending:
+            said = self.moves.lend_result(move)
+            if said is None:
+                continue
+            with self._lock:
+                self.lending.pop((mac, key), None)
+            if "move" in said:
+                known = self.store.move(move) or {}
+                label, _app = self._account_named(known.get("main_id") or "")
+                peer = self.store.peer(mac)
+                self.engine.store.event("link", words.did("link-borrow", peer["name"] if peer else words.ANOTHER_MAC,
+                                                          label=label))
+                self._answer(mac, {"id": key, "ok": True, "body": {"move": protocol.short_ref("mv", move)}})
+            else:
+                self._answer(mac, {"id": key, "ok": False, "error": said.get("refused") or words.failed_there(
+                    self.name()), "code": "busy"})
+
+    def _answer(self, mac, result):
+        """A result for Linked Mac `mac`, kept until its ctl no longer lists the request (§5.3 point 4). It is cut to what
+        a note may hold; one too large for a note is a failure. A deck follows it at once (§5.1)."""
+        ok = bool(result["ok"])                 # every key of protocol.RESULT, null where it has nothing to say
+        result = {"id": result["id"], "ok": ok, "body": deck_module.bounded(result.get("body") or {}),
+                  "error": None if ok else protocol.printable(result.get("error") or "", protocol.MESSAGE_MAX,
+                                                              words.failed_there(self.name())),
+                  "code": None if ok else protocol.printable(result.get("code") or "invalid", protocol.TEXT_MAX,
+                                                             "invalid")}
+        try:
+            sizes = _sizes(result)
+        except ValueError:                      # a number JSON can't carry: the result can't go as it is
+            sizes = RESULT_BYTES + 1, RESULT_BYTES + 1
+        if sizes[0] > RESULT_BYTES or sizes[1] > RESULT_BYTES * 8:
+            result = {"id": result["id"], "ok": False, "body": {}, "error": words.TOO_LARGE, "code": "invalid"}
+            sizes = _sizes(result)
+        with self._lock:
+            kept = self.results.setdefault(mac, {})
+            kept[result["id"]] = result, sizes
+            while len(kept) > protocol.LIST_MAX:
+                kept.pop(next(iter(kept)))
+        self.decks.pop(mac, None)
+        self.owed.add(mac)
+        self._kick.set()
+
+    def _results_for(self, mac):
+        """The results that go in this ctl to `mac`, oldest first, while they fit RESULTS_BYTES; the rest go next time."""
+        found, room = [], [RESULTS_BYTES, RESULTS_BYTES * 8]
+        with self._lock:
+            kept = list((self.results.get(mac) or {}).values())
+        for result, (packed, plain) in kept:
+            if packed > room[0] or plain > room[1]:
+                break
+            found.append(result)
+            room = [room[0] - packed, room[1] - plain]
+        return found
 
     def action(self, name, body):
         """A `link-*` action (contract.ACTIONS, bodies in §8.3) on this Mac; its answer as `Engine.action` returns it.
@@ -1094,6 +1436,24 @@ class LinkService:
         if handler is None:
             raise NotImplementedError(f"LinkService: {name} (P4)")
         return handler(body)
+
+    def _link_borrow(self, body):
+        """Switch on an account of the Main Mac in this Linked Mac's own view, or Try Again (`again`) (§6.3, §7.2): a
+        request to the Main Mac, which lends (Moves.lend). Answers {"move": <mv ref>} once the sign-in is on its way,
+        or {"queued", "request"} while the Main Mac is still at it. `account` and `swap_for` are ids of this Mac's
+        state; the Main Mac is asked by its own. Without `account` it picks one (§7.2)."""
+        provider = body.get("provider")
+        if provider not in protocol.LINK_PROVIDERS:
+            raise DeckError("Choose Claude Code or Codex.", "invalid")
+        theirs = {mine: key for key, mine in deck_module.state_ids(self.engine, self.deck).items()}
+        request = {"provider": provider, **({"again": True} if body.get("again") is True else {})}
+        for name in ("account", "swap_for"):
+            if body.get(name) is not None:
+                if body[name] not in theirs:
+                    raise DeckError("That account no longer exists.", "not_found")
+                request[name] = theirs[body[name]]
+        self.moves_say("asked", None, provider, by_itself=False)
+        return self.remote("link-borrow", request)
 
     def _link_accept(self, body):
         """Use It Here on accounts another Mac brought (§0A A18 point 1 d, A21, A23): each is an account like any other
@@ -1496,7 +1856,7 @@ class LinkService:
             return True
         idle_s = idle.seconds_since_input()
         return (self._watching() or bool(self.store.moves(open_only=True)) or self.store.meta("main") not in self.greeted
-                or (idle_s is not None and idle_s <= protocol.ACTIVE_HOLD))
+                or bool(self._open_requests()) or (idle_s is not None and idle_s <= protocol.ACTIVE_HOLD))
 
     def _pause(self, seconds, *, hard=False):
         """Waits `seconds`, less when something asks for the carrier at once (`_wake`). A `hard` pause, a backoff, ends
@@ -1588,6 +1948,10 @@ class LinkService:
             if not self.keyring.settled(self.store):
                 self.raise_ledger()
                 self.unsent = True
+            if self.role == "main" and self.lending:
+                self._lent()
+            if self.role == "main" and self.removing:
+                self._removed()
             now, everyone, sent = self._uptime(), self.unsent, False
             self.unsent = False                 # first: what is asked for on the way goes out next time
             try:
@@ -1656,6 +2020,8 @@ class LinkService:
         key = crypto.direction_key(identity, peer["x25519"], group=group, sender=identity.mac, recipient=peer["mac"])
         pv = protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), (peer["pv_min"], peer["pv_max"]))
         base = protocol.base(mac=identity.mac, name=self.name(), app=__version__, pv=pv or protocol.PV_MAX)
+        if safe_mode():                         # an honest sender never sends what the receiver drops (§4.3)
+            protocol.check(slot, copy.deepcopy({**base, **payload}))
         note = crypto.seal_note(identity, key, group=group, recipient=peer["mac"], slot=protocol.SLOT_NUMBERS[slot],
                                 seq=number, payload={**base, **payload})
         self._count()
@@ -1672,10 +2038,11 @@ class LinkService:
         if self.role == "main":
             before = self.decks.get(mac)
             payload.update(accounts=moves.accounts_for(mac), recall=moves.recalls(mac), removed=peer["removed"] is not None,
-                           deck_seq=deck_number if deck_number is not None else before[1] if before else 0)
+                           deck_seq=deck_number if deck_number is not None else before[1] if before else 0,
+                           results=self._results_for(mac) if peer["removed"] is None else [])
         else:
             payload.update(holdings=moves.holdings(), unlinked=self.unlinked, readings=self._readings(),
-                           needs=max(0, int(self.needs or 0)), review=self._review())
+                           needs=max(0, int(self.needs or 0)), review=self._review(), requests=self._open_requests())
         return payload
 
     def _readings(self):
@@ -1719,6 +2086,7 @@ class LinkService:
             self.dropped = [*self.dropped[-(DROPPED_KEPT - 1):], reason]
             if reason != "seq":                 # a repeated note is the carrier's way, not news
                 diagnostics.log("link.note_dropped", reason=reason, slot=item.slot)
+        self._run_asked()
 
     def _take(self, item):
         """A fetched note, by the steps of §4.3 and in their order. A LinkCryptoError or ProtocolError drops it."""
@@ -1793,8 +2161,10 @@ class LinkService:
             self.said[sender] = note["holdings"]
             self.readings.update({(sender, one["main_id"]): one for one in note.get("readings", [])})
             self.moves.on_holdings(sender, note["holdings"])
+            self._requests(sender, note.get("requests", []))
         else:
             self.moves.on_accounts(note.get("accounts", []))
+            self._results(sender, note.get("results", []))
             self.moves.on_recall(note.get("recall", []))
         self.engine.bump()
 
@@ -1873,11 +2243,11 @@ class LinkService:
         self._moves_call("left", mac, note["holdings"], note["answers"])
         self.engine.bump()
 
-    def moves_say(self, name, otherwise, *args):
+    def moves_say(self, name, otherwise, *args, **keys):
         """What Moves says when asked `name` (codex_held, silent) for the deck; `otherwise` where the moves can't say,
         as with the rig's stand-ins for them, which make no rows."""
         try:
-            return getattr(self.moves, name)(*args)
+            return getattr(self.moves, name)(*args, **keys)
         except (AttributeError, NotImplementedError):
             return otherwise
 
@@ -1968,6 +2338,24 @@ class LinkService:
 
 
 CARRIER_KINDS = ("relay", "folder")
+
+
+def _outcome(result):
+    """What a request's result says, as the local answer would (§5.3 point 4): its body, or its DeckError with the fresh
+    plan (`confirm_required`, `needs_reconfirm`) and `retry_after` it carries."""
+    body = result.get("body") if isinstance(result.get("body"), dict) else {}
+    if result["ok"]:
+        return body
+    wait = body.get("retry_after")
+    raise DeckError(result.get("error") or words.failed_there(words.THE_MAIN), result.get("code") or "invalid",
+                    wait if isinstance(wait, (int, float)) and not isinstance(wait, bool) else None,
+                    plan=body.get("plan") if isinstance(body.get("plan"), dict) else None)
+
+
+def _sizes(result):
+    """(compressed, plain) bytes of a result as JSON: what it adds to a note."""
+    plain = json.dumps(result, separators=(",", ":"), allow_nan=False, default=str).encode("utf-8")
+    return len(zlib.compress(plain, 6)), len(plain)
 
 
 def _between_macs(move):

@@ -202,6 +202,72 @@ def accepted(email, mac):
     return f"Accepted {email or 'an account'}, which {mac or 'another Mac'} added."
 
 
+# ---- requests from afar (§5.3, §8.1 `requests`, §4.9) ----
+# What a Linked Mac asked of the Main Mac, as `link.requests` says it there while no answer has come.
+ASKING = {"switch-plan": "Plan a switch to {label}", "switch": "Switch {app} to {label}", "cancel": "Stop what runs",
+          "refresh": "Check {label}", "rename": "Rename {label}", "reorder": "Change the order of the accounts",
+          "remove-plan": "Plan the removal of {label}", "remove": "Remove {label}",
+          "cli-exclude": "Change whether auto-switch uses {label}", "cli-undo": "Switch the terminals back",
+          "hide-stopped": "Hide the stopped sessions", "reset-plan": "Plan a limit reset for {label}",
+          "use-reset": "Use a limit reset for {label}", "dismiss-alert": "Dismiss an alert",
+          "snooze-alert": "Snooze an alert", "dismiss": "Dismiss a message", "dismiss-report": "Dismiss the report",
+          "recover": "Finish the interrupted switch", "verify": "Check the sign-in of {label}",
+          "stop-consumer": "Stop a Codex session", "quit-claude": "Quit Claude", "settings": "Change settings",
+          "history": "Show the history of {label}", "link-borrow": "Use {label} here"}
+# The Main Mac's history line once a request from afar has changed something (§4.9): the Mac that asked comes first.
+DID = {"switch": "{mac} switched {app} to {label}.", "cancel": "{mac} stopped what was running.",
+       "rename": "{mac} renamed {label} to {new}.", "reorder": "{mac} changed the order of the accounts.",
+       "remove": "{mac} removed {label}.", "cli-undo": "{mac} asked to switch the terminals back.",
+       "hide-stopped": "{mac} hid the stopped sessions.", "use-reset": "{mac} used a limit reset for {label}.",
+       "dismiss-alert": "{mac} dismissed an alert.", "snooze-alert": "{mac} snoozed an alert.",
+       "dismiss": "{mac} dismissed a message.", "dismiss-report": "{mac} dismissed the report.",
+       "recover": "{mac} finished the interrupted switch.", "stop-consumer": "{mac} stopped a Codex session.",
+       "quit-claude": "{mac} quit Claude.", "settings": "{mac} changed settings.", "link-borrow": "{mac} borrowed {label}."}
+
+
+def asking(action, *, label=None, provider=None, everything=False):
+    """`link.requests[].text`: "Switch terminals to Work". `everything`: a refresh of every account."""
+    if action == "refresh" and everything:
+        return "Check every account"
+    if action == "switch" and provider == "claude_cli":
+        return f"Switch terminals to {label or 'another account'}"
+    if action == "link-borrow" and label is None:
+        return f"Use a {alerts.APP_NAMES.get(provider, 'Claude Code')} account here"
+    return ASKING.get(action, "Do something").format(label=label or "an account",
+                                                    app=alerts.APP_NAMES.get(provider, "the app"))
+
+
+def did(action, mac, *, label=None, provider=None, new=None, excluded=None):
+    """The history line of a request from afar that changed something: "MacBook Pro switched Claude Code to Work."."""
+    if action == "cli-exclude":
+        return (f"{mac} left {label or 'an account'} out of auto-switch." if excluded else
+                f"{mac} let auto-switch use {label or 'an account'} again.")
+    return DID.get(action, "{mac} changed something.").format(mac=mac, label=label or "an account", new=new or "a new name",
+                                                              app=alerts.APP_NAMES.get(provider, "an app"))
+
+
+def not_finished(mac, text, error):
+    """The history line of a request from afar that failed after it may have changed something (§5.3)."""
+    return f"{mac}’s request “{text}” didn’t finish: {error}"
+
+
+def idle_off(mac):
+    """The second history line of a `switch` with `remember_idle` from afar (§4.9, §5.3)."""
+    return f"{mac} turned off “Ask before switching when Claude is idle”."
+
+
+def wait_for_answers(main):
+    """A Linked Mac that has LIST_MAX requests open."""
+    return f"Wait until {main} has answered what you asked."
+
+
+TOO_LARGE = "The answer was too large to send. Try again with less."
+
+
+def failed_there(main):
+    return f"Something went wrong on {main}. Try again."
+
+
 # ---- the merge plan (§7.4) ----
 
 def merge_row(outcome, label, provider, main, *, waits=None):
