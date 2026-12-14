@@ -32,8 +32,8 @@ KINDS = {
     "self_protect": "bad", "stuck": "bad", "damaged": "bad", "health": "bad",
     "link_down": "warn", "link_version": "warn", "signed_out": "warn", "signins_end": "warn", "reconfirm": "warn",
     "runway": "warn", "stopped": "warn", "outage": "warn", "stale": "warn", "agy_missing": "warn", "agy_store": "warn",
-    "service": "warn", "link_keys": "warn", "relay_lost": "warn", "claimed": "warn", "unusable": "warn",
-    "keeping": "warn", "move_unknown": "warn", "mac_quiet": "warn", "job_failed": "warn",
+    "service": "warn", "link_keys": "warn", "relay_lost": "warn", "claimed": "warn", "added": "warn",
+    "unusable": "warn", "keeping": "warn", "move_unknown": "warn", "mac_quiet": "warn", "job_failed": "warn",
     "switching": "wait", "adding": "wait", "job": "wait", "request": "wait", "delivery": "wait",
     "use_it": "info", "suggest_switch": "info", "paused": "info", "degraded": "info", "read_only": "info",
     "pc_import": "info", "link_review": "info", "recall": "info", "by_hand": "info", "swap": "info", "restored": "info",
@@ -67,11 +67,13 @@ BUTTONS = {
     "give_back": (("action", "link-give-back"),), "open_settings": (("pane", "macs"),),
     "relay_again": (("sheet", "link-setup"),), "stop": (("sheet", "link-stop"),),
     "use_here": (("sheet", "link-copy-use"),), "join": (("sheet", "link-join"),),
+    "accept": (("action", "link-accept"),), "remove": (("sheet", "remove"),),
 }
 SHEETS = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "sheet"}))
 PANES = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "pane"}))
 # The one blue button of the whole list is the first of these: the kinds whose button puts the thing right at once, or
-# is the only way on. Not `copied`, which has two: the riskier one must not be the one that is lit (SPEC §0A A15).
+# is the only way on. Not `copied` nor `added`: each has two ways on, and the riskier must not be the one that is lit
+# (SPEC §0A A15, A18).
 BLUE = {"recover": "recover", "all_out": "use_reset", "link_down": "try_again", "link_version": "update",
         "signins_end": "renew"}
 
@@ -173,6 +175,11 @@ class _View:
     def mac(self, value):
         """A Mac's name; the state may say its `ref` instead."""
         return next((mac["name"] for mac in self.macs if mac.get("ref") == value), _text(value))
+
+    def linked_mac(self, value):
+        """The name of a Mac of the link, by its `ref` or its name; None for one the link doesn't have (any more)."""
+        return next((mac["name"] for mac in self.macs if value is not None and value in (mac.get("ref"), mac["name"])),
+                    None)
 
     def banner(self, kind):
         return next((b for b in self.banners if b.get("kind") == kind), {})
@@ -717,6 +724,23 @@ def _mac_of(alert, view):
     return next((mac for mac in view.others if label and label in _holds(mac, view)), None)
 
 
+def _added(view):
+    """Accounts that a Linked Mac brought, which this Mac doesn't use until the owner accepts them here (SPEC §0A A18
+    point 1). One item for each, by its e-mail, what the proof showed: the label is the other Mac's word. So the owner
+    decides about each, and a Mac in the wrong hands can't slip an account in beside one the owner knows, under one
+    button. Not on a Linked Mac: the deck's accounts are the Main Mac's business, and only the Main Mac accepts."""
+    for account in view.accounts if not view.linked else ():
+        brought, app = account.get("brought"), _app(account.get("provider"))
+        if not isinstance(brought, dict) or brought.get("accepted") is True or app is None:
+            continue
+        key = account["id"]
+        yield _item("added", {"mac": view.linked_mac(brought.get("mac")), "email": _text(account.get("email")),
+                              "label": account["label"], "main": view.me, "at": _num(brought.get("at"))},
+                    key=f"added:{app}:{key}", provider=app, account=key,
+                    actions=[_button("accept", "action", "link-accept", "there", provider=app, ids=[key]),
+                             _button("remove", "sheet", "remove", "there", provider=app, id=key)])
+
+
 def _linking(view):
     """What linking does with a new Mac's own sign-ins waits until someone confirms it, which only that Mac can (SPEC
     §0A A8); the Main Mac says where. `linked` ends with the `join` block, ten minutes after the code."""
@@ -868,7 +892,7 @@ def _from_the_deck(view):
 
 # ---- the list ----
 
-OF_THE_LINK = (_versions, _moves, _quiet_macs, _linking, _link_news)
+OF_THE_LINK = (_versions, _moves, _quiet_macs, _linking, _added, _link_news)
 SOURCES = (_recover, _all_out, _report, _standing, _itself, _signed_out, _signins_end, _job, _runway, _stopped,
            _incidents, _stale, _agy, _adding, _tips, _pc_import, _notices) + OF_THE_LINK
 JOINED = (_link_down, _versions, _asked, _link_news, _open_here, _from_the_deck)

@@ -18,11 +18,13 @@ HOUR, DAY = 3600, 86400
 STUDIO, BOOK, AIR = "Mac Studio", "MacBook Pro", "MacBook Air"
 REFS = {STUDIO: "mac_5d0001", BOOK: "mac_b00002", AIR: "mac_a10003"}
 BLUE = {"recover", "all_out", "link_down", "link_version", "signins_end"}        # whose button may be the blue one
+AWAITED = ("link-accept",)                  # an action the service gets with SPEC §0A A18; until then contract.py's
 # (app, account) of the items `every_item` lists, by key or kind; both are None for the rest.
 ABOUT = {
     ("claude_cli", None): "all_out runway stopped outage degraded stale unusable delivery by_hand swap",
     ("claude_cli", "alpha"): "keeping recall adding:claude_cli",
     ("claude_cli", "beta"): "signed_out:claude_cli signins_end move_unknown job_failed job use_it",
+    ("codex", "delta"): "added",
     ("claude", None): "recover:claude adding:claude", ("claude", "alpha"): "signed_out:claude",
     ("claude", "beta"): "switch_failed reconfirm switching suggest_switch switched",
     ("antigravity", None): "recover:antigravity agy_missing agy_store adding:antigravity",
@@ -66,6 +68,12 @@ def on_a_copy(**args):
     return {**linked("linked"), "role": "standalone", "this_mac": {"name": AIR, "ref": None}, "main": None, "macs": [],
             "view": {"ref": None, "name": AIR, "this": True, "role": "standalone"}, "remote_actions": False,
             "connection": {"state": "copied", "heard_at": None}, "notice": [told("copied", mac=BOOK, **args)]}
+
+
+def brought(label, provider="claude_cli", *, by=BOOK, accepted=False, **parts):
+    """An account that a Linked Mac brought to the Main Mac, with the e-mail its proof showed (SPEC §0A A18 1)."""
+    return account(label, provider, **{"email": f"{label.lower()}@example.test",
+                                       "brought": {"mac": REFS[by], "at": NOW - HOUR, "accepted": accepted}, **parts})
 
 
 def told(kind, *actions, provider=None, account=None, **args):
@@ -255,6 +263,11 @@ def every_item():
          # Its alert, which any Mac can dismiss, was only the notification.
          state(alpha, beta, alerts=[alert("link", title=f"{BOOK} says it has Beta", window="claimed", dismissed=True)],
                link=linked("main", notice=[told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Beta"])]))),
+        ("added", "added:codex:delta",
+         {"mac": BOOK, "email": "delta@example.test", "label": "Delta", "main": STUDIO, "at": NOW - HOUR},
+         [press("accept", "action", "link-accept", "there", provider="codex", ids=["delta"]),
+          press("remove", "sheet", "remove", "there", provider="codex", id="delta")],
+         state(alpha, beta, brought("Delta", "codex"), link=linked("main"))),
         ("unusable", "unusable:claude_cli:mac_b00002",
          {"from": STUDIO, "to": BOOK, "label": "Beta", "text": "About unusable."},
          [press("try_again", "action", "link-lend-again", "there", mac="mac_b00002", provider="claude_cli")],
@@ -376,7 +389,8 @@ class NeedsTests(unittest.TestCase):
     def checked(self, block):
         """The list, after the contract had its say."""
         found = contract._Report()
-        contract._check_needs(block, found)
+        with mock.patch.object(contract, "ACTIONS", (*contract.ACTIONS, *AWAITED)):
+            contract._check_needs(block, found)
         self.assertEqual(found.items, [])
         self.assertLessEqual(len(self.blue(block)), 1)
         json.dumps(block, allow_nan=False)
@@ -409,7 +423,7 @@ class NeedsTests(unittest.TestCase):
                         self.assertIn(button["name"], REMOTE_ACTIONS)
         self.assertEqual({kind for kind, *_ in every_item()}, set(needs.KINDS))
         actions = {name for does in needs.BUTTONS.values() for type_, name in does if type_ == "action"}
-        self.assertLessEqual(actions, set(contract.ACTIONS))
+        self.assertLessEqual(actions - set(contract.ACTIONS), set(AWAITED))
 
     def test_the_order_the_count_and_the_one_blue_button(self):
         accounts = [account("Alpha", "claude", active=True), account("Beta", "claude"), account("Gamma"),
@@ -538,6 +552,16 @@ class NeedsTests(unittest.TestCase):
                 ([], checks(failed="cc.signed_out", link=linked("linked"))),
                 (["copied"], checks(alpha, failed="cc.signed_out", link=on_a_copy())),
                 (["copied", "health"], checks(alpha, failed="vault", link=on_a_copy())),
+                # An account another Mac brought waits for the owner where it is: not once accepted, not on a Linked Mac
+                # (the deck's accounts are the Main Mac's), and on a copied Mac only `copied` speaks of the link.
+                (["added"], state(brought("Delta"), link=linked("main"))),
+                (["added"], state(brought("Delta", brought={"mac": REFS[BOOK]}), link=linked("main"))),
+                ([], state(brought("Delta", accepted=True), link=linked("main"))),
+                ([], state(account("Delta", brought=None), link=linked("main"))),
+                ([], state(brought("Delta"), link=linked("linked"))),
+                ([], state(brought("Delta", "hal"), link=linked("main"))),         # an app this build can't accept
+                (["added"], state(brought("Delta"))),                                  # a Mac whose link has ended
+                (["copied"], state(brought("Delta"), link=on_a_copy())),
                 (["damaged"], checks(failed="db", service={"db": {"quick_check": {"result": "damaged"}}})),
                 (["stuck"], checks(failed="service.ticks", service={"watchdog": {"state": "braked"}},
                                    alerts=[alert("service", title=title) for title in needs.TOLD_LIVE[:1]])),
@@ -667,6 +691,38 @@ class NeedsTests(unittest.TestCase):
             with self.subTest(kind, said=said):
                 (item,) = self.items(state(link=linked("linked", notice=[told(kind, **said)])))
                 self.assertEqual({name: item["args"][name] for name in args}, args)
+
+    def test_an_account_another_mac_brought_waits_for_the_owner_there(self):
+        """SPEC §0A A18 1: one item for each account, by the e-mail its proof showed; both buttons reach that account,
+        work only at the Main Mac, and neither is ever blue. Its neighbour `claimed` comes first."""
+        accounts = [account("Alpha", active=True), brought("Delta"), brought("Eta", "codex", by=AIR, email=None),
+                    brought("Iota", brought={"mac": "mac_9a0004", "at": None, "accepted": False}),
+                    brought("Kappa", accepted=True)]
+        claimed = told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Mu"])
+        given = state(*accounts, link=linked("main", macs=(BOOK, AIR), notice=[claimed]),
+                      terminal={"signin_due": [due("Alpha", DAY, "soon")]})
+        theirs = self.checked(needs.build(given, now=NOW))
+        self.assertEqual([item["key"] for item in theirs["items"]], [
+            "signins_end", f"claimed:{REFS[BOOK]}", "added:claude_cli:delta", "added:codex:eta", "added:claude_cli:iota"])
+        added = theirs["items"][2:]
+        # Whose it is, by its e-mail; the Mac that brought it, while the link has that Mac.
+        self.assertEqual([(item["args"]["mac"], item["args"]["email"], item["args"]["label"]) for item in added],
+                         [(BOOK, "delta@example.test", "Delta"), (AIR, None, "Eta"), (None, "iota@example.test", "Iota")])
+        for item in added:
+            accept, remove = item["actions"]
+            self.assertEqual((accept["args"], remove["args"]), ({"provider": item["provider"], "ids": [item["account"]]},
+                                                                {"provider": item["provider"], "id": item["account"]}))
+            self.assertEqual({button["where"] for button in item["actions"]}, {"there"})
+        self.assertEqual((theirs["count"], self.blue(theirs)), (5, ["signins_end"]))
+        # The Main Mac's list on a Linked Mac, also on the one that brought them: there, as they are, drawn off.
+        for parts in ({}, {"connection": {"state": "offline", "heard_at": NOW - HOUR}, "remote_actions": False}):
+            block = self.join(theirs, **parts)
+            self.assertEqual([item for item in block["items"] if item["kind"] == "added"], added)
+        # Without a Mac it names none, also not one whose own `ref` isn't known: it never blames the wrong Mac.
+        nameless = linked("main")
+        nameless["macs"][0]["ref"] = None
+        (item,) = self.items(state(brought("Delta", brought={"mac": None, "at": NOW, "accepted": False}), link=nameless))
+        self.assertIsNone(item["args"]["mac"])
 
     def test_a_mac_that_is_silent_for_days_while_it_holds_an_account(self):
         alerted = alert("link", title=f"{AIR} hasn't been heard from in 3 days", window="mac_quiet")
