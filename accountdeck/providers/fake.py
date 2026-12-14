@@ -338,15 +338,26 @@ class AuthorityFault(AssertionError):
 @dataclass(eq=False)
 class SignIn:
     """One sign-in at a provider, and every login renewed from it. Only the refresh token of login number `newest` still
-    works, and none once the provider `ended` the sign-in (why, in a few words)."""
+    works, and none once the provider `ended` the sign-in (why, in a few words). `stray` is the number of a login that
+    AccountDeck never got, so that it can't have lost it: its answer reached nobody, or a session keeps it."""
     number: int
     provider: str               # "claude_cli" | "codex"
     identity: str
     email: str
     org: str
     ends: float                 # when it can no longer be renewed
+    clock: object
     newest: int = 0
     ended: str | None = None
+    stray: int | None = None
+
+    @property
+    def account(self):
+        return self.provider, self.identity
+
+    def works(self, login):
+        """Whether login number `login` could still get a new access token."""
+        return login == self.newest and self.ended is None and self.clock() < self.ends
 
     def __str__(self):
         app = "Codex" if self.provider == "codex" else "Claude Code"
@@ -368,6 +379,10 @@ class NoLogin(Exception):
             return ProviderError("network", detail="network", meta={"class": "network", "unsent": True})
         if self.step == "rejected":
             return ProviderError("rate_limited", http=429, meta={"status": 429, "class": "429", "unsent": False})
+        if self.step in TokenAuthority.BUSY:
+            status = int(self.step[:3])
+            return ProviderError(classify_http(TOKEN_URL, status), http=status, meta={
+                "status": status, "class": "5xx", "unsent": False})
         words = "account_on_hold" if self.step == "on_hold" else self.words or "Refresh token not found or invalid"
         return ProviderError("network", http=400, detail="invalid_grant", meta={
             "status": 400, "class": "4xx", "unsent": False, "error_type": "invalid_grant", "error_description": words})
@@ -378,7 +393,7 @@ class NoLogin(Exception):
             return ProviderError("network", detail="timeout", meta={"class": "timeout"})
         if self.step == "unreachable":
             return ProviderError("network", detail="offline", meta={"class": "network", "unstarted": True})
-        if self.step == "rejected":
+        if self.step == "rejected" or self.step in TokenAuthority.BUSY:
             return ProviderError("codex", detail="-32603", meta={"class": "other", "rpc_code": -32603})
         return ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
 
@@ -402,13 +417,21 @@ class TokenAuthority:
         refused      the sign-in is refused there, though it still works: check 1 of SPEC §12 failing
         on_hold      the account is on hold
         rejected     another definite answer (429): the login is not used up
+        503, 529     a busy provider: the login is not used up
+        503 used up, 529 used up     ... and it is used up all the same: the new one reaches nobody
         unreachable  the request never leaves that Mac
         lost         it is lost on its way there: no answer, and the login is not used up
         timeout      the answer is lost on its way back: no answer, and the login is used up
+        slow         the answer takes `seconds`, for which the clock goes on (`wait`). When the caller doesn't wait that
+                     long it is a "timeout", and the new login is the caller's to have lost; a Codex helper waits
+        kept         a new access token and no new refresh token: the old login goes on working everywhere
 
     An answer that comes after a crash is the rig's: it crashes the Mac at the step "provider:answer" (`point`), when
     the login is used up and the new one has reached nobody."""
-    STEPS = ("refused", "on_hold", "rejected", "unreachable", "lost", "timeout")
+    BUSY = ("503", "529", "503 used up", "529 used up")
+    HARMLESS = ("refused", "on_hold", "rejected", "503", "529", "unreachable", "lost")      # the login stays as it was
+    WASTED = ("timeout", "503 used up", "529 used up")      # the login is used up, and nobody gets the new one
+    STEPS = (*HARMLESS, *WASTED, "slow", "kept")
     TOKEN = re.compile(r"made-up-refresh-[0-9a-f]{24}")
     _BASE64 = re.compile(r"[A-Za-z0-9+/]{80,}={0,2}")       # a transaction record keeps the files it changed so
 
@@ -422,6 +445,8 @@ class TokenAuthority:
         self.usage = {}             # identity -> what a usage read answers (else USAGE or RATES)
         self.copies = lambda sign_in: ()
         self.point = lambda mac, label: None        # the rig: AccountDeck there has come to this step
+        self.wait = lambda seconds: None            # ... and time passes while the provider is slow
+        self.excused = lambda mac: False            # ... and that Mac can't know yet what it has given away
         self._refresh, self._access, self._fingerprints = {}, {}, {}
         self._next, self._refusals = [], {}
 
@@ -433,7 +458,7 @@ class TokenAuthority:
             known = next((one for one in self.sign_ins if one.email == email and one.provider == provider), None)
             identity = identity or (known.identity if known else str(uuid.uuid4()))
             line = SignIn(len(self.sign_ins) + 1, provider, identity, email, known.org if known else str(uuid.uuid4()),
-                          self.clock() + lasts)
+                          self.clock() + lasts, self.clock)
             self.sign_ins.append(line)
             refresh, access, until = self._issue(line)
         if provider == "codex":
@@ -443,10 +468,11 @@ class TokenAuthority:
                                          "scopes": CLAUDE_SCOPES.split()}},
                       {"accountUuid": identity, "emailAddress": email, "organizationUuid": line.org})
 
-    def _issue(self, line):
-        line.newest += 1
+    def _issue(self, line, *, keep=None):
+        """(refresh token, access token, its end): the sign-in's next login, or with `keep` that refresh token again."""
+        line.newest += keep is None
         until = self.clock() + self.access[line.provider]
-        refresh, access = "made-up-refresh-" + secrets.token_hex(12), "made-up-access-" + secrets.token_hex(12)
+        refresh, access = keep or "made-up-refresh-" + secrets.token_hex(12), "made-up-access-" + secrets.token_hex(12)
         if line.provider == "codex":
             access = unsigned_jwt({AUTH_CLAIMS: {"chatgpt_account_id": line.identity, "chatgpt_plan_type": "plus"},
                                    "exp": int(until), "jti": access})
@@ -463,11 +489,11 @@ class TokenAuthority:
             "account_id": line.identity}}
 
     # ---- what a renewal answers ----
-    def next(self, step, *, mac=None, identity=None):
-        """The next renewal (from `mac`, of `identity`, or any) goes as `step` says."""
+    def next(self, step, *, mac=None, identity=None, seconds=0.0, times=1):
+        """The next renewal (from `mac`, of `identity`, or any) goes as `step` says, or the next `times` ones."""
         if step not in self.STEPS:
             raise ValueError(f"Unknown step {step!r}")
-        self._next.append((mac, identity, step))
+        self._next.extend([(mac, identity, step, seconds)] * times)
 
     def refuse(self, identity, mac, step="refused"):
         """From now on every renewal of `identity` from `mac` goes as `step` says; `accept` ends that."""
@@ -479,15 +505,15 @@ class TokenAuthority:
         self._refusals.pop((identity, mac), None)
 
     def _step(self, mac, line):
-        for index, (on, identity, step) in enumerate(self._next):
+        for index, (on, identity, step, seconds) in enumerate(self._next):
             if on in (None, mac) and identity in (None, line.identity):
                 del self._next[index]
-                return step
-        return self._refusals.get((line.identity, mac))
+                return step, seconds
+        return self._refusals.get((line.identity, mac)), 0.0
 
-    def renew(self, mac, token, *, by="AccountDeck"):
-        """A renewal asked for on `mac` by AccountDeck or a session: (SignIn, refresh token, access token, its end).
-        NoLogin when there is none."""
+    def renew(self, mac, token, *, by="AccountDeck", timeout=None):
+        """A renewal asked for on `mac` by AccountDeck or a session, which waits `timeout` seconds for the answer:
+        (SignIn, refresh token, access token, its end). NoLogin when there is none."""
         if by == "AccountDeck":
             self.point(mac, "provider:ask")
         with self.lock:
@@ -496,10 +522,13 @@ class TokenAuthority:
             line, login = self._refresh[token]
             use = {"at": self.clock(), "mac": mac, "by": by, "sign_in": line, "login": login, "result": None}
             self.uses.append(use)
-            step = self._step(mac, line)
-            if step not in (None, "timeout"):
+            step, seconds = self._step(mac, line)
+            if step in self.HARMLESS:
                 use["result"] = step
                 raise NoLogin(step)
+            impatient = step == "slow" and timeout is not None and seconds > timeout
+            if impatient:
+                step, seconds = "timeout", timeout
             if line.ended or self.clock() >= line.ends:
                 use["result"] = "ended"
                 raise NoLogin("ended", None if line.ended else "Refresh token expired")
@@ -510,19 +539,22 @@ class TokenAuthority:
                     line.ended = f"login {login} was used twice, the second time by {by} on {mac}"
                 # What a session remembers AccountDeck can't see. Any other copy it made, or let be made.
                 newer = [copy for copy in copies if copy.login > login and copy.kind != "memory"]
-                if newer and by == "AccountDeck":
+                if newer and by == "AccountDeck" and not self.excused(mac):
                     self._refuse(use, f"AccountDeck on {mac} used login {login} of {line}, though a newer one is kept",
                                  newer)
                 raise NoLogin("used up")
             use["result"] = step or "renewed"
             others = [copy for copy in copies if copy.mac != mac and copy.usable and copy.login == login]
-            if others:
+            if others and not self.excused(mac):
                 self._refuse(use, f"{by} on {mac} used login {login} of {line}, which another Mac holds too", others)
-            answer = (line, *self._issue(line))
+            answer = (line, *self._issue(line, keep=token if step == "kept" else None))
+            line.stray = None if impatient else line.newest
+        self.wait(seconds)
         if by == "AccountDeck":
             self.point(mac, "provider:answer")
-        if step == "timeout":
-            raise NoLogin("timeout")
+        if step in self.WASTED:
+            raise NoLogin(step)
+        line.stray = None
         return answer
 
     def renewed(self, mac, login, *, by):
@@ -558,11 +590,12 @@ class TokenAuthority:
             meta = {"status": 200, "class": "2xx", "unsent": False}
             if (method, url) == ("POST", TOKEN_URL):
                 try:
-                    line, refresh, access, until = self.renew(mac, json_body["refresh_token"])
+                    line, refresh, access, until = self.renew(mac, json_body["refresh_token"], timeout=timeout)
                 except NoLogin as exc:
                     raise exc.claude() from None
-                return {"access_token": access, "refresh_token": refresh, "expires_in": until - self.clock(),
-                        "refresh_token_expires_in": line.ends - self.clock(), "scope": CLAUDE_SCOPES}, meta
+                return {"access_token": access, "expires_in": until - self.clock(), "scope": CLAUDE_SCOPES,
+                        "refresh_token_expires_in": line.ends - self.clock(),
+                        **({} if refresh == json_body["refresh_token"] else {"refresh_token": refresh})}, meta
             line = self.admit(mac, token)
             if line is None:
                 raise ProviderError(classify_http(url, 401), http=401, meta={"status": 401, "class": "4xx"})
@@ -590,11 +623,6 @@ class TokenAuthority:
             except (binascii.Error, ValueError):
                 pass
         return [self._refresh[token] for one in texts for token in self.TOKEN.findall(one) if token in self._refresh]
-
-    @staticmethod
-    def works(line, login):
-        """Whether login number `login` of `line` could still get a new access token."""
-        return login == line.newest and line.ended is None
 
     def by_fingerprint(self, mark):
         """(SignIn, number of the login) whose fingerprint this is, as records and moves keep it; None if unknown."""
