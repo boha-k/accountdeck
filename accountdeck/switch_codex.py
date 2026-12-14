@@ -153,7 +153,8 @@ class CodexSwitch(Operation):
         manifest = Manifest.start(self.id, "switch", directory=Path(ctx.paths.data_dir) / "logs" / "manifests")
         self.report["manifest"] = self.id
         manifest.set("consent.mode", self.consent).set("consent.pair_count", len(self.token.pairs))
-        tx, stopped, outcome = None, False, "failed"
+        tx, stopped, outcome, typed = None, False, "failed", None
+        moves = getattr(engine.link, "moves", None)
         codex_exe = ctx.codex.executable()
         ctx.scheduler.pause("codex")
         try:
@@ -208,9 +209,14 @@ class CodexSwitch(Operation):
                         raise DeckError("Codex is still running. Nothing was changed.", "busy")
                 with self.step("save", phase="saving", message="Saving the current Codex sign-in…"):
                     current = engine.active_identity["codex"]
+                    outgoing = engine.store.find("codex", current) if current is not None else None
                     # One that this Mac gave away is nobody's here: it isn't saved, and after this Codex has it no more.
-                    if current is not None and not ctx.accounts.left(ctx.codex.current(), engine.store.find("codex", current)):
-                        ctx.accounts.capture("codex", owner="v2")
+                    if current is not None and not ctx.accounts.left(ctx.codex.current(), outgoing):
+                        if moves is not None and moves.leaves_typed("codex", outgoing):
+                            # Typed by hand, it can't be saved as its account's: put away, and the switch goes on (§6.14).
+                            typed = moves.put_typed_away("codex", ctx.codex.current())
+                        else:
+                            ctx.accounts.capture("codex", owner="v2")
                 with self.step("restore", phase="restoring", message="Restoring the selected sign-in…"):
                     if processes(ctx)[2].pairs:
                         raise DeckError("Codex started again. Nothing was changed.", "busy")
@@ -251,7 +257,8 @@ class CodexSwitch(Operation):
                     self.report.update(verified=verified, verified_at=ctx.clock() if verified == "verified" else None,
                                        verify_reason=None if verified == "verified" else "The provider check is unavailable; the local identity matches.",
                                        summary=f"Codex is ready as {self.label}." +
-                                       (" The outgoing account was saved." if self.claimed.plan["saves_outgoing"] else ""))
+                                       (" The outgoing account was saved." if self.claimed.plan["saves_outgoing"] and (
+                                           typed is None) else ""))
                     tx.commit()
                     if engine.link.moves is not None:
                         engine.link.moves.codex_switched(self.target["identity"])
@@ -271,6 +278,13 @@ class CodexSwitch(Operation):
                     engine.recovery = engine._scan_recovery()
             raise
         finally:
+            # A login typed by hand that this switch put away is decided by what Codex holds now; one that Recover still
+            # has waits for the link's pass (Moves._typed_leftover).
+            if typed is not None and (tx is None or tx.doc["status"] in ("complete", "rolled_back")):
+                try:
+                    moves.typed_left(typed)
+                except Exception as exc:        # noqa: BLE001 - the switch is over either way; the pass decides it then
+                    log("link.typed_left_failed", lvl="warning", error_type=type(exc).__name__)
             if stopped:
                 ctx.procs.codex_daemon_start(codex_exe, ctx.paths.codex_home)
             ctx.scheduler.resume_provider("codex")

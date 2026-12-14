@@ -2335,6 +2335,8 @@ class Moves:
             if (move["side"], move["state"]) == ("giver", "freezing") and (move["kind"] in ("lend", "return") or (
                     move["kind"] == "retire" and move["reason"] != TYPED)):
                 self._try(self._undo, move)     # only one that was cut short is still there
+            elif (move["kind"], move["reason"], move["state"]) == ("retire", TYPED, "freezing"):
+                self._try(self._typed_leftover, move)
             elif move["state"] == "taking":
                 self._try(self._take, move)
         self._try(self._codex_by_hand)
@@ -3158,6 +3160,54 @@ class Moves:
                 self.cli._note_live(key, fp)
         diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(key), role=self.store.role())
         self._changed()
+
+    # ---- a login typed by hand that the app leaves (§6.14) ----
+    def leaves_typed(self, provider, row):
+        """A switch away from the live login of `row`'s account puts it away (§6.14, §0A A11): it can't be saved as the
+        account's, because the row is frozen here (on the Main Mac another Mac holds the account) or a move of the
+        account is open. Only while linked: a standalone Mac refuses that switch as 2.3 does."""
+        return row is not None and self.store.role() != "standalone" and (
+            is_frozen(row) or self.store.open_move(provider, row["identity"]) is not None)
+
+    def put_typed_away(self, provider, record):
+        """The switch's step before it writes anything (§6.14): a retire in `freezing` with the login's fingerprint and
+        from the start the reason TYPED, by which it may stand beside an open move of the account; then
+        `link-retired-<move>` from the live login, `touched` for Claude Code. No row and no epoch changes: the account
+        is where it was. Returns the move's id, for `typed_left` once the switch is over."""
+        fp, identity = _fingerprint(provider, record), _account_of(provider, record)
+        link, me, move_id = self.store.account(provider, identity), self.store.meta("mac"), os.urandom(16).hex()
+        self.store.add_move(move_id, kind="retire", provider=provider, identity=identity, giver=me, receiver=me,
+                            epoch=link["epoch"] if link else 0, side="giver", state="freezing", reason=TYPED,
+                            main_id=link and link["main_id"], fingerprint=fp)
+        self._put_away(move_id, provider, identity, {**record, "touched": True} if provider == CLAUDE else record)
+        diagnostics.log("link.typed_put_away", provider=provider, move=protocol.short_ref("mv", move_id))
+        return move_id
+
+    def typed_left(self, move_id):
+        """Decides such a put-away by what the app holds now. The login is still there (the switch came to nothing, or
+        was put back): the record goes, then `aborted`. It is gone: `retired`, and the record is its only copy, which T6
+        and T7 offer back once nobody has a working sign-in of the account. The caller makes sure that no switch of the
+        app runs and that none waits for Recover."""
+        move = self.store.move(move_id)
+        if move is None or move["closed"] is not None:
+            return
+        if self._live_fp(move["provider"]) == move["fingerprint"]:
+            self.vault.remove(RETIRED + move_id)
+            self.store.set_move(move_id, "aborted")
+        else:
+            self.store.set_move(move_id, "retired")
+        diagnostics.log("link.typed_left", provider=move["provider"], move=protocol.short_ref("mv", move_id),
+                        state=self.store.move(move_id)["state"])
+        self._changed()
+
+    def _typed_leftover(self, move):
+        """A put-away of a login typed by hand whose switch was cut short: decided once no switch runs and Recover has
+        nothing left of it."""
+        engine = self.engine
+        if engine.runner.busy or engine.recovery or self.unsettled(move["provider"]):
+            return
+        with self.cli.mutex if move["provider"] == CLAUDE else nullcontext():
+            self.typed_left(move["id"])
 
     def _codex_by_hand(self):
         """§7.4: a Codex login made by hand (`codex login`). On a Linked Mac the tick saves one of an account that has no

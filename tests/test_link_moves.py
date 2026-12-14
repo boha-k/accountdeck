@@ -2782,3 +2782,130 @@ class CodexByHandTests(EpochTestCase):
         main.tick()
         self.assertTrue(is_frozen(main.account(work)))
         self.assertIsNotNone(self.link_of(main, work, "codex")["recall"])
+
+
+class TypedAwayTests(EpochTestCase):
+    """§6.14, "A login typed by hand that the app leaves" (§0A A11): on the Main Mac one of an account another Mac
+    holds, on a Linked Mac one whose account has a move open. It is in use and saved nowhere, and its frozen row can't
+    take it; a switch away from it puts it away and goes on, with no Undo, and no row or epoch changes."""
+
+    @staticmethod
+    def typed(mac):
+        return [move for move in mac.tables().moves if (move["kind"], move["reason"]) == ("retire", TYPED)]
+
+    @staticmethod
+    def put_away(rig, sign_in):
+        """The Macs where it is put away."""
+        return [place.partition(":")[0] for place in rig.where(sign_in)["put away"]]
+
+    def test_the_main_mac_puts_it_away_and_switches(self):
+        """Work is on the Laptop; Work typed by hand on the Main Mac is left in the app, and a switch to Home puts it
+        away. Nothing else changes: Work stays the Laptop's, at its epoch."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                link = self.link_of(main, work, provider)
+                typed = main.type_login(provider, WORK)
+                main.tick()
+                main.use(HOME, provider)
+                (move,) = self.typed(main)
+                self.assertEqual(move["state"], "retired")
+                self.assertEqual(self.put_away(rig, typed), ["Main"])
+                self.assertEqual(main.link.moves._record("link-retired-" + move["id"])["record"].get("touched"),
+                                 True if provider == "claude_cli" else None)
+                after = self.link_of(main, work, provider)
+                self.assertEqual((after["holder"], after["epoch"]), (link["holder"], link["epoch"]))
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                rig.nothing_lost()
+
+    def test_a_linked_mac_puts_away_one_whose_account_is_on_its_way(self):
+        """The Laptop gives Work back while the Main Mac is off, and Work is typed by hand meanwhile: a switch to the
+        Laptop's own Lambda puts it away. Once the return is taken, the put-away one is the Laptop's."""
+        rig, main, laptop, work = self.lent()
+        lam = laptop.add("claude_cli", LAMBDA)
+        laptop.tick()
+        main.stop()
+        rig.give_back(work)
+        laptop.tick()
+        typed = laptop.type_login("claude_cli", WORK)
+        laptop.tick()
+        laptop.use(lam)
+        (move,) = self.typed(laptop)
+        self.assertEqual((move["state"], self.put_away(rig, typed)), ("retired", ["Laptop"]))
+        main.start()
+        self.settle(rig, main, laptop)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_a_switch_that_comes_to_nothing_leaves_it_where_it_was(self):
+        """The record goes, then `aborted`: the app still has the login."""
+        rig, main, laptop, work = self.lent()
+        typed = main.type_login("claude_cli", WORK)
+        main.tick()
+        with mock.patch.object(CLITransaction, "write_login", side_effect=DeckError("Claude Code is busy.", "busy")):
+            with self.assertRaises(AssertionError):
+                main.use(HOME, "claude_cli")
+        (move,) = self.typed(main)
+        self.assertEqual((move["state"], main.link.moves._ids("link-retired-")), ("aborted", []))
+        self.assertEqual(rig.where(typed)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_one_that_recover_has_waits_for_it(self):
+        """A switch that can't be put back is left for Recover: nobody can tell yet which login the app will have, so
+        neither the switch nor a pass decides. After Recover the login is back in the app, and its put-away copy goes."""
+        rig, main, laptop, work = self.lent()
+        typed = main.type_login("claude_cli", WORK)
+        main.tick()
+        with mock.patch.object(CLITransaction, "commit", side_effect=OSError("disk")), mock.patch.object(
+                CLITransaction, "rollback", side_effect=OSError("disk")):
+            main.confirm("switch", id=main.account(HOME, "claude_cli")["id"])
+        self.assertTrue(main.engine.recovery)
+        main.tick()
+        (move,) = self.typed(main)
+        self.assertEqual(move["state"], "freezing")
+        main.confirm("recover")
+        main.tick()
+        (move,) = self.typed(main)
+        self.assertEqual((move["state"], main.link.moves._ids("link-retired-")), ("aborted", []))
+        self.assertEqual(rig.where(typed)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_a_standalone_mac_refuses_as_before(self):
+        """Without a link nothing is put away: the switch fails as in 2.3, and the login stays where it is."""
+        rig, main, laptop, work = self.lent()
+        typed = main.type_login("claude_cli", WORK)
+        main.tick()
+        with mock.patch.object(main.link.store, "role", return_value="standalone"):
+            self.assertFalse(main.link.moves.leaves_typed("claude_cli", main.account(work)))
+        self.assertTrue(main.link.moves.leaves_typed("claude_cli", main.account(work)))
+        self.assertEqual(rig.where(typed)["on"], ["Main"])
+
+    def test_a_switch_away_cut_short(self):
+        """The crash column: a crash before the switch commits leaves the login in the app and its put-away copy goes;
+        one after leaves it put away, `retired`. Either way the pass decides it once the switch's recovery is through,
+        and the sign-in is in exactly one of the two places."""
+        def make():
+            rig, main, laptop, work = self.lent()
+            main.type_login("claude_cli", WORK)
+            main.tick()
+            return rig
+
+        def then(rig, last):
+            main = rig["Main"]
+            typed = [line for line in rig.authority.sign_ins if line.email == WORK][-1]
+            home = next(line for line in rig.authority.sign_ins if line.email == HOME)
+            # The switch renews Home first. Only between its note that it asks and the answer on the disk nobody can
+            # tell what became of that login, as with any renewal (RenewingTests): Home may ask for a sign-in then.
+            stash = f"vault:cli-stash-{main.account(home)['id']}"
+            unsure = last.startswith("provider:") or last == stash and rig.steps.count(f"Main: {stash}") % 2
+            self.settle(rig, main, rig["Laptop"])
+            if main.engine.recovery:
+                main.confirm("recover")
+                self.settle(rig, main, rig["Laptop"])
+            self.assertEqual([move["state"] for move in self.typed(main) if move["closed"] is None], [])
+            where = rig.where(typed)
+            self.assertEqual(len(where["on"]) + len(where["put away"]), 1)
+            rig.nothing_lost(*((home,) if unsure else ()))
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].use(HOME, "claude_cli"), then,
+                                            meanwhile=(False,)), 5)
+

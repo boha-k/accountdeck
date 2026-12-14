@@ -276,6 +276,16 @@ def _ghost(service, credentials):
     return service.ghost(fp)
 
 
+def _typed_over(moves, tx, put):
+    """A login typed by hand that this switch put away (§6.14) is decided by what Claude Code holds once the switch is
+    over. One that Recover still has waits for the link's pass (Moves._typed_leftover)."""
+    if put and (not tx.wrote or tx.doc["status"] in ("complete", "rolled_back")):
+        try:
+            moves.typed_left(put[0])
+        except Exception as exc:                # noqa: BLE001 - the switch is over either way; the pass decides it then
+            diagnostics.log("link.typed_left_failed", lvl="warning", error_type=type(exc).__name__)
+
+
 def perform(service, key):
     """§6, shared by manual/automatic/Undo switches; returns the outgoing account id.
 
@@ -305,7 +315,10 @@ def perform(service, key):
             raise DeckError("Your terminals already use this account.", "invalid")
         outgoing_row = service.store.find("claude_cli", live_identity) if live_identity else None
         held = outgoing_row["id"] if outgoing_row else None
-        if held:
+        moves = getattr(getattr(service.engine, "link", None), "moves", None)
+        # A login typed by hand that can't be saved as its account's: the switch puts it away and goes on (§6.14).
+        typed = held is not None and moves is not None and moves.leaves_typed("claude_cli", outgoing_row)
+        if held and not typed:
             service.unmoved(held)       # a new login of an account on the move: it stays where it is until that ends
             locks.enter_context(service.key_lock(held))
         # Renewed now, its recovery stash written first: a dead login fails here and needs sign-in, instead
@@ -314,7 +327,8 @@ def perform(service, key):
         # Claude Code renews whatever is swapped in, so only a login confirmed as this account's goes in.
         target = service.verified(key, target)
         store = service.adapter.store
-        tx = CLITransaction(service)
+        tx, put = CLITransaction(service), []
+        locks.callback(_typed_over, moves, tx, put)     # once the switch is over, still under the mutex
         with _undoing(service, tx):
             with credential_locks(service.paths, timeout=service.lock_timeout, storage_write=store.storage_lock) as check:
                 service.guard()
@@ -354,8 +368,12 @@ def perform(service, key):
                         # known yet does not stop the switch (an outage of that endpoint would stop every one).
                         if service.owners.get(outgoing["fingerprint"]) not in (None, outgoing["identity"]):
                             raise DeckError(DISAGREE, "identity")
-                        # Its cross-check refuses a login another record holds rather than wait for that key lock.
-                        previous = service.save(outgoing, source="sync-back", drop=False)
+                        if typed:
+                            put.append(moves.put_typed_away("claude_cli", outgoing))
+                            previous = None     # no Undo: the account is where it was (§6.14)
+                        else:
+                            # Its cross-check refuses a login another record holds rather than wait for that key lock.
+                            previous = service.save(outgoing, source="sync-back", drop=False)
                 composed = merge(target["credentials"], credentials)
                 expected_shared = shared(credentials)
                 account = target.get("oauthAccount") or {"accountUuid": target["identity"],
