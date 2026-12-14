@@ -243,6 +243,30 @@ class UseTests(CopiedTestCase):
         self.assertEqual((rig.where(home)["on"], rig.where(work)["on"]), (["Mini"], ["Laptop"]))
         self.assertEqual(self.said(rig, mini), [])
 
+    def test_what_was_put_away_stays_away(self):
+        """§0A A13 point 5: Use Them Here brings back nothing that was put away. The Laptop had put its own sign-in of
+        each app away (§6.14), as the Main Mac has a working one of each account."""
+        rig, main, laptop = self.linked()
+        work, codex = main.add("claude_cli", WORK), main.add("codex", CODEX)
+        mine = laptop.add("claude_cli", WORK), laptop.add("codex", CODEX)
+        rig.live(60)                                            # the Laptop's deck says they work on the Main Mac
+        for one in mine:
+            self.assertIn("move", laptop.link.moves.retire(one.provider, one.identity))
+        air = rig.mac("Air", copy_of=laptop.copy())
+        air.tick()
+        self.assertEqual(len(air.link.moves._ids("link-retired-")), 2)
+        laptop.gone()
+        self.use(air)
+        for _ in range(2):
+            air.tick()
+        self.assertEqual(air.link.moves._ids("link-retired-"), [])
+        for one in mine:
+            row = air.account(one)
+            self.assertEqual((row["owner"], row["credential_state"], air.record(one)), ("v2", "reauth_required", None))
+        self.assertEqual((air.live("claude_cli"), air.live("codex")), (None, None))
+        self.assertEqual([rig.where(one)["on"] for one in (work, codex)], [["Main"], ["Main"]])
+        self.assertEqual(self.said(rig, air), [])
+
     def test_a_copy_of_an_older_folder(self):
         """C2: the copy's AccountDeck folder is older than the keychain that came with it, from a backup made while the
         Laptop still had Work, which it has given back since (§6.11, the restore's `put_right`)."""
