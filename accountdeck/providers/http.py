@@ -252,6 +252,13 @@ def _opener(test_server):
     return urllib.request.build_opener(*handlers)
 
 
+def gate(url):
+    """For a client that opens connections of its own (link/relay.py): refuses what `request` would refuse, before any
+    socket exists; True for a registered test server, the only one plain HTTP may reach."""
+    parts = urllib.parse.urlsplit(url)
+    return _gate(parts.scheme, (parts.hostname or "").lower(), parts.port or (443 if parts.scheme == "https" else 80))
+
+
 def _gate(scheme, host, port):
     """Refuses what safe mode does not allow, before any socket exists; True for a registered test server."""
     if safe_mode():
