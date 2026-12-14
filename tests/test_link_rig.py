@@ -783,32 +783,23 @@ class LinkTests(RigTestCase):
         self.assertNotEqual(played(6), first)
 
     def test_a_crash_at_every_step(self):
-        def scene(provider, lent):
+        def scene(provider):
             rig, main, laptop = self.linked()
-            work = main.add(provider, WORK)
-            if lent:
-                rig.lend(work, laptop)
-                rig.run()
+            main.add(provider, WORK)
             return rig
 
-        def there(rig):
+        def lent(rig):
             rig.lend(rig.authority.sign_ins[0], rig["Laptop"])
-            rig.run()
-
-        def back(rig):
-            rig.give_back(rig.authority.sign_ins[0])
             rig.run()
 
         def settled(rig, last):
             where = rig.where(rig.authority.sign_ins[0])
             # Only the moment between the provider's answer and the next write may cost the sign-in (SPEC §6.13).
             self.assertEqual((len(where["on"]), where["lost"]), (0, True) if last == "provider:answer" else (1, False))
-        for provider, on, act, meanwhile in (("claude_cli", "Main", there, (False, True)),
-                                             ("claude_cli", "Main", back, (True,)),
-                                             ("codex", "Laptop", there, (True,))):
-            with self.subTest(provider=provider, on=on, act=act.__name__):
-                crashes = crash_everywhere(lambda: scene(provider, act is back), act, settled, on=on,
-                                           meanwhile=meanwhile)
+        # The giver starts again when the others have gone on, the receiver at once.
+        for provider, on, meanwhile in (("claude_cli", "Main", True), ("codex", "Laptop", False)):
+            with self.subTest(provider=provider, on=on):
+                crashes = crash_everywhere(lambda: scene(provider), lent, settled, on=on, meanwhile=(meanwhile,))
                 self.assertGreaterEqual(crashes, 8)
 
     def test_rules_left_out(self):
@@ -853,6 +844,7 @@ class LinkTests(RigTestCase):
             main.start()
             rig.run()
             self.assertEqual(rig.where(codex)["on"], ["Laptop"])
+
         def refused(moves):
             rig, main, laptop = self.linked(moves=moves)
             work = main.add("claude_cli", WORK)
@@ -975,8 +967,8 @@ class LinkTests(RigTestCase):
         self.caught("is lost. It was still in: Main: the record link-out-", play,
                     type("Careless", (Careful,), {"without": "keep the only copy"}))
 
-    def test_a_copied_mac(self):
-        """The second review's N1 and N20: one Mac's disk and keychain on other hardware, and both Macs run."""
+    def copied(self):
+        """A Laptop with two accounts in use, and an Air set up from it, on which AccountDeck has not started yet."""
         rig, main, laptop = self.linked()
         work, codex = main.add("claude_cli", WORK), main.add("codex", CODEX)
         for who in (work, codex):
@@ -986,25 +978,71 @@ class LinkTests(RigTestCase):
         laptop.use(codex)
         laptop.session().renew()                                    # and Claude Code moves its login to the keychain
         laptop.tick()
-        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        return rig, laptop, rig.mac("Air", copy_of=laptop.copy(), start=False), work, codex
+
+    @staticmethod
+    def freeze(mac, *accounts):
+        for who in accounts:
+            row = mac.account(who)
+            mac.engine.store.update(row["id"], owner="moved", flags={**row["flags"], "copied": "Laptop"})
+
+    def test_a_copied_mac(self):
+        """The second review's N1 and N20: one Mac's disk and keychain on other hardware, and both Macs run."""
+        rig, laptop, air, work, codex = self.copied()
         rig.check()                                                 # nothing of AccountDeck's has run there yet
         with self.assertRaisesRegex(AssertionError, "can be used on two Macs(?s:.*)Air: (work|codex)'s saved record"):
             air.start()
         self.assertEqual((air.id, air.record(work)), (laptop.id, laptop.record(work)))
         self.assertNotEqual(air.hardware, laptop.hardware)
-        for who in (work, codex):                                   # what AccountDeck's first start there has to do
-            row = air.account(who)
-            air.engine.store.update(row["id"], owner="moved", flags={**row["flags"], "copied": "Laptop"})
-        with self.assertRaisesRegex(AssertionError, "can be used on two Macs(?s:.*)Air: (Claude Code's|Codex's)"):
-            rig.check()
-        keychain.delete(ITEM, "casey", keychain=air.keychain)
+        self.freeze(air, work, codex)                               # what AccountDeck's first start there has to do ...
+        program = air.session("codex")
+        for who, app in ((work, "Claude Code"), (codex, "Codex")):
+            for _ in range(2):
+                air.tick()                                          # ... and within two ticks
+            with self.assertRaisesRegex(AssertionError, f"{app} on Air still has login .* of {who}, which came with"):
+                air.tick()
+            if who is work:
+                keychain.delete(ITEM, "casey", keychain=air.keychain)
+                program.end()                                       # until then Codex's login had to wait
         (air.paths.codex_home / "auth.json").unlink()
-        rig.check()
-        laptop.stop()                                               # Use Them Here, for when the other Mac is gone
+        rig.live(60)
         self.assertEqual([len(rig.where(who)["put away"]) for who in (work, codex)], [1, 1])
-        air.engine.store.update(air.account(codex)["id"], owner="v2")
+        laptop.stop()
+        air.engine.store.update(air.account(codex)["id"], owner="v2")           # Use Them Here
         with self.assertRaisesRegex(AssertionError, "codex's Codex sign-in 2 can be used on two Macs"):
             rig.check()                                             # a Mac that is off still has what it has
+        self.freeze(air, codex)
+        laptop.gone()
+        air.engine.store.update(air.account(codex)["id"], owner="v2")
+        rig.live(60)
+        self.assertEqual((rig.where(codex)["on"], rig.where(work)["on"]), (["Air"], []))
+        air.engine.vault.remove(air.account(work)["id"])
+        with self.assertRaisesRegex(AssertionError, "work's Claude Code sign-in 1 is lost. It was still in: Air: "):
+            rig.check()                                             # the last one there is, though nobody used it
+
+    def test_claude_code_goes_on_with_a_copied_login(self):
+        """The second review's N41: on a copied Mac Claude Code renews the login that came along, before AccountDeck is
+        opened there. Nobody can keep it from that, so it is nobody's fault, and the copy then has the only one."""
+        def played(saves):
+            rig, laptop, air, work, codex = self.copied()
+            session = air.session()
+            self.assertEqual(session.renew(), "saved")
+            with self.assertRaises(DeckError):
+                laptop.renew(work)                                  # used up over there, and no fault of the Laptop's
+            with self.assertRaisesRegex(AssertionError, "codex's Codex sign-in 2 can be used on two Macs"):
+                air.start()
+            self.freeze(air, work, codex)
+            (air.paths.codex_home / "auth.json").unlink()
+            if not saves:                                           # that start had put the live login into the record
+                air.plant(air.account(work)["id"], laptop.record(work))
+            keychain.delete(ITEM, "casey", keychain=air.keychain)
+            rig.check()
+            self.assertEqual(len(rig.where(work)["put away"]), 1)
+            self.assertEqual(session.renew(), "kept")               # it still remembers it, and goes on
+            session.write_back(name=False)
+            rig.live(60)
+        self.caught("Claude Code on Air still has login", played, True)
+        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, False)
 
     def test_notes_held_back_refused_and_repeated(self):
         rig, main, laptop = self.linked()

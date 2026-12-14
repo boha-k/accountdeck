@@ -321,7 +321,7 @@ class Mac:
         self._dead = None               # (disk, keychain) at the crash, until `_bury`
         self._power = None              # the same as of the last flush, while a power cut is being waited for
         self._hooks, self._failing, self._stores = [], set(), []
-        self._seen, self._rows, self._cipher, self._ghost = {}, None, None, (None, 0)
+        self._seen, self._rows, self._cipher, self._ghosts = {}, None, None, {}
 
     def __repr__(self):
         return f"Mac({self.name!r})"
@@ -372,6 +372,16 @@ class Mac:
         self.stop()
         return self.start()
 
+    def gone(self):
+        """This Mac is gone for good, with all that is on it: lost, wiped or broken. (One that is only off still has
+        what it has.) What nobody else has is not AccountDeck's loss."""
+        self.stop()
+        self.rig.check()
+        self.sessions.clear()
+        self.rig.macs.remove(self)
+        self.rig.note(f"{self.name}: gone for good")
+        self.rig.take_stock()
+
     def tick(self):
         """One engine tick, with everything in it. False when no AccountDeck runs here or the Mac sleeps."""
         if self.engine is None or self.asleep or self._dead:
@@ -385,19 +395,29 @@ class Mac:
         return True
 
     def _look_for_ghosts(self):
-        """Claude Code has gone back to a login of an account this Mac gave away: a session wrote it there. AccountDeck
-        has two ticks to take it out (SPEC §6.1, rule 3); then this fails. An unfinished switch, a locked keychain and
-        `rig.excused` hold that up."""
-        given = {sign_in for sign_in, _move in self.rig._given(self)} - self.rig.excused
-        now = next((found for found in self.rig.authority.found(self.live_login() or "") if found[0] in given), None)
+        """A login is in Claude Code that has no business there: of an account this Mac gave away (a session wrote it
+        back), or one that came with a copied Mac, which may be in Codex too. AccountDeck has two ticks to take it out
+        (SPEC §6.1, rule 3; §0A A11, point 1); then this fails. An unfinished switch, a locked keychain, `rig.excused`
+        and, for Codex, a running one hold that up."""
+        copies, given = self.copies(), {sign_in for sign_in, _move in self.rig._given(self)}
+        came = {one.sign_in for one in copies if one.kind == "waiting"}
         waits = self.keychain in self.rig.keychains.locked or any(
-            one.kind == "transaction" and one.usable for one in self.copies())
-        ticks = 0 if now is None or waits else self._ghost[1] + 1 if now == self._ghost[0] else 1
-        self._ghost = now, ticks
-        if ticks > 2:
-            line, login = now
-            self.rig._fail(f"Claude Code on {self.name} went back to login {login} of {line}, which {self.name} gave "
-                           "away, and AccountDeck left it there", [one for one in self.copies() if one.sign_in is line])
+            one.kind == "transaction" and one.usable for one in copies)
+        for app, provider, ghosts, held in (
+                ("Claude Code", "claude_cli", given | came, waits),
+                ("Codex", "codex", came, any(session.provider == "codex" for session in self.sessions))):
+            now = next((found for found in self.rig.authority.found(self.live_login(provider) or "")
+                        if found[0] in ghosts - self.rig.excused), None)
+            before, ticks = self._ghosts.get(provider, (None, 0))
+            ticks = 0 if now is None or held else ticks + 1 if now == before else 1
+            self._ghosts[provider] = now, ticks
+            if ticks > 2:
+                line, login = now
+                self.rig._fail(
+                    f"{app} on {self.name} " + (
+                        f"still has login {login} of {line}, which came with a copied Mac" if line in came else
+                        f"went back to login {login} of {line}, which {self.name} gave away")
+                    + ", and AccountDeck left it there", [one for one in copies if one.sign_in is line])
 
     def turn(self):
         """One turn of its link thread: what is due goes out, what came is taken. True when there was something."""
@@ -693,28 +713,34 @@ class Mac:
 
     def copies(self):
         """[Copy]: every login on this Mac, wherever it is. Not `judged` yet: the data folder while it is a copy just
-        put back (`restored`), and everything while the whole Mac is (`unheard`, `unseen`)."""
+        put back (`restored`), and everything while the whole Mac is (`unheard`, `unseen`). And of an account that came
+        with a copied Mac, what Claude Code and Codex have of it: the first is `_look_for_ghosts`' to judge, and what a
+        session there remembers nobody can take from it."""
         found, judged = [], not (self.restored or self.unheard or self.unseen)
 
-        def add(place, kind, usable, logins, row=None):
-            found.extend(Copy(self.name, place, kind, line, login, usable, judged, row) for line, login in logins)
+        def add(place, kind, usable, logins, row=None, passed_over=()):
+            found.extend(Copy(self.name, place, kind, line, login, usable, judged and line not in passed_over, row)
+                         for line, login in logins)
         self._in_the_vault(add)
         for pattern, place, kind in (("work/login-*/auth.json", "a Codex sign-in folder", "sign-in"),
                                      ("work/probe-*/auth.json", "a Codex helper's folder", "stash"),
                                      ("cli-enroll/*/.credentials.json", "a sign-in folder", "sign-in")):
             for path in sorted(self.paths.data_dir.glob(pattern)):
                 add(place, kind, True, self._logins(path)[0])
-        judged = not (self.unheard or self.unseen)
+        judged, came = not (self.unheard or self.unseen), {one.sign_in for one in found if one.kind == "waiting"}
         for (service, _account), value in self.rig.keychains.of(self.keychain).items():
             if service == credstore.SERVICE:
-                add("Claude Code's keychain item", "login", True, self.rig.authority.found(value))
+                add("Claude Code's keychain item", "login", True, self.rig.authority.found(value), None, came)
             elif service.startswith(credstore.SERVICE):
                 add("a sign-in's own keychain item", "sign-in", True, self.rig.authority.found(value))
-        add("Claude Code's .credentials.json", "login", True, self._logins(self.paths.claude_cli_credentials)[0])
-        add("Codex's auth.json", "login", True, self._logins(self.paths.codex_home / "auth.json")[0])
+        add("Claude Code's .credentials.json", "login", True, self._logins(self.paths.claude_cli_credentials)[0], None,
+            came)
+        add("Codex's auth.json", "login", True, self._logins(self.paths.codex_home / "auth.json")[0], None, came)
         for session in self.sessions:
             if session.login is not None:
-                add(f"the memory of {session}", "memory", True, self.rig.authority.found(session.login))
+                logins = self.rig.authority.found(session.login)
+                add(f"the memory of {session}", "memory", True, logins, None,
+                    [line for line, _login in logins] if session.copied else ())
         return found
 
     def _in_the_vault(self, add):
@@ -918,7 +944,7 @@ class Session:
         self.mac, self.kind, self.provider = mac, kind, "codex" if kind in self.CODEX else "claude_cli"
         self.process = self._start(mac.processes, mac.paths.home)
         self.account = None                 # what ~/.claude.json called the account
-        self.login = None
+        self.login, self.copied = None, False       # `copied`: it came with a copied Mac
         if registry and kind in self.ENTRYPOINTS:
             mac.processes._write_session(self.process.pid, {
                 "pid": self.process.pid, "cwd": str(mac.paths.home), "procStart": str(self.process.ctime),
@@ -955,6 +981,8 @@ class Session:
         if self.kind == "desktop":
             return
         self.login = copy.deepcopy(self.mac.live_login(self.provider))
+        self.copied = self.mac.unseen or any(one.kind == "waiting" and one.sign_in is line for one in self.mac.copies()
+                                             for line, _login in self.mac.rig.authority.found(self.login or ""))
         path = self.mac.paths.claude_user_config
         self.account = read_json(path).get("oauthAccount") if self.provider == "claude_cli" and path.exists() else None
 
@@ -1030,7 +1058,7 @@ class NoMoves(Moves):
     def _nothing(self, *_args):
         return []
     recover = finish_leaving = tick = on_moves = on_answers = on_holdings = on_accounts = on_recall = _nothing
-    offered = answers = holdings = accounts_for = recalls = left = _nothing
+    offered = answers = holdings = accounts_for = recalls = left = freeze_copy = _nothing
 
 
 class RigLink(LinkService):
@@ -1301,7 +1329,8 @@ class Rig:
             one for one in self.copies() if one.judged and one.sign_in is sign_in and sign_in not in self.excused]
         self.authority.point = lambda mac, label: self[mac].step(label)
         self.authority.wait = self.pass_time
-        self.authority.excused = lambda mac: self[mac].unheard
+        self.authority.excused = lambda mac, by: self[mac].unheard or any(
+            session.copied for session in self[mac].sessions if str(session) == by)
         self.keychains = Keychains(self)
         self._temp = tempfile.TemporaryDirectory(prefix="ad2-rig-")
         self.folder = Path(self._temp.name).resolve()

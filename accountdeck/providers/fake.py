@@ -339,7 +339,8 @@ class AuthorityFault(AssertionError):
 class SignIn:
     """One sign-in at a provider, and every login renewed from it. Only the refresh token of login number `newest` still
     works, and none once the provider `ended` the sign-in (why, in a few words). `stray` is the number of a login that
-    AccountDeck never got, so that it can't have lost it: its answer reached nobody, or a session keeps it."""
+    AccountDeck never got, so that it can't have lost it: its answer reached nobody, or a session keeps it. Logins up
+    to number `untold` were used up where no other AccountDeck could hear of it."""
     number: int
     provider: str               # "claude_cli" | "codex"
     identity: str
@@ -350,6 +351,7 @@ class SignIn:
     newest: int = 0
     ended: str | None = None
     stray: int | None = None
+    untold: int = 0
 
     @property
     def account(self):
@@ -446,7 +448,7 @@ class TokenAuthority:
         self.copies = lambda sign_in: ()
         self.point = lambda mac, label: None        # the rig: AccountDeck there has come to this step
         self.wait = lambda seconds: None            # ... and time passes while the provider is slow
-        self.excused = lambda mac: False            # ... and that Mac can't know yet what it has given away
+        self.excused = lambda mac, by: False        # ... and whoever asks there can't know that another Mac has it
         self._refresh, self._access, self._fingerprints = {}, {}, {}
         self._next, self._refusals = [], {}
 
@@ -532,21 +534,23 @@ class TokenAuthority:
             if line.ended or self.clock() >= line.ends:
                 use["result"] = "ended"
                 raise NoLogin("ended", None if line.ended else "Refresh token expired")
-            copies = self.copies(line)
+            copies, excused = self.copies(line), self.excused(mac, by)
             if login != line.newest:
                 use["result"] = "used up"
                 if self.reuse == "end":
                     line.ended = f"login {login} was used twice, the second time by {by} on {mac}"
                 # What a session remembers AccountDeck can't see. Any other copy it made, or let be made.
                 newer = [copy for copy in copies if copy.login > login and copy.kind != "memory"]
-                if newer and by == "AccountDeck" and not self.excused(mac):
+                if newer and by == "AccountDeck" and login > line.untold and not excused:
                     self._refuse(use, f"AccountDeck on {mac} used login {login} of {line}, though a newer one is kept",
                                  newer)
                 raise NoLogin("used up")
             use["result"] = step or "renewed"
             others = [copy for copy in copies if copy.mac != mac and copy.usable and copy.login == login]
-            if others and not self.excused(mac):
+            if others and not excused:
                 self._refuse(use, f"{by} on {mac} used login {login} of {line}, which another Mac holds too", others)
+            if others:
+                line.untold = login
             answer = (line, *self._issue(line, keep=token if step == "kept" else None))
             line.stray = None if impatient else line.newest
         self.wait(seconds)
