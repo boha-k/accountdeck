@@ -1,8 +1,10 @@
 """The rig of made-up Macs (tests/link_rig.py), proven against itself: each thing it is there to catch is planted,
 caught and named, and a run in which nothing is wrong stays quiet. The plants go past AccountDeck's own guards."""
-from tests.link_rig import CARRIERS, NoMoves, RigLink, RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import (        # first: it turns safe mode on
+    CARRIERS, KEYRING_KNOWS_THE_HARDWARE, NoMoves, RigLink, RigTestCase, crash_everywhere)
 
 import base64
+import contextlib
 import dataclasses
 import json
 import sqlite3
@@ -12,7 +14,7 @@ import uuid
 
 from accountdeck import core
 from accountdeck.core import DeckError, FileTransaction, is_frozen, json_bytes, read_json
-from accountdeck.link import crypto
+from accountdeck.link import crypto, protocol
 from accountdeck.link.store import LinkStore
 from accountdeck.platform import credstore, keychain
 from accountdeck.providers import claude_cli, codex
@@ -56,13 +58,16 @@ class SmallMoves(NoMoves):
                                 state="freezing", epoch=self.store.next_epoch())
         if row["provider"] == "claude_cli" and self.without != "seal fresh":
             self.store.note_move(move, spent=fingerprint(self.vault.get(key)))
-            self.engine.cli.refresh(key, for_switch=True)
+            self._seal(key)
         self.vault.put("link-out-" + move, {"record": self.vault.get(key)})
         if self.without != "freeze":
             self.engine.store.update(key, owner="moved")
             self.vault.remove(key)
         self._close(move, "sent")
         return {"move": move}
+
+    def _seal(self, key):
+        self.engine.cli.refresh(key, for_switch=True)
 
     def offered(self, peer):
         otk, offers = self.store.peer(peer)["otk"], []
@@ -148,6 +153,31 @@ class SmallMoves(NoMoves):
                  "reason": move["reason"], "epoch": move["epoch"]} for move in self.store.moves(peer=peer)
                 if move["side"] == "receiver" and move["closed"] and move["id"] in self.listed.get(peer, ())]
 
+    def holdings(self):
+        """What this Mac has borrowed; in the last note of a Mac that leaves, what it keeps of that."""
+        rows = {(row["provider"], row["identity"]): row for row in self.engine.store.accounts() if not is_frozen(row)}
+        return [{"provider": known["provider"], "identity": known["identity"], "main_id": known["main_id"],
+                 "epoch": known["epoch"], "status": "kept" if self.service.unlinked else "held", "keep": False,
+                 "idle_s": 0, "login_ends_at": None, "health": row["flags"].get("health", "ok")}
+                for known in self.store.accounts() if known["status"] == "held"
+                and (row := rows.get((known["provider"], known["identity"])))]
+
+    # ---- the Main Mac, when a Linked Mac has left (§6.8) ----
+    def left(self, mac, holdings, answers):
+        self.on_answers(mac, answers)
+        kept = {(one["provider"], one["identity"]): one["epoch"] for one in holdings}
+        for move in self.store.moves(open_only=True, peer=mac):
+            if kept.get((move["provider"], move["identity"])) == move["epoch"] or self.without == "kept with its epoch":
+                self._close(move["id"], "took", holder=mac, status="kept")
+                self.vault.remove("link-out-" + move["id"])
+            else:
+                self._put_back(move, "returned", "not_linked")
+        for who, epoch in kept.items():
+            row, known = self.engine.store.find(*who), self.store.account(*who) or {"epoch": 0}
+            if row and not is_frozen(row) and epoch > known["epoch"] and self.without != "its own goes by the epoch":
+                put_away(self.service.mac, row, epoch)
+        self.store.remove_peer(mac)
+
     # ---- both ----
     def _close(self, move_id, state, *, reason=None, owner=None, **account):
         """One step of a move: the state, and what goes with it, in one commit; then the ledger item, then the note."""
@@ -191,6 +221,18 @@ class SmallMoves(NoMoves):
                 self._take(move)
 
 
+def put_away(mac, row, epoch=1):
+    """The account's saved sign-in lies in `link-retired` from now on (SPEC §6.14). Answers the move's id."""
+    store, vault, move, record = mac.link.store, mac.engine.vault, uuid.uuid4().hex, mac.engine.vault.get(row["id"])
+    store.add_move(move, kind="retire", provider=row["provider"], identity=row["identity"], giver=mac.id,
+                   receiver=mac.id, epoch=epoch, side="giver", state="freezing", fingerprint=fingerprint(record))
+    vault.put("link-retired-" + move, {"record": record})
+    mac.engine.store.update(row["id"], owner="moved")
+    vault.remove(row["id"])
+    store.set_move(move, "retired")
+    return move
+
+
 def fingerprint(record):
     return claude_cli.fingerprint(record["credentials"]) if "credentials" in record else codex.fingerprint(record)
 
@@ -204,7 +246,7 @@ class AuthorityTests(RigTestCase):
 
     def test_a_login_works_once(self):
         for reuse, works in (("refuse", True), ("end", False)):
-            with self.subTest(reuse=reuse):
+            with self.subTest(reuse=reuse):                         # what a used-up login that is tried again does
                 rig = self.rig(reuse=reuse)
                 main = rig.mac("Main")
                 work, home = main.add("claude_cli", WORK), main.add("claude_cli", HOME)
@@ -213,7 +255,11 @@ class AuthorityTests(RigTestCase):
                 main.use(home)
                 main.renew(work)
                 self.assertEqual(session.renew(), "refused")        # it still remembers the login that is used up
-                rig.check()                                         # a session's doing, not AccountDeck's
+                if not works:
+                    with self.assertRaisesRegex(AssertionError, r"work's Claude Code sign-in 1 died on Main, because a "
+                                                                r"terminal session \(pid \d+\) on Main used login 2"):
+                        rig.check()
+                rig.check()                                         # told once; and else it is nobody's fault
                 self.assertEqual(rig.where(work), {"on": ["Main"] if works else [], "under way": [], "put away": [],
                                                    "lost": not works})
 
@@ -512,6 +558,11 @@ class CheckTests(RigTestCase):
         with self.assertRaisesRegex(AssertionError, "no login of work's Claude Code sign-in 1 works any more"):
             self.two.nothing_lost()
         self.two.nothing_lost(self.work)
+        self.main.plant("link-retired-" + "cd" * 16, {"record": self.auth})
+        self.main.engine.vault.remove(self.main.account(self.codex)["id"])
+        self.two.check()                                            # not lost: but a dead end, when it stays like that
+        with self.assertRaisesRegex(AssertionError, "codex's Codex sign-in 2 works, and no Mac can use it"):
+            self.two.nothing_lost(self.work)
 
 
 class MacTests(RigTestCase):
@@ -631,10 +682,29 @@ class MacTests(RigTestCase):
         self.assertEqual((self.main.item(), self.numbers(self.home)), (item, [1, 2]))
 
     def test_the_whole_add(self):
-        new = self.main.sign_in("new@example.test")
-        for place in ("a sign-in's own keychain item", "new's saved record, v2"):
-            self.assertEqual([one.place for one in self.main.copies() if one.sign_in is new], [place])
-            self.main.tick()
+        for email, restart in (("new@example.test", False), ("newer@example.test", True)):
+            new = self.main.sign_in(email)
+            if restart:                                             # ... and the window is known again
+                self.main.restart()
+            for place in ("a sign-in's own keychain item", f"{email.partition('@')[0]}'s saved record, v2"):
+                self.assertEqual([one.place for one in self.main.copies() if one.sign_in is new], [place])
+                self.main.tick()
+
+    def test_the_whole_add_of_codex(self):
+        """Also when AccountDeck ends after the person has signed in: before it saves the login, or right after that."""
+        def signed_in():
+            return any(self.main.paths.data_dir.glob("work/login-*/auth.json"))
+        for name, step in (("one", None), ("two", {"before": "db:accounts"}), ("three", {"after": "vault:*"})):
+            with self.subTest(step=step):
+                if step is None:
+                    self.main.sign_in(f"{name}@example.test", provider="codex")
+                else:
+                    with self.main.crash(**step, when=signed_in):
+                        self.main.sign_in(f"{name}@example.test", provider="codex")
+                    self.assertTrue(signed_in())
+                    self.main.start()                               # and finds it in its folder
+                self.assertEqual([one.place for one in self.main.copies()
+                                  if one.sign_in is self.one.authority.sign_ins[-1]], [f"{name}'s saved record, v2"])
 
     def test_the_provider_takes_its_time(self):
         for seconds, took, lost in ((3, 3, False), (60, 5, True)):      # _refresh waits 5 s for an account not in use
@@ -646,8 +716,9 @@ class MacTests(RigTestCase):
                 except DeckError:
                     pass
                 self.assertEqual((self.one.clock() - before, self.one.where(self.home)["lost"]), (took, lost))
-        with self.assertRaisesRegex(AssertionError, "home's Claude Code sign-in 2 is lost"):
-            self.one.check()                                        # AccountDeck's doing: the answer was on its way
+        self.one.check()                                            # SPEC §6.13 allows for it, outside a move
+        with self.assertRaisesRegex(AssertionError, "no login of home's Claude Code sign-in 2 works any more"):
+            self.one.nothing_lost()
 
     def numbers(self, who):
         return sorted({one.login for one in self.main.copies()
@@ -664,6 +735,22 @@ class MacTests(RigTestCase):
         self.assertFalse(laptop.tick())
         laptop.wake()
         self.assertTrue(laptop.tick())
+
+    def test_accounts_are_read_while_time_passes(self):
+        """AccountDeck reads and renews by itself, however far apart a test's ticks are; and a sleep stays a sleep."""
+        engine, uses = self.main.engine, self.one.authority.uses
+        for step in (600, 3600):
+            with self.subTest(step=step):
+                before = len(uses)
+                self.one.live(9 * 3600, step=step)                  # longer than an access token lasts
+                self.assertGreater(len(uses), before)
+        self.assertIsNone(engine.woke_at)
+        self.main.sleep()
+        self.one.pass_time(3600)
+        self.main.wake()
+        self.main.tick()
+        self.assertEqual((engine.woke_at, engine.scheduler.planned(self.main.account(self.home)["id"])),
+                         (self.main.clock(), self.main.clock() + 30))
 
 
 class SessionTests(RigTestCase):
@@ -792,9 +879,9 @@ class LinkTests(RigTestCase):
                 on = rig.where(who)["on"]
                 if on:
                     rig.lend(who, laptop) if on == ["Main"] else rig.give_back(who)
-                rig.live(900, step=60)
+                rig.live(900, step=300)
             rig.hub.drop(0)
-            rig.live(700, step=60)
+            rig.live(700, step=300)
             rig.nothing_lost()
             self.assertEqual([len(rig.where(who)["on"]) for who in accounts], [1, 1])
             return list(rig.steps), [(note.at, note.mac, note.data[:core_header]) for note in rig.notes]
@@ -918,14 +1005,8 @@ class LinkTests(RigTestCase):
             session = laptop.session()
             laptop.tick()
             laptop.use(home)
-            row, record, store = laptop.account(own), laptop.record(own), laptop.link.store
-            move, me = uuid.uuid4().hex, laptop.id
-            store.add_move(move, kind="retire", provider="claude_cli", identity=own.identity, giver=me, receiver=me,
-                           epoch=1, side="giver", state="freezing", fingerprint=fingerprint(record))
-            laptop.engine.vault.put("link-retired-" + move, {"record": record})
-            laptop.engine.store.update(row["id"], owner="moved")
-            laptop.engine.vault.remove(row["id"])
-            store.set_move(move, "retired")
+            row, record = laptop.account(own), laptop.record(own)
+            move = put_away(laptop, row)
             rig.live(60)                                            # the session knows it, and that is no fault
             session.write_back(name=False)
             rig.live(60)
@@ -938,6 +1019,141 @@ class LinkTests(RigTestCase):
         played(SmallMoves)
         self.caught("Claude Code on Laptop has login 1 of work's Claude Code sign-in 1, which Laptop put away, and",
                     played, type("ByName", (SmallMoves,), {"without": "known by its fingerprint"}))
+
+    def test_a_sign_in_that_ends_on_the_mac_that_has_it(self):
+        """What it costs if Claude takes a used-up login for a theft (SPEC §6.13, and check 9 of §12): Work is on the
+        Laptop, and a session on Main renews with what it remembers."""
+        def played(*gone):
+            rig, main, laptop = self.linked(reuse="end")
+            work, home = main.add("claude_cli", WORK, live=True), main.add("claude_cli", HOME)
+            session = main.session()
+            main.tick()
+            main.use(home)
+            rig.lend(work, laptop)
+            rig.run()
+            rig.may_lose(*(one for one in (work, home) if one.email in gone))
+            self.assertEqual(session.renew(), "refused")
+            rig.run()
+            return rig, work
+        self.caught(r"work's Claude Code sign-in 1 died on Laptop, because a terminal session \(pid \d+\) on Main "
+                    r"used login 1 again(?s:.*)Laptop: work's saved record, v2 \(login 3, over\)", played)
+        rig, work = played(WORK)                                    # and to count what it costs
+        self.assertEqual([(one.sign_in, one.mac, one.on) for one in rig.deaths], [(work, "Main", ["Laptop"])])
+        with self.assertRaisesRegex(AssertionError, "no login of work's .* works any more: login 1 was used twice"):
+            rig.nothing_lost()
+
+    def test_a_move_that_does_not_wait_for_the_provider(self):
+        """SPEC §6.1: in a move a renewal waits 30 s. Giving up after 5 loses a sign-in that need not be lost."""
+        def played(moves):
+            rig, main, laptop = self.linked(moves=moves)
+            work = main.add("claude_cli", WORK)
+            rig.authority.next("slow", seconds=20)
+            try:
+                rig.lend(work, laptop)
+            except DeckError:
+                pass
+            rig.check()
+            self.assertEqual(main.move_state(work), "sent")
+        played(type("Patient", (SmallMoves,), {"_seal": lambda moves, key: moves.engine.cli.renew_now(key)}))
+        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Main: work's saved", played, SmallMoves)
+
+    def test_the_last_note_of_a_mac_that_left(self):
+        """SPEC §6.8, and the second review's N51. A lend it never read comes back; the account alone doesn't tell, as
+        the Laptop has a sign-in of it too. And a Main Mac that was put back whole hears nothing else from it."""
+        def leaves(rig, laptop):
+            laptop.link.unlinked = True
+            laptop.link.send_soon()
+            laptop.turn()
+            laptop.stop()
+
+        def unread(moves):
+            rig, main, laptop = self.linked(moves=moves)
+            work = main.add("claude_cli", WORK)
+            laptop.add("claude_cli", WORK)
+            rig.partition(main, laptop)
+            rig.lend(work, laptop)
+            leaves(rig, laptop)
+            rig.partition(main, laptop, on=False)
+            rig.run()
+            self.assertEqual((rig.where(work)["on"], main.move_state(work)), (["Main"], "returned"))
+
+        def put_back(moves):
+            rig, main, laptop = self.linked(moves=moves)
+            codex, saved = main.add("codex", CODEX), main.copy()
+            rig.lend(codex, laptop)
+            rig.run()
+            main.stop()
+            main.put_back(saved, "whole")
+            leaves(rig, laptop)
+            main.start()
+            rig.run()
+            self.assertEqual((rig.where(codex)["on"], len(rig.where(codex)["put away"])), (["Laptop"], 1))
+        for play, rule, words in (
+                (unread, "kept with its epoch", "Main takes work's Claude Code sign-in 1 for taken, and Laptop never"),
+                (put_back, "its own goes by the epoch", "codex's Codex sign-in 1 can be used on two Macs")):
+            with self.subTest(rule=rule):
+                play(SmallMoves)
+                self.caught(words, play, type("Broken", (SmallMoves,), {"without": rule}))
+
+    def test_what_a_linked_mac_knows(self):
+        """The deck, as far as the moves read it (SPEC §5.1, §6.11, §6.14), and whether the other Macs are there: at any
+        step of `live`, and when notes get lost. Moves that ask for the current deck each tick get it."""
+        asked = []
+
+        class Asking(SmallMoves):
+            def tick(self, now, machine):
+                super().tick(now, machine)
+                link = self.service
+                asked.append((link.mac.name, link.role == "main" or link.deck_is_current(),
+                              *(link.there(peer["mac"]) for peer in self.store.peers())))
+        rig, main, laptop = self.linked(moves=Asking)
+        air = rig.mac("Air")
+        rig.link(main, air)
+        work, codex = main.add("claude_cli", WORK), main.add("codex", CODEX)
+        rig.lend(work, laptop)
+
+        def live(seconds, step):
+            asked.clear()
+            rig.live(seconds, step=step)
+            self.assertNotIn(False, [there for _name, _current, *others in asked for there in others])
+            return {name for name, current, *_others in asked if current}
+
+        def told(mac, who):
+            names = {one["mac"]: one["name"] for one in mac.link.deck["macs"]}
+            account, = (one for one in mac.link.deck["accounts"] if one["provider"] == who.provider)
+            link = account["link"]
+            return (names.get(link["holder"]), link["status"], link["dead"], link["sure"], account["health"],
+                    account["credential"]["expires_at"])
+        for step in (10, 60, 3600, 86400):
+            with self.subTest(step=step):
+                self.assertEqual(live(max(step, 60), step), {"Main", "Laptop", "Air"})
+                for mac in (laptop, air):
+                    self.assertEqual(told(mac, work), ("Laptop", "lent", False, True, "ok",
+                                                       laptop.account(work)["expires_at"]))
+                    self.assertEqual(told(mac, codex), ("Main", "held", False, True, "ok",
+                                                        main.account(codex)["expires_at"]))
+        work.ended = "by its owner"
+        live(9 * 3600, 3600)                                        # an access token lasts 8 hours: now it shows
+        self.assertEqual(told(air, work)[:5], ("Laptop", "lent", True, True, "needs_signin"))
+        self.assertTrue(main.link.dead(protocol.account_ref(*work.account)))
+        rig.lend(codex, laptop)
+        rig.hub.drop(1)
+        live(60, 10)                                                # so long the last answer counts as recent
+        self.assertEqual((live(60, 10), told(air, codex)[0]), ({"Main"}, "Main"))
+        rig.hub.drop(0)
+        self.assertEqual((live(400, 10), told(air, codex)[:2]), ({"Main", "Laptop", "Air"}, ("Laptop", "lent")))
+
+    def test_a_note_that_does_not_follow_its_shape(self):
+        """A real Mac drops it without a word, and then nothing of that Mac gets through any more."""
+        def played(email):
+            rig, _main, laptop = self.linked()
+            holding = {"provider": "codex", "identity": "1", "main_id": None, "epoch": 1, "status": "adopted",
+                       "keep": False, "idle_s": 0, "login_ends_at": None, "health": "ok", "email": email}
+            laptop.link.moves.holdings = lambda: [holding]
+            laptop.link.send_soon()
+            rig.run()
+        played(None)
+        self.caught(r"Main got a ctl that doesn't follow its shape \(payload.holdings\[0\].email", played, "")
 
     def test_a_power_cut_right_after_a_note(self):
         """The second review's N11: the note is out, and the commit before it is not on the disk yet."""
@@ -1073,26 +1289,75 @@ class LinkTests(RigTestCase):
         """SPEC §6.11: its database names that link until a join is through, and a join opens a carrier before that."""
         class Frozen(SmallMoves):
             def freeze_copy(self, standing):
+                mac = self.service.mac
                 for row in self.engine.store.accounts():
                     self.engine.store.update(row["id"], owner="moved", flags={"copied": "Laptop"})
-        rig, laptop, air, *_accounts = self.copied(moves=Frozen)
+                keychain.delete(ITEM, "casey", keychain=mac.keychain)
+                (mac.paths.codex_home / "auth.json").unlink()
+                out = {app: {"state": "none", "account": None} for app in protocol.LINK_PROVIDERS}
+                self.store.set_meta(copied={"mac": "Laptop", "at": 0, "hw": mac.hardware, "cleaned": True, "live": out,
+                                            "decided": False})
+        rig, laptop, air, work, codex = self.copied(moves=Frozen)
         check = RigLink.standing
-
-        def called(keys):                   # by the keyring, whether it can tell a copied Mac already or not (P1)
-            return mock.patch.object(RigLink, "standing", lambda link: dataclasses.replace(
-                check(link), **({"keys": keys} if link.mac is air else {})))
+        copied = mock.patch.object(RigLink, "standing", lambda link: dataclasses.replace(
+            check(link), **({"keys": "copied"} if link.mac is air else {})))        # until the keyring can tell (P1)
 
         def spoken():
+            return air.link.role, {note.slot for note in rig.notes if note.mac == "Air"}
+        with contextlib.nullcontext() if KEYRING_KNOWS_THE_HARDWARE else copied:
+            air.start()
             air.link.connect(rig.open_carrier(air, {"kind": "memory"}, group=laptop.link.store.meta("group"),
                                               member=laptop.id, token=None))
             air.link.send_soon()
             air.turn()
-            return air.link.role, [note.slot for note in rig.notes if note.mac == "Air"]
-        with called("copied"):
+        self.assertEqual((air.link.store.role(), air.id, spoken()), ("linked", laptop.id, ("standalone", set())))
+        if KEYRING_KNOWS_THE_HARDWARE:
+            rig.link(rig["Main"], air)                              # and under an id of its own it speaks
+            self.assertNotEqual(air.id, laptop.id)
+            self.assertEqual(spoken(), ("linked", {"join", "ctl"}))
+            self.assertEqual([rig.where(who)["on"] for who in (work, codex)], [["Laptop"], ["Laptop"]])
+
+    def test_what_was_under_way_on_a_copied_mac(self):
+        """SPEC §6.11, F2. AccountDeck keeps full paths of a sign-in window's folder and of the files a switch replaced.
+        On real Macs they are the same; here the copy needs its own, or it would reach for the other Mac's."""
+        rig, _main, laptop = self.linked()
+        home = laptop.sign_in(HOME)                                 # the window is closed, its login not taken yet
+        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        laptop.tick()
+        with self.assertRaisesRegex(AssertionError, "home's Claude Code sign-in 1 can be used on two Macs"):
             air.start()
-            self.assertEqual((air.link.store.role(), spoken()), ("linked", ("standalone", [])))
-        with called("ok"):
-            self.assertEqual(spoken(), ("linked", ["ctl"]))
+        rig.excused.add(home)
+        air.tick()                                                  # today it takes the login as if it were its own
+        self.assertEqual([one.place for mac in (laptop, air) for one in mac.copies()], ["home's saved record, v2"] * 2)
+
+        rig, _main, laptop = self.linked()
+        codex, two = laptop.add("codex", CODEX, live=True), laptop.add("codex", "two@example.test")
+        rig.excused.update((codex, two))
+        with laptop.crash(after="file:home/.codex/auth.json"):
+            laptop.use(two)
+        air = rig.mac("Air", copy_of=laptop.copy())
+        air.confirm("recover", provider="codex")
+        self.assertEqual((air.live("codex"), laptop.live("codex")), (codex.identity, two.identity))
+
+    def test_another_macs_folder(self):
+        """The second review's N48: the Air was once set up from the Laptop, so it has the same vault key, and somebody
+        puts the Laptop's AccountDeck folder of today on it by hand."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        laptop.plant("anything", {})                                # its first record: that makes the key
+        air = rig.mac("Air", copy_of=laptop.copy())
+        rig.link(main, laptop, air)
+        work = main.add("claude_cli", WORK)
+        rig.lend(work, laptop)
+        rig.run()
+        air.stop()
+        air.put_back(laptop.copy())
+        rig.check()                                                 # AccountDeck's next start there has to notice
+        with self.assertRaisesRegex(AssertionError, "can be used on two Macs(?s:.*)Air: work's saved record, v2"):
+            air.start()
+        self.freeze(air, work)
+        rig.check()
+        self.assertEqual((rig.where(work)["on"], len(rig.where(work)["put away"])), (["Laptop"], 1))
 
     def test_claude_code_goes_on_with_a_copied_login(self):
         """The second review's N41: on a copied Mac Claude Code renews the login that came along, before AccountDeck is
@@ -1136,7 +1401,7 @@ class LinkTests(RigTestCase):
         laptop.speaks = (2, 2)                                      # an AccountDeck of another time
         rig.partition(main, laptop, on=False)
         rig.run()
-        self.assertEqual((laptop.link.dropped, laptop.move_state(work)), (["version"], None))
+        self.assertEqual((set(laptop.link.dropped), laptop.move_state(work)), ({"version"}, None))
         laptop.speaks = None
         main.link.send_soon()
         rig.hub.fail_next("unreachable", 2)
@@ -1147,7 +1412,7 @@ class LinkTests(RigTestCase):
         laptop.restart()
         rig.run()
         laptop.link.dropped.clear()
-        for note in [note for note in rig.notes if note.slot == "ctl"]:
+        for note in [note for note in rig.notes if note.slot in ("ctl", "deck")]:
             rig.replay(note)
             rig.run()
         self.assertEqual(set(laptop.link.dropped), {"seq"})

@@ -57,7 +57,7 @@ from unittest import mock
 
 from tests.test_antigravity_store import FakeSecurity, _split
 
-from accountdeck import __version__, core, procs
+from accountdeck import __version__, core, procs, switch_codex
 from accountdeck import engine as engine_module
 from accountdeck.config import Paths
 from accountdeck.core import DB_FILE, UNFINISHED, VAULT_SUFFIX, DeckError, Vault, is_frozen, json_bytes, read_json
@@ -81,11 +81,13 @@ START = 1_800_000_000.0         # when every rig begins, so that a run repeats e
 USER = "casey"                  # the login name Claude Code files its keychain item under
 WAL = DB_FILE + "-wal"
 GIVEN = ("sent", "took", "forgotten")       # a giver's move in one of these: its copy is gone for good
+PACE = 10.0                     # seconds between two ticks of `Rig.live`
 RELAY, SETUP_TOKEN = "https://relay.example.test", "made-up-setup-token"
 CARRIERS = ("memory", "folder", "relay")
 # What the rig does itself until the code does it: the engine calls the link's `recover`, `tick` and `woke` (SPEC
 # §6.11), the keyring is told the Mac's hardware (§3.4 `hw`), and `check` asks which holding a sign-in is from.
 ENGINE_KNOWS_THE_LINK = hasattr(Engine, "_finish_start")
+ENGINE_HAS_THE_THIRD_CLOCK = "real_uptime" in inspect.signature(Engine).parameters
 KEYRING_KNOWS_THE_HARDWARE = "hw" in inspect.signature(Keyring).parameters
 CHECK_ASKS_FOR_EPOCHS = len(inspect.signature(Keyring.check).parameters) > 2
 BARRIER = "link-sync"           # the file the disk is flushed by before a note leaves (§6.1)
@@ -152,7 +154,28 @@ class Copy:
                                or self.usable and self.kind not in ("older", "memory"))
 
     def __str__(self):
-        return f"{self.mac}: {self.place} (login {self.login}{'' if self.works else ', used up'})"
+        state = "" if self.works else ", used up" if self.login < self.sign_in.newest else ", over"
+        return f"{self.mac}: {self.place} (login {self.login}{state})"
+
+
+@dataclass(frozen=True)
+class Death:
+    """With `reuse="end"`: somebody tried a used-up login again, and that ended the whole sign-in (`Rig.deaths`). Its
+    account has to sign in again wherever it was in use."""
+    sign_in: object         # providers.fake.SignIn
+    login: int              # the one that was tried again ...
+    by: str                 # ... by "AccountDeck" or a session ...
+    mac: str                # ... on this Mac
+    places: tuple           # [Copy]: what worked until then
+
+    @property
+    def on(self):
+        """The Macs it died on: those that had the login that worked."""
+        return sorted({one.mac for one in self.places})
+
+    def __str__(self):
+        return (f"{self.sign_in} died on {' and '.join(self.on) or 'no Mac'}, because {self.by} on {self.mac} used "
+                f"login {self.login} again")
 
 
 # ---- the login keychains ----
@@ -275,6 +298,33 @@ class _Processes(FakeProcessController):
     def snapshot(self):
         return [row for row in super().snapshot() if MacProcessController._relevant(self, row.name, row.path)]
 
+    def launch_claude_cli(self, claude_exe, config_dir, cwd):
+        process = super().launch_claude_cli(claude_exe, config_dir, cwd)
+        process["window"] = str(config_dir)
+        return process
+
+    def cli_enrollment_exited(self, process):
+        """A sign-in window is known again after AccountDeck started anew, as a real Mac knows it by its pid: the record
+        AccountDeck kept is from when it was open. One that came with a copy of another Mac never ran here."""
+        if "window" not in process:
+            return super().cli_enrollment_exited(process)
+        return all(call[2]["exited"] for call in self.calls
+                   if call[0] == "launch_claude_cli" and call[2]["window"] == process["window"])
+
+
+class _SignInPage:
+    """The helper of a Codex Add (providers.codex.RPC): it shows the page to sign in on. What the person does there is
+    `Mac.sign_in`'s."""
+
+    def __init__(self, _command, _home, **_options):
+        pass
+
+    def call(self, _method, _params):
+        return {"authUrl": "https://auth.example.test/"}
+
+    def close(self):
+        pass
+
 
 @dataclass
 class _Hook:
@@ -318,11 +368,13 @@ class Mac:
         self.engine, self._id = None, None
         self.last, self.commits = None, 0           # its last step
         self.restored = False           # its data folder was put back, and AccountDeck has not started on it since
+        self.forgetful = False          # ... or was at any time: its database may miss what it once decided
         self.unheard = False            # all of it was put back, and it has not heard from its peers since
         self.unseen = False             # all of it came from another Mac, and AccountDeck has never started on it
         self.original = None            # ... and that Mac's name
         self._dead = None               # (disk, keychain) at the crash, until `_bury`
         self._power = None              # the same as of the last flush, while a power cut is being waited for
+        self._ticked = 0.0              # `awake` at its last tick, or when AccountDeck started
         self._hooks, self._failing, self._stores = [], set(), []
         self._seen, self._rows, self._cipher, self._ghosts = {}, None, None, {}
 
@@ -353,11 +405,12 @@ class Mac:
             providers={"claude": FakeClaude(self.paths, [(0, CLAUDE_USAGE)], now=clock),
                        "claude_cli": ClaudeCLI(self.paths, authority.http(self.name), clock=clock, store=store),
                        "codex": AuthorityCodex(self.paths, authority, self.name, now=clock, timings=FAST)},
-            real_time=clock, real_monotonic=self.monotonic, status_sources={}, timings=FAST, start=False, inline=True)
+            real_time=clock, real_monotonic=self.monotonic, status_sources={}, timings=FAST, start=False, inline=True,
+            **({"real_uptime": self.uptime} if ENGINE_HAS_THE_THIRD_CLOCK else {}))
         engine._doctor_due = float("inf")           # it looks at this computer's own folders
         engine.cli.sleep = self.rig.pass_time       # between two tries of a move (SPEC §6.1), once P3 waits by it
         engine.prefs.set_internal("cli_autoswitch", self.rig.autoswitch)
-        self.engine, self.restored, self.unseen = engine, False, False
+        self.engine, self.restored, self.unseen, self._ticked = engine, False, False, self.awake
         self.unheard = self.unheard and bool(self.link.store.peers())
         self.rig.note(f"{self.name}: AccountDeck started")
         self.rig.check()
@@ -389,6 +442,7 @@ class Mac:
         """One engine tick, with everything in it. False when no AccountDeck runs here or the Mac sleeps."""
         if self.engine is None or self.asleep or self._dead:
             return False
+        self._awake_since_the_last_tick()
         with self._speaking():
             self.engine.tick()
             if not ENGINE_KNOWS_THE_LINK:
@@ -396,6 +450,15 @@ class Mac:
         self._look_for_ghosts()
         self.rig.check()
         return True
+
+    def _awake_since_the_last_tick(self):
+        """The engine ticks every few seconds, and takes a longer gap for a sleep, after which it reads no account for
+        half a minute (`Engine._check_resume`). In a test the last tick may be an hour ago: what this Mac was awake for
+        is no gap, so that its reads and renewals go on. A sleep and a clock that jumped stay as they are."""
+        awake, self._ticked = self.awake - self._ticked - self.engine.tick_seconds, self.awake
+        if awake > 0:
+            self.engine._wall += awake
+            self.engine._mono += awake
 
     def _look_for_ghosts(self):
         """A login is in Claude Code that has no business there: a session wrote back one of an account this Mac gave
@@ -436,7 +499,8 @@ class Mac:
             return False
         with self._speaking():
             moved = self.link.turn()
-        self.unheard = self.unheard and not all(self.link.fresh(peer["mac"]) for peer in self.link.store.peers())
+        self.unheard = self.unheard and not all(            # the last note of a Mac that left counts, fresh or not
+            self.link.fresh(peer["mac"]) or "goodbye" in peer["info"] for peer in self.link.store.peers())
         self.rig.check()
         return moved
 
@@ -609,40 +673,58 @@ class Mac:
 
         `check` passes over a data folder put back until AccountDeck has started on it: that start has to put it right.
         It passes over a whole Mac until that has heard from its peers: nothing on it can know before (SPEC §6.12). What
-        the copy itself doesn't have any more is nobody's loss; what that start throws away is."""
+        the copy itself doesn't have any more is nobody's loss; what that start throws away is.
+
+        `saved` may be another Mac's: its folder, put here by hand, or the whole of it, as Migration Assistant or a new
+        logic board does it (`rig.mac(name, copy_of=saved)`). AccountDeck's first start has to notice either (SPEC
+        §6.11), and until then `check` passes over it."""
         if self.engine is not None:
             raise AssertionError("Quit AccountDeck first")
         self.rig.check()                        # what was lost until now is not the copy's doing
-        data = str(self.paths.data_dir)
+        data, foreign = str(self.paths.data_dir), saved.mac is not self
+        disk, keychain = self._as_mine(saved) if foreign else (saved.disk, saved.keychain)
         if what == "whole":
-            self._lay_down(saved.disk, saved.keychain)
-            self.unheard = True
+            self._lay_down(disk, keychain)
+            self.unheard, self.unseen = not foreign, foreign
         elif what == "data":
-            self._lay_down({path: value for path, value in saved.disk.items() if path.startswith(data + os.sep)},
-                           below=data)
+            self._lay_down({path: value for path, value in disk.items() if path.startswith(data + os.sep)}, below=data)
         elif what == "database":
             for name in (DB_FILE, WAL, DB_FILE + "-shm"):
                 path = os.path.join(data, name)
                 Path(path).unlink(missing_ok=True)
-                if path in saved.disk:
-                    Path(path).write_bytes(saved.disk[path][0])
+                if path in disk:
+                    Path(path).write_bytes(disk[path][0])
             self.commits += 1
         else:
             raise ValueError("data, database or whole")
-        self.restored = True
-        self.rig.note(f"{self.name}: put back from a copy ({what})")
+        if foreign:
+            self.original = saved.mac.name
+            self._rename_paths(saved.mac)
+        self.restored = self.forgetful = True
+        self.rig.note(f"{self.name}: " + (f"set up from a copy of {self.original}" if foreign and what == "whole" else
+                                          f"put back from a copy{' of ' + self.original if foreign else ''} ({what})"))
         self.rig.take_stock()
 
-    def set_up_from(self, saved):
-        """This Mac's disk and keychain become those in `saved`, another Mac's `copy()`, as Migration Assistant or a new
-        logic board does it (`rig.mac(name, copy_of=saved)`). AccountDeck's first start has to notice (SPEC §0A A12);
-        until then `check` passes over this Mac."""
-        old, new = saved.mac, {vault_account(saved.mac.paths.data_dir): vault_account(self.paths.data_dir)}
-        self._lay_down({f"{self.root}{path.removeprefix(str(old.root))}": kept for path, kept in saved.disk.items()},
-                       {(service, new.get(account, account)): value
-                        for (service, account), value in saved.keychain.items()})
-        self.unseen, self.original = True, old.name
-        self.rig.note(f"{self.name}: set up from a copy of {old.name}")
+    def _as_mine(self, saved):
+        """The disk and the keychain in `saved`, another Mac's copy, with this Mac's paths. Two real Macs of one person
+        have the same, and keychain items are named after them; made-up Macs have a home each."""
+        old = saved.mac
+        mine = {path: f"{self.root}{path.removeprefix(str(old.root))}" for path in saved.disk}
+        names = {vault_account(old.paths.data_dir): vault_account(self.paths.data_dir),
+                 **{credstore.service_name(path): credstore.service_name(mine[path]) for path in saved.disk
+                    if os.path.dirname(path) == str(old.paths.cli_enroll)}}             # an open sign-in window's
+        return ({mine[path]: kept for path, kept in saved.disk.items()},
+                {tuple(names.get(name, name) for name in item): value for item, value in saved.keychain.items()})
+
+    def _rename_paths(self, old):
+        """The same inside the vault, which keeps full paths of an open sign-in window's folder and of the files a Codex
+        switch replaced: on this Mac AccountDeck must not reach for the other one's."""
+        for path in self.paths.data_dir.glob("vault/*" + VAULT_SUFFIX):
+            text, changed = self.opened(path.read_bytes()) or b"", path.stat().st_mtime_ns
+            if f"{old.root}{os.sep}".encode() in text:
+                text = text.replace(f"{old.root}{os.sep}".encode(), f"{self.root}{os.sep}".encode())
+                path.write_bytes(self._cipher[1](text))
+                os.utime(path, ns=(changed, changed))
 
     def damage_database(self):
         """The database becomes unreadable: the next start puts the newest of its own backups back
@@ -651,7 +733,7 @@ class Mac:
             raise AssertionError("Quit AccountDeck first")
         (self.paths.data_dir / WAL).unlink(missing_ok=True)
         (self.paths.data_dir / DB_FILE).write_bytes(b"SQLite format 3\0" + b"\xff" * 8192)
-        self.restored = True
+        self.restored = self.forgetful = True
         self.commits += 1
         self.rig.note(f"{self.name}: its database is damaged")
 
@@ -676,7 +758,7 @@ class Mac:
         path = self.paths.data_dir / DB_FILE
         stamp = self.commits, _stamp(path), _stamp(path.with_name(WAL))
         if self._rows is None or self._rows.stamp != stamp:
-            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[])
+            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[], looked=False)
             if stamp[1]:
                 db = core._read_only(path, immutable=not (stamp[2] and stamp[2][1]))
                 db.row_factory = sqlite3.Row
@@ -843,9 +925,17 @@ class Mac:
         self.rig.check()
         return sign_in
 
-    def sign_in(self, email, **how):
-        """Add for Claude Code as a person does it: the window opens, they sign in, and they close it. The next ticks
-        take the login. Answers its SignIn."""
+    def sign_in(self, email, *, provider="claude_cli", **how):
+        """Add as a person does it. Claude Code: the window opens, they sign in, they close it, and the next ticks take
+        the login. Codex: they sign in on the page and choose Save Sign-In. Answers its SignIn."""
+        if provider == "codex":
+            self.confirm("add", provider="codex")
+            sign_in, login = self.rig.authority.sign_in(provider, email, **how)
+            (self.engine.login["_flow"].home / "auth.json").write_bytes(json_bytes(login))
+            self.rig.stored(login)
+            self.confirm("finish-login", provider="codex")
+            self.rig.check()
+            return sign_in
         self.engine.cli.begin_enrollment()
         _name, folder, process = next(call for call in reversed(self.processes.calls) if call[0] == "launch_claude_cli")
         sign_in, (credentials, account) = self.rig.authority.sign_in("claude_cli", email, **how)
@@ -873,17 +963,23 @@ class Mac:
             self.engine.cli.refresh(row["id"], for_switch=True)
         self.rig.check()
 
+    def confirm(self, name, **body):
+        """What a person does in AccountDeck that shows a plan first ("switch", "add", "recover"...): the plan, then
+        yes, then it runs to its end. Answers its report."""
+        plan = self.engine.action("switch-plan", body if name == "switch" else {**body, "purpose": name})["plan"]
+        now = {} if plan["provider"] == "claude_cli" else {"consent": "now"}
+        self.engine.action(name, {**body, "plan_id": plan["plan_id"], **now})
+        if not self.engine.runner.wait(30):
+            raise AssertionError(f"{name!r} did not end")
+        self.alive()                            # it ran on a thread of its own, where AccountDeck may have crashed
+        return self.engine.runner.report() or {}
+
     def use(self, who, provider=None):
         """The person switches to the account in AccountDeck."""
-        row, engine = self.account(who, provider), self.engine
-        plan = engine.action("switch-plan", {"id": row["id"]})["plan"]
-        body = {"id": row["id"], "plan_id": plan["plan_id"]}
-        engine.action("switch", {**body, "consent": "now"} if row["provider"] == "codex" else body)
-        if not engine.runner.wait(30):
-            raise AssertionError("the switch did not end")
+        row = self.account(who, provider)
+        report = self.confirm("switch", id=row["id"])
         if self.live(row["provider"]) != row["identity"]:
-            raise AssertionError(f"{self.name} did not switch to {row['label']}: "
-                                 f"{(engine.runner.report() or {}).get('message')}")
+            raise AssertionError(f"{self.name} did not switch to {row['label']}: {report.get('message')}")
         self.rig.check()
 
     def plant(self, key, record):
@@ -1093,7 +1189,7 @@ class NoMoves(Moves):
         return []
     recover = finish_leaving = tick = on_moves = on_answers = on_holdings = on_accounts = on_recall = _nothing
     offered = answers = holdings = accounts_for = recalls = left = _nothing
-    freeze_copy = end_rows = copy_away = copy_gone = _nothing           # a copied Mac, and one that joins (§6.11)
+    freeze_copy = copy_away = copy_gone = end_rows = set_epoch = keep_deliveries = _nothing     # what a join asks for
 
 
 class RigLink(LinkService):
@@ -1101,9 +1197,12 @@ class RigLink(LinkService):
     and what SPEC §4.3 and §6.11 say of a ctl. It has no thread: `turn` is one turn of `ad2-link`. In it a ctl goes
     out when something asked for one (`send_soon`), when a peer started anew, or when HEARTBEAT is over.
 
-    Left out: the deck (so `deck_is_current` only says that the Main Mac was heard just now), readings, remote actions,
-    the state, numbers beyond reason. And a start with a locked keychain isn't held up, as it has to be in the end:
-    `tick` only tries `recover` again."""
+    The deck has what the moves and the merge read of it (§5.1): the accounts, each with its `link`, its `health` and
+    its `credential`, and the Macs. It is not kept over a restart. A reading says when the access token of an account
+    ends that a Linked Mac has, and nothing else.
+
+    Left out: the rest of both, remote actions, the state, numbers beyond reason. And a start with a locked keychain
+    isn't held up, as it has to be in the end: `tick` only tries `recover` again."""
 
     def __init__(self, engine):
         super().__init__(engine)
@@ -1114,7 +1213,13 @@ class RigLink(LinkService):
         self.hellos, self.greeted, self.heard, self.ctls = {}, set(), {}, {}
         self.listening, self.failing = self.uptime(), None          # since when without a gap (§5.4)
         self.unsent, self.sent, self.failed = True, 0.0, 0
+        # On a Linked Mac the last deck accepted, its number, and that of the newest one sent here. On the Main Mac, of
+        # each Linked Mac: the deck it was sent last (what it said, its number, when), and its newest fresh holdings.
+        self.deck = self.deck_number = self.deck_seq = None
+        self.decks, self.said, self.readings, self.looked = {}, {}, {}, 0.0
+        self.first = {}                                 # the number of each peer's first fresh ctl (§4.3, step 7)
         self.unlinked = False                           # the last ctl of an Unlink has to say so (§6.8 U5)
+        self.watching = False                           # the next one asks for an answer at once (§5.4)
         self.ready = self.copied = False
         self.alerts, self.dropped = [], []              # what `alert` was called with; why notes were dropped
         self.pairing, self.moves = Pairing(self), self.mac.rig.moves(self)
@@ -1217,7 +1322,29 @@ class RigLink(LinkService):
         return False if self.listening <= since else None
 
     def deck_is_current(self):
-        return self.recent(self.store.meta("main"))
+        """A Linked Mac whose moves ask this in vain counts as watching (§5.4): the Main Mac answers its next ctl at
+        once, so it is true a few rounds later (with a deck that got lost, after the next heartbeat)."""
+        current = self.deck is not None and self.deck_number == self.deck_seq and self.recent(self.store.meta("main"))
+        if not current and self.role == "linked":
+            self.watching = self.unsent = True
+        return current
+
+    def dead(self, ref):
+        """Main Mac: the Mac that has the account says itself that its own sign-in no longer works (§5.1)."""
+        for row in self.engine.store.accounts():
+            who = row["provider"], row["identity"]
+            if protocol.account_ref(*who) == ref:
+                if not is_frozen(row):
+                    return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin"
+                holder = (self.store.account(*who) or {}).get("holder")
+                return any(one["health"] == "needs_signin" for mac, said in self.said.items() if holder in (None, mac)
+                           and self.store.peer(mac)["removed"] is None for one in said
+                           if (one["provider"], one["identity"]) == who)
+        return False
+
+    def reading(self, main_id):
+        """Main Mac: the last reading of an account by the Mac that has it, or None (§4.5 `readings`)."""
+        return self.readings.get(((self.store.account_by_main_id(main_id) or {}).get("holder"), main_id))
 
     def alert(self, window, *, account=None, **args):
         self.alerts.append((window, account, args))
@@ -1255,11 +1382,14 @@ class RigLink(LinkService):
         if self.failing is not None and self.uptime() - self.failing >= protocol.OFFLINE_HOT:
             self.listening = self.uptime()
         self.failed, self.failing = 0, None
-        for item in items:
+        for item in sorted(items, key=lambda item: item.slot == "deck"):            # a ctl goes first (§4.3)
             try:
                 self._take(item)
             except (crypto.LinkCryptoError, protocol.ProtocolError) as error:
                 self.dropped.append(getattr(error, "reason", error.code))
+                if error.code == "payload":             # dropped without a word, and that is always the sender's fault
+                    raise AssertionError(self.mac.rig._told(
+                        f"{self.mac.name} got a {item.slot} that doesn't follow its shape ({error})", [])) from error
         self.pairing.tick(self.engine.clock())
         return bool(items) or sent or self.unsent and self.role != "standalone"
 
@@ -1270,39 +1400,108 @@ class RigLink(LinkService):
         if not self.keyring.settled(self.store):        # the keychain was locked, say: tried until it works, and
             self.keyring.record(self.store)             # nothing leaves this Mac before (§3.4)
             self.unsent = True
+        if self.role == "main" and not self.unsent and now - self.looked >= protocol.DECK_GAP:
+            self.looked = now                           # a deck that says something new goes out by itself (§5.1)
+            self.unsent = any(self.decks.get(peer["mac"], ("",))[0] != json.dumps(self._deck(peer))
+                              for peer in self.store.peers())
         if not self.unsent and now - self.sent < protocol.HEARTBEAT:
             return False
         self.unsent = False                             # first: what is asked for on the way goes out next time
         try:
             for peer in self.store.peers(removed=True):
                 if "gone" not in peer["info"]:
-                    self.carrier.put(peer["mac"], "ctl", self._ctl(peer))
+                    mac, number = peer["mac"], self.next_seq()
+                    deck = self._new_deck(peer) if self.role == "main" and peer["removed"] is None else None
+                    self.ctls[mac, number] = self.uptime()
+                    self._put(peer, "ctl", number, self._ctl(peer))
+                    if deck is not None:
+                        self._put(peer, "deck", self.decks[mac][1], deck)
         except BaseException:
             self.unsent = True
+            self.decks.clear()
             raise
-        self.sent = now
+        self.sent, self.watching = now, False
         return True
 
+    def _put(self, peer, slot, number, payload):
+        identity, group = self.identity(), self.store.meta("group")
+        key = crypto.direction_key(identity, peer["x25519"], group=group, sender=identity.mac, recipient=peer["mac"])
+        mine = protocol.PV_MIN, protocol.PV_MAX
+        base = protocol.base(mac=identity.mac, name=self.name(), app=__version__,
+                             pv=protocol.common_version(mine, (peer["pv_min"], peer["pv_max"])) or protocol.PV_MAX)
+        self.carrier.put(peer["mac"], slot, crypto.seal_note(
+            identity, key, group=group, recipient=peer["mac"], slot=protocol.SLOT_NUMBERS[slot], seq=number,
+            payload={**base, **payload}))
+
     def _ctl(self, peer):
-        store, moves, identity, mac = self.store, self.moves, self.identity(), peer["mac"]
-        mine, group = (protocol.PV_MIN, protocol.PV_MAX), store.meta("group")
+        store, moves, mac = self.store, self.moves, peer["mac"]
         payload = {
-            **protocol.base(mac=identity.mac, name=self.name(), app=__version__,
-                            pv=protocol.common_version(mine, (peer["pv_min"], peer["pv_max"])) or protocol.PV_MAX),
-            "pv_range": list(mine), "hello": self.hello, "hello_echo": self.hellos.get(mac),
+            "pv_range": [protocol.PV_MIN, protocol.PV_MAX], "hello": self.hello, "hello_echo": self.hellos.get(mac),
             "floor": store.epoch_floor(), "echo": {slot: peer["seq_in"].get(slot, 0) for slot in ("ctl", "deck")},
-            "otk": moves.receive_key(), "presence": {"watching": False, "idle_s": None}, "kind": None,
+            "otk": moves.receive_key(), "presence": {"watching": self.watching, "idle_s": None}, "kind": None,
             "moves": moves.offered(mac), "answers": moves.answers(mac), "holdings": []}
         if self.role == "main":
             payload.update(accounts=moves.accounts_for(mac), recall=moves.recalls(mac),
-                           removed=peer["removed"] is not None)
+                           removed=peer["removed"] is not None, deck_seq=self.decks.get(mac, (None, 0))[1])
         else:
-            payload.update(holdings=moves.holdings(), unlinked=self.unlinked)
-        key = crypto.direction_key(identity, peer["x25519"], group=group, sender=identity.mac, recipient=mac)
-        seq = self.next_seq()
-        self.ctls[mac, seq] = self.uptime()
-        return crypto.seal_note(identity, key, group=group, recipient=mac, slot=protocol.SLOT_NUMBERS["ctl"], seq=seq,
-                                payload=payload)
+            payload.update(holdings=moves.holdings(), unlinked=self.unlinked, readings=[
+                {"main_id": known["main_id"], "at": self.engine.clock(), "usage": None, "error": None,
+                 "credential": self._credential(row)} for row in self.engine.store.accounts() if not is_frozen(row)
+                and row["provider"] in protocol.LINK_PROVIDERS and (
+                    known := store.account(row["provider"], row["identity"])) and known["main_id"]])
+        return payload
+
+    @staticmethod
+    def _credential(row):
+        return {"state": row["credential_state"], "expires_at": row["expires_at"]}
+
+    def _deck(self, peer):
+        """What the deck for that Mac says: its `accounts` and its `macs`."""
+        store, me, accounts = self.store, self.store.meta("mac"), []
+        moving = {(move["provider"], move["identity"]) for move in store.moves(open_only=True)
+                  if move["kind"] != "retire"}
+        for row in self.engine.store.accounts():
+            who, gone = (row["provider"], row["identity"]), is_frozen(row)
+            if row["provider"] not in protocol.LINK_PROVIDERS:
+                continue
+            link = store.account(*who) or {"holder": None if gone else me, "status": "signin" if gone else "held",
+                                           "epoch": 0, "keep": False, "recall": None}
+            holder, ref = link["holder"], protocol.account_ref(*who)
+            said = next((one for one in self.said.get(holder, ()) if (one["provider"], one["identity"]) == who), {})
+            reading = self.reading(row["id"]) or {"credential": {"state": row["credential_state"], "expires_at": None}}
+            accounts.append({
+                "id": row["id"], "provider": row["provider"], "label": row["label"],
+                "health": said.get("health") or row["flags"].get("health", "ok"),
+                "credential": reading["credential"] if gone else self._credential(row),
+                "link": {"ref": ref, "holder": holder, "status": "moving" if who in moving else link["status"],
+                         "epoch": link["epoch"], "keep": bool(link["keep"]), "recall": link["recall"],
+                         "dead": self.dead(ref), "sure": None if who in moving else self._sure(holder, peer),
+                         "returns_at": None, "lend_block": None}})
+        mac = {"kind": None, "app": None, "heard": None, "holds": []}
+        return accounts, [{**mac, "mac": me, "name": self.name(), "role": "main", "there": True}, *(
+            {**mac, "mac": one["mac"], "name": one["name"], "role": "linked", "there": self.there(one["mac"])}
+            for one in store.peers())]
+
+    def _new_deck(self, peer):
+        """The whole deck for that Mac when it says something new, or the last one is a HEARTBEAT old; else None."""
+        (accounts, macs), now, me = self._deck(peer), self.engine.clock(), self.store.meta("mac")
+        before, what = self.decks.get(peer["mac"]), json.dumps([accounts, macs])
+        if before is not None and before[0] == what and now - before[2] < protocol.HEARTBEAT:
+            return None
+        self.decks[peer["mac"]] = what, self.next_seq(), now
+        return {"rev": 1, "at": now, "main": {"mac": me, "name": self.name(), "kind": None}, "ready": True,
+                "settings": {}, "accounts": accounts, "macs": macs, "in_use": me, "pending": None, "report": None,
+                "providers": {app: {} for app in ("claude", "claude_cli", "codex", "antigravity")}, "recovery": {},
+                "needs": {"count": 0, "items": []}, "alerts": [], "events": [], "banners": [], "recommender": {},
+                "lend": {app: {"pick": None, "why": None} for app in protocol.LINK_PROVIDERS}}
+
+    def _sure(self, holder, peer):
+        """`link.sure` (§7.4): whether the Mac that has the account has answered since `peer` was added."""
+        if holder in (None, self.store.meta("mac")):
+            return True if holder else None
+        if self.store.peer(holder)["seq_echo"] > peer["info"].get("since", 0):
+            return True
+        return False if self.there(holder) is False else None
 
     def _take(self, item):
         """A fetched note, by the steps of §4.3 and in their order. A LinkCryptoError or ProtocolError drops it."""
@@ -1320,14 +1519,24 @@ class RigLink(LinkService):
         try:
             protocol.check(protocol.SLOT_NAMES[header.slot], note)
         except protocol.ProtocolError as error:
-            if error.code == "version":
+            if error.code == "version" and "pv_range" in note:
                 store.update_peer(sender, pv_min=note["pv_range"][0], pv_max=note["pv_range"][1], app=note["app"])
             raise
-        if header.slot != protocol.SLOT_NUMBERS["ctl"]:
+        if header.slot == protocol.SLOT_NUMBERS["deck"]:
+            if not store.accept_seq(sender, "deck", header.seq):
+                raise protocol.ProtocolError("an old note", code="seq")
+            if header.seq > self.first.get(sender, protocol.SEQ_MAX):
+                self.deck, self.deck_number = note, header.seq
             return
         self.counter.jump(max(note["echo"].values()))
-        if note.get("unlinked") and self.role == "main":
-            self.moves.left(sender, note["holdings"], note["answers"])      # no agreed name yet: reports/P8-rig.md
+        if note.get("unlinked") and self.role == "main":    # the last word of that Mac, fresh or not (§6.8)
+            with store.transaction():
+                store.accept_seq(sender, "ctl", header.seq)
+                if peer["removed"] is None:
+                    store.update_peer(sender, info={**store.peer(sender)["info"], "goodbye": {
+                        name: note[name] for name in ("answers", "holdings")}})
+            self.moves.left(sender, note["holdings"], note["answers"])
+            return
         fresh = note["hello_echo"] == self.hello
         with store.transaction():
             if not store.accept_seq(sender, "ctl", header.seq):
@@ -1340,16 +1549,22 @@ class RigLink(LinkService):
         self.pairing.on_note(header, note)
         if self.hellos.get(sender) != note["hello"]:
             self.hellos[sender], self.unsent = note["hello"], True      # a peer that started anew is answered at once
+            self.decks.pop(sender, None)                                # ... and gets a new deck
         if not fresh:
             return
+        self.first.setdefault(sender, header.seq)
+        self.deck_seq = note.get("deck_seq")
         self.greeted.add(sender)
         self.heard[sender] = self.uptime()
+        self.unsent = self.unsent or note["presence"]["watching"]           # the sender waits for an answer (§5.4)
         if peer["removed"] is not None:
             self.moves.on_moves(sender, note["moves"])                  # only to be answered (§0A A10, point 2)
             return
         self.moves.on_answers(sender, note["answers"])
         self.moves.on_moves(sender, note["moves"])
         if self.role == "main":
+            self.said[sender] = note["holdings"]
+            self.readings.update({(sender, one["main_id"]): one for one in note.get("readings", [])})
             self.moves.on_holdings(sender, note["holdings"])
         else:
             self.moves.on_accounts(note.get("accounts", []))
@@ -1364,7 +1579,9 @@ class Rig:
     """The Macs, what joins them, and the check. One at a time: `close()` it (RigTestCase does).
 
     `seed` decides every fault of the hub, every id, and `rig.random`, the test's own choices: a run that fails is the
-    same run again with the same seed. `reuse`: what a login used twice does (TokenAuthority). `autoswitch`: whether
+    same run again with the same seed. `reuse`: what a login used twice does (TokenAuthority). With "end" the check
+    fails at every sign-in that dies of it and says where it died; `deaths` lists them all, also those of an account the
+    test gave up before (`may_lose`), so that a scenario can tell what such a provider costs. `autoswitch`: whether
     AccountDeck switches terminals by itself, which would disturb most tests. `moves` and `service`: the classes that
     stand for link.moves.Moves and link.service.LinkService.
 
@@ -1388,15 +1605,23 @@ class Rig:
         self.authority.wait = self.pass_time
         self.authority.excused = lambda mac, by: self[mac].unheard or any(
             session.copied for session in self[mac].sessions if str(session) == by)
+        # A renewal inside a move waits longer than any other (SPEC §6.1).
+        self.authority.hurried = lambda mac, sign_in, waited: waited < protocol.MOVE_TIMEOUT and any(
+            move["state"] in ("freezing", "taking") and (move["provider"], move["identity"]) == sign_in.account
+            for move in self[mac].tables().moves)
+        self.authority.over = self._died
         self.keychains = Keychains(self)
         self._temp = tempfile.TemporaryDirectory(prefix="ad2-rig-")
         self.folder = Path(self._temp.name).resolve()
-        self._checked = 0                       # the faults a test has already seen
+        self.deaths = []                        # [Death], with `reuse="end"`
+        self._checked = self._mourned = 0       # the faults and deaths a test has already seen
         self._kept, self._may_go = {}, set()    # SignIn -> where AccountDeck had it at the last look; `may_lose`
+        self._agreed = set()                    # the ids of the moves both Macs say were taken
         self.excused = set()                    # SignIns that two Macs had before they were linked, until that is over
-        self._patches = self._patched()
+        self._patches, self._luck = self._patched(), random.getstate()
         for patch in self._patches:
             patch.start()
+        random.seed(f"luck {seed}")             # when AccountDeck reads an account is spread by it (scheduler.JITTER)
         Rig._open = self
 
     def close(self):
@@ -1411,6 +1636,7 @@ class Rig:
         finally:
             for patch in reversed(self._patches):
                 patch.stop()
+            random.setstate(self._luck)
             Rig._open = None
             self._temp.cleanup()
         self._raise_faults()
@@ -1421,7 +1647,7 @@ class Rig:
         mac = Mac(self, name)
         self.macs.append(mac)
         if copy_of is not None:
-            mac.set_up_from(copy_of)
+            mac.put_back(copy_of, "whole")
         if start:
             mac.start()
         return mac
@@ -1520,14 +1746,27 @@ class Rig:
             self.pass_time(1)
         raise AssertionError(self._told("the Macs never come to rest", []))
 
-    def live(self, seconds, *, step=10.0):
-        """Time passes as it does on real Macs: every `step` seconds a tick and a turn on each that is awake."""
+    def live(self, seconds, *, step=PACE):
+        """Time passes as it does on real Macs: every PACE seconds a tick and a turn on each that is awake.
+
+        For hours and days give a longer `step`. Its last minute goes at the same pace, as much of what AccountDeck does
+        takes a few ticks and notes in a row. Before that nothing happens but that the Macs go on hearing from each
+        other, else each would take the others for silent. Idle minutes don't count there: a tick adds PACE seconds to
+        them at most (protocol.IDLE_STEP_MAX)."""
         until = self.clock() + seconds
         while self.clock() < until:
-            self.pass_time(min(step, until - self.clock()))
-            for mac in self.macs:
-                mac.tick()
-                mac.turn()
+            left = min(step, until - self.clock())
+            ticks = [PACE] * min(6, int(left // PACE)) if left > PACE else [left]
+            quiet = left - sum(ticks)
+            for part in (max(quiet - protocol.HEARTBEAT, 0.0), min(quiet, protocol.HEARTBEAT)) if quiet else ():
+                self.pass_time(part)
+                for mac in self.macs * 2:
+                    mac.turn()
+            for moment in ticks:
+                self.pass_time(moment)
+                for mac in self.macs:
+                    mac.tick()
+                    mac.turn()
 
     def lend(self, who, to):
         """The Main Mac lends the account to Mac `to`, as a Switch there asks for (Moves.lend, and its answer). The
@@ -1607,6 +1846,7 @@ class Rig:
                 mock.patch.object(fcntl, "fcntl", control),
                 mock.patch.object(procs, "_popen", self.keychains.popen),
                 mock.patch.object(procs, "_test_roots", list(procs._test_roots)),       # the Macs' homes go with them
+                mock.patch.object(switch_codex, "RPC", _SignInPage),
                 mock.patch.object(engine_module, "Store", Store),
                 mock.patch.object(engine_module, "LinkService", Link),
                 *([] if ENGINE_KNOWS_THE_LINK else [mock.patch.object(Engine, "_reconcile_restored", recover_first)]),
@@ -1642,11 +1882,13 @@ class Rig:
     def check(self):
         """Fails when
         - the authority found a fault, whoever caught its exception;
+        - with `reuse="end"`, a used-up login was tried again: says which account died where (`deaths`);
         - a sign-in that works is usable on two Macs;
         - a Mac that gave a sign-in away can still use it, before the other Mac has it;
         - a Mac has an account in use with a login that is used up, while another Mac has the one that works (unless a
           session on a copied Mac used it up);
         - an account's saved record has another account's login;
+        - a Mac takes a sign-in it gave for taken, and deletes its copy, though the other Mac never took it;
         - an account is lost: AccountDeck had a login of it that works, and has none any more (`_look_for_losses`).
         Names the account, the places and the last steps. But for a loss it passes over the sign-ins in `excused`."""
         self._raise_faults()
@@ -1672,6 +1914,24 @@ class Rig:
                 if any(one.usable and one.works and one.mac == mac.name for one in found.get(sign_in, ())):
                     self._fail(f"{mac.name} gave {sign_in} away (its move is {move['state']}) and can still use it",
                                found[sign_in])
+            self._look_for_a_false_took(mac, everything)
+
+    def _look_for_a_false_took(self, giver, copies):
+        """A giver deletes its copy on the word "took", which only the receiver can say (SPEC §6.2). Whether the account
+        has another sign-in elsewhere, so that it isn't lost, doesn't matter. A Mac whose database was put back may have
+        forgotten what it took."""
+        rows = giver.tables()
+        for move in () if rows.looked else rows.moves:
+            if (move["side"], move["state"]) != ("giver", "took") or move["id"] in self._agreed:
+                continue
+            others = [mac for mac in self.macs if mac is not giver and mac.id == move["receiver"]]
+            if others and not any(mac.forgetful or mac.unseen or any(
+                    (one["id"], one["state"]) == (move["id"], "took") for one in mac.tables().moves) for mac in others):
+                known = self.authority.by_fingerprint(move["fingerprint"])
+                self._fail(f"{giver.name} takes {known[0] if known else 'a sign-in'} for taken, and {others[0].name} "
+                           "never took it", [one for one in copies if known and one.sign_in is known[0]])
+            self._agreed.add(move["id"])
+        rows.looked = True
 
     def _look_for_losses(self, copies):
         """Fails when an account had a login that works at the last look and has none now: it asks for a new sign-in,
@@ -1743,24 +2003,43 @@ class Rig:
         return {"on": on, "under way": under_way, "put away": put_away, "lost": not (on or under_way or put_away)}
 
     def nothing_lost(self, *but):
-        """Fails when an account ends at Sign In Again, however it came to that: AccountDeck has no login of it that
-        works, or one of the Macs asks for a new one all the same. `but`: SignIns of accounts that may."""
+        """For the end of a scenario. Fails when the owner of an account would have to sign in again, however it came to
+        that: AccountDeck has no login of it that works; it has one, and no Mac can use it, as every copy is put away;
+        or one of the Macs asks for a new sign-in all the same. `but`: SignIns of accounts that may end so."""
         copies, accounts = self.copies(), {}
         for line in self.authority.sign_ins:
             accounts.setdefault(line.account, []).append(line)
-        kept = {one.sign_in.account for one in copies if one.kept}
+        kept, used = {}, set()
+        for one in copies:
+            if one.kept:
+                kept[one.sign_in.account] = one.sign_in
+                if one.kind not in ("put away", "waiting"):
+                    used.add(one.sign_in.account)
         asking = {account: mac.name for mac in self.macs for account in mac.asks()}
         for account, lines in accounts.items():
-            if (account not in kept or account in asking) and not any(line in but for line in lines):
-                self._fail(f"no login of {lines[-1]} works any more" if account not in kept else
-                           f"{asking[account]} asks for a new sign-in of {lines[-1]}",
-                           [one for one in copies if one.sign_in in lines])
+            what = (f"no login of {lines[-1]} works any more" + (f": {lines[-1].ended}" if lines[-1].ended else "")
+                    if account not in kept else
+                    f"{kept[account]} works, and no Mac can use it" if account not in used else
+                    f"{asking[account]} asks for a new sign-in of {lines[-1]}" if account in asking else None)
+            if what and not any(line in but for line in lines):
+                self._fail(what, [one for one in copies if one.sign_in in lines])
 
     def _raise_faults(self):
         fresh = self.authority.faults[self._checked:]
         self._checked = len(self.authority.faults)
         if fresh:
             raise AssertionError(self._told(str(fresh[0]), [])) from fresh[0]
+        dead = [one for one in self.deaths[self._mourned:] if one.sign_in not in self._may_go]
+        self._mourned = len(self.deaths)
+        if dead:
+            self._fail(str(dead[0]), dead[0].places)
+
+    def _died(self, use):
+        line = use["sign_in"]
+        death = Death(line, use["login"], use["by"], use["mac"], tuple(
+            one for one in self.copies() if one.sign_in is line and one.login == line.newest))
+        self.deaths.append(death)
+        self.note(str(death))
 
     def _fail(self, what, copies):
         raise AssertionError(self._told(what, copies))

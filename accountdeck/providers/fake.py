@@ -425,7 +425,8 @@ class TokenAuthority:
         lost         it is lost on its way there: no answer, and the login is not used up
         timeout      the answer is lost on its way back: no answer, and the login is used up
         slow         the answer takes `seconds`, for which the clock goes on (`wait`). When the caller doesn't wait that
-                     long it is a "timeout", and the new login is the caller's to have lost; a Codex helper waits
+                     long it is a "timeout", which SPEC §6.13 allows for, unless the caller gave up sooner than it may
+                     (`hurried`): then it has lost the new login. A Codex helper waits for as long as it takes
         kept         a new access token and no new refresh token: the old login goes on working everywhere
 
     An answer that comes after a crash is the rig's: it crashes the Mac at the step "provider:answer" (`point`), when
@@ -449,6 +450,8 @@ class TokenAuthority:
         self.point = lambda mac, label: None        # the rig: AccountDeck there has come to this step
         self.wait = lambda seconds: None            # ... and time passes while the provider is slow
         self.excused = lambda mac, by: False        # ... and whoever asks there can't know that another Mac has it
+        self.hurried = lambda mac, sign_in, waited: False       # ... and has to wait longer than that for an answer
+        self.over = lambda use: None                # ... and this use of a used-up login has ended the whole sign-in
         self._refresh, self._access, self._fingerprints = {}, {}, {}
         self._next, self._refusals = [], {}
 
@@ -539,6 +542,7 @@ class TokenAuthority:
                 use["result"] = "used up"
                 if self.reuse == "end":
                     line.ended = f"login {login} was used twice, the second time by {by} on {mac}"
+                    self.over(use)
                 # What a session remembers AccountDeck can't see. Any other copy it made, or let be made.
                 newer = [copy for copy in copies if copy.login > login and copy.kind != "memory"]
                 if newer and by == "AccountDeck" and login > line.untold and not excused:
@@ -550,7 +554,7 @@ class TokenAuthority:
             if others and not excused:
                 self._refuse(use, f"{by} on {mac} used login {login} of {line}, which another Mac holds too", others)
             answer = (line, *self._issue(line, keep=token if step == "kept" else None))
-            line.stray = None if impatient else line.newest
+            line.stray = None if impatient and self.hurried(mac, line, timeout) else line.newest
         self.wait(seconds)
         if by == "AccountDeck":
             self.point(mac, "provider:answer")
