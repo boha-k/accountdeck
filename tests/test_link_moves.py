@@ -3521,3 +3521,63 @@ class ForgetTests(EpochTestCase):
                               main.link.moves._ids("link-out-")), ("forgotten", None, "signin", None, []))
             rig.nothing_lost(self.work)
         self.assertGreater(crash_everywhere(make, act, then, on="Main"), 3)
+
+
+class DeclinedAgainTests(TwoMacsTestCase):
+    """What a "declined" leaves where a restore had a hand in the move (reports/P3-restore.md, asks 2 and 3; §6.11)."""
+
+    def offered(self, provider):
+        """(rig, Main, Laptop, Work, the lend): Work is lent to the Laptop, which hasn't read the offer yet, and will
+        decline it as one that isn't linked any more."""
+        rig, main, laptop, work = self.two_macs(provider)
+        rig.partition(main, laptop)
+        rig.lend(work, laptop)
+        rig.run()
+        (move,) = [one for one in main.tables().moves if one["state"] == "sent"]
+        laptop.link.store.set_meta(status="unlinking")
+        return rig, main, laptop, work, move
+
+    def test_one_whose_link_row_names_the_receiver_is_held_here_at_its_epoch(self):
+        """Ask 3: a restore wrote the link row from the item, naming the Laptop at the move's epoch. The decline makes
+        the account the Main Mac's at that epoch, beside the sign-in first, and nothing is lost."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move = self.offered(provider)
+                main.link.store.set_account(provider, work.identity, holder=laptop.id, status="lent",
+                                            epoch=move["epoch"])
+                rig.partition(main, laptop, on=False)
+                rig.run()
+                link = main.link.store.account(provider, work.identity)
+                self.assertEqual((main.move_state(work), link["holder"], link["status"], link["epoch"]),
+                                 ("returned", main.id, "held", move["epoch"]))
+                self.assertEqual(main.link.moves.epoch_of(main.account(work)), move["epoch"])
+                main.tick()
+                rig.run()
+                self.assertEqual(main.link.store.account(provider, work.identity)["holder"], main.id)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_one_that_a_restore_rebuilt_is_put_away(self):
+        """Ask 2: a `link-out` that a restore wrote from the row's record doesn't go back into the row: it is put away
+        and the account is nobody's. T7 brings a Claude Code one back; a Codex one has the mark and stays away."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move = self.offered(provider)
+                moves = main.link.moves
+                out = moves._record("link-out-" + move["id"])
+                moves.vault.put("link-out-" + move["id"], {**out, "rebuilt": True})
+                rig.partition(main, laptop, on=False)
+                rig.run()
+                link, kept = main.link.store.account(provider, work.identity), moves._record("link-retired-" + move["id"])
+                self.assertEqual((main.move_state(work), link["holder"], link["status"]), ("returned", None, "signin"))
+                self.assertEqual((kept["copied"], is_frozen(main.account(work)), main.record(work)),
+                                 (True if provider == "codex" else None, True, None))
+                self.assertEqual(moves._ids("link-out-"), [])
+                main.tick()
+                rig.run()
+                if provider == "codex":
+                    self.assertEqual((rig.where(work)["on"], len(rig.where(work)["put away"])), ([], 1))
+                    rig.nothing_lost(work)
+                else:
+                    self.assertEqual((rig.where(work)["on"], moves._ids("link-retired-")), (["Main"], []))
+                    rig.nothing_lost()

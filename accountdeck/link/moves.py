@@ -1130,7 +1130,14 @@ class Moves:
     def _close(self, move, outcome, reason, epoch=None):
         """An answer changes the account only while its row is still frozen and at the move's epoch or a lower one: else
         something newer was decided about it meanwhile, and only the move closes (§6.1). `epoch`: the answer's, which
-        for a delivery is the one the Main Mac gave the account (§6.5)."""
+        for a delivery is the one the Main Mac gave the account (§6.5).
+
+        After a "declined" the sign-in goes back into its row, and the account is this Mac's again: where a restore
+        wrote its link row from the ledger item, that row names the receiver at the move's epoch (§6.11 step 4), so it
+        becomes this Mac's at that epoch, beside the sign-in first. Else nobody would have the account, and the next
+        restore would call it `old` (§6.11 step 3; reports/P3-restore.md, ask 3). A `link-out` that a restore wrote
+        from the row's record (`rebuilt`) never goes back: it is put away, a Codex one with the mark, and the account is
+        nobody's until T7 decides (§6.11; §0A A14, A15, A16; ask 2)."""
         if move["kind"] == "deliver":
             self._close_delivery(move, outcome, reason, epoch)
             return
@@ -1142,14 +1149,25 @@ class Moves:
             row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
             ours = row is not None and is_frozen(row) and (link is None or link["epoch"] <= move["epoch"])
             out = self._record(OUT + move["id"]) if ours and outcome != "took" else None
-            if out is not None:
+            rebuilt = out is not None and bool(out.get("rebuilt"))
+            named = out is not None and not rebuilt and link is not None and link["holder"] == move["receiver"]
+            if rebuilt:
+                self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
+            elif out is not None:
                 self._put_back(provider, key, out)
+                if named:
+                    self.set_epoch(self.rows.account(key), move["epoch"])
             with self._step():
                 if ours and outcome == "took":
                     self.store.set_account(provider, identity, holder=move["receiver"], epoch=move["epoch"],
                                            status="lent" if move["kind"] == "lend" else "held", **NEW_HOLDING)
+                elif rebuilt:
+                    self.store.set_account(provider, identity, holder=None, status="signin")
                 elif out is not None:
                     self.store.update_account(key, owner="v2")
+                    if named:
+                        self.store.set_account(provider, identity, holder=self.store.meta("mac"), status="held",
+                                               epoch=move["epoch"], **NEW_HOLDING)
                 elif ours:                      # its `link-out` is damaged: nobody has this sign-in any more
                     self.store.set_account(provider, identity, holder=None, status="signin")
                 self.store.set_move(move["id"], "took" if outcome == "took" else "returned", reason=reason)
@@ -1160,7 +1178,7 @@ class Moves:
         self._changed()
         if outcome == "took":
             self.try_again(move["receiver"], provider)          # what works clears the mark (§7.2)
-        elif out is not None:
+        elif out is not None and not rebuilt:
             self._react(move, reason, key)
 
     def _drop_sent(self, move):
