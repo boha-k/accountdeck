@@ -3218,3 +3218,61 @@ class ExpireTests(EpochTestCase):
             self.assertEqual(self.kept(laptop), {})
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop"), 0)
+
+
+class CopiedSeamTests(RigTestCase):
+    """What the copied Mac asks of the moves (reports/P3-copied.md, asks 1, 2, 4 and 6), with the real Moves: a copy's
+    pass runs once F1 and F2 are done, and it is `copied.tick` alone; a start that finds Use Them Here decided finishes
+    it; a login that turns up there is judged on the move thread when Claude Code's mutex is held."""
+
+    def copy(self):
+        """A copy of the Laptop, which uses Work that the Main Mac lent it: (rig, Main, Laptop, Work, Air)."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        work = main.add("claude_cli", WORK)
+        self.assertIn("move", rig.lend(work, laptop))
+        rig.run()
+        laptop.tick()
+        self.assertTrue(laptop.engine.runner.wait(30))
+        air = rig.mac("Air", copy_of=laptop.copy())
+        return rig, main, laptop, work, air
+
+    def test_a_copy_signs_claude_code_out_and_says_nothing_in_the_link(self):
+        rig, main, laptop, work, air = self.copy()
+        ledger = air.link.keyring.load_ledger()
+        air.tick()
+        self.assertTrue(air.link.moves.started)
+        self.assertIsNone(air.live("claude_cli"))
+        rig.live(120)
+        self.assertEqual(air.link.keyring.load_ledger(), ledger)
+        self.assertEqual([note for note in rig.notes if note.mac == "Air"], [])
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost()
+
+    def test_a_start_that_finds_use_them_here_decided_finishes_it(self):
+        """C4's Keyring.forget writes the ledger item before the database: a start in between comes to
+        `finish_leaving`, which ends it, and the pass of a Mac without a link runs from then on."""
+        rig, main, laptop, work, air = self.copy()
+        air.tick()
+        moves = air.link.moves
+        moves.store.set_meta(copied={**moves.store.meta("copied"), "decided": True})
+        moves.started = False
+        moves.finish_leaving()
+        self.assertEqual((moves.store.role(), moves.started, moves.store.meta("copied")), ("standalone", True, None))
+
+    def test_a_login_that_turns_up_is_judged_off_claude_code_s_mutex(self):
+        rig, main, laptop, work, air = self.copy()
+        air.tick()
+        moves, judged = air.link.moves, []
+        with mock.patch("accountdeck.link.copied.turned_up",
+                        side_effect=lambda _moves, *args, **kwargs: judged.append(args) or True):
+            self.assertTrue(moves.turned_up("codex", {"tokens": {}}))
+            with moves.cli.mutex:
+                self.assertIsNone(moves.turned_up("claude_cli", {"credentials": {}}, signed_in=True))
+            self.assertTrue(air.engine.runner.wait(30))
+            moves.queue.ask(lambda tell: tell(True), None)          # the job queued before it has run
+        self.assertEqual(judged, [("codex", {"tokens": {}}), ("claude_cli", {"credentials": {}})])

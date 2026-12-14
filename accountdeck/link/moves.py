@@ -2379,7 +2379,9 @@ class Moves:
         """Whatever may have to be done, or done again: each part on its own, so that one that fails doesn't stop the
         others, and all of it cheap when there is nothing to do."""
         self._passing = False
-        linked = self.store.role() != "standalone"
+        # A copied Mac's database names the link it came with, in which it never speaks (§6.11): its pass is that of a
+        # Mac without a link, `copied.tick` alone.
+        linked = self.store.role() != "standalone" and not self.service.keyring.copied(self.store)
         if not self.started or self.engine.stopping.is_set():
             return
         if linked and not self._settled():
@@ -2477,9 +2479,12 @@ class Moves:
 
     # ---- a copied Mac (§6.11): built in link/copied.py (reports/P3.md, "For the lead" 21) ----
     def freeze_copy(self, standing) -> None:
-        """F1 and F2, once, at the first start on a copied Mac; F3 and F4 run from `tick`."""
+        """F1 and F2, once, at the first start on a copied Mac; F3 and F4 run from `tick`. Then its moves have started:
+        `__init__` went by the role of the link the copy came with, and `recover()` never runs on a copy."""
         from . import copied
-        return copied.freeze_copy(self, standing)
+        answer = copied.freeze_copy(self, standing)
+        self.started = True
+        return answer
 
     def copy_plan(self) -> dict:
         """The plan of Use Them Here (§8.3)."""
@@ -3247,6 +3252,20 @@ class Moves:
         diagnostics.log("link.brought_back", provider=provider, move=protocol.short_ref("mv", name))
         self._changed()
 
+    def turned_up(self, provider: str, record: dict, *, signed_in: bool = False, now: bool = False):
+        """A login that turns up on a copied Mac after F3 and F4 (§6.11, §0A A12 point 1), judged by its fingerprint
+        (copied.turned_up): one that came along goes out again, any other of a frozen row's account is this Mac's own.
+        Whose a Claude Code login is may have to be asked, which a look of the mirror doesn't do while it holds Claude
+        Code's mutex: then it is queued, as `adopt` is, and this answers None. Else, and with `now` (a save that has to
+        know, and asks under the mutex as a switch does), what copied.turned_up answers: True when it was the copy's
+        business and is done."""
+        from . import copied
+        owned = getattr(self.cli.mutex, "_is_owned", None)
+        if provider == CLAUDE and not now and (owned is None or owned()):
+            self.queue.add(lambda _tell: copied.turned_up(self, provider, record, signed_in=signed_in), wait=True)
+            return None
+        return copied.turned_up(self, provider, record, signed_in=signed_in)
+
     def adopt(self, provider: str, record: dict) -> None:
         """A login made by hand for an account whose row is frozen here (§7.4), with a fingerprint this Mac never gave
         away: `mirror()` found it in Claude Code (LinkService.frozen_live). Its caller holds `cli.mutex`, and whose login
@@ -3455,7 +3474,14 @@ class Moves:
 
     def finish_leaving(self) -> None:
         """What is left to do when a start finds link_meta.status "leaving": U6 on a Linked Mac, X2-X4 on the Main
-        Mac."""
+        Mac. On a copied Mac whose owner chose Use Them Here (`decided`), C4's end (§6.11): `Keyring.forget` writes the
+        ledger item before the database, and a start after a crash in between comes here. Its pass does C5 then, on a
+        Mac without a link."""
+        if (self.store.meta("copied") or {}).get("decided"):
+            from . import copied
+            copied.finish_use(self)
+            self.started = self.store.role() == "standalone"
+            return
         raise NotImplementedError("Moves.finish_leaving: P3")
 
     def end_rows(self, *, copied: bool = False) -> None:
