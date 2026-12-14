@@ -237,7 +237,7 @@
       relayAgain: 'Set Up Again…',
       unusableTitle: '{app} sign-ins from {main} didn’t work on {mac}',
       unusableDetail: 'Nothing was lost. {label} is still on {main}.',
-      byHandTitle: '{label} was signed in by hand on {me}',
+      byHandTitle: '{label} was signed in on {me}',
       byHandHave: '{main} already has {label}, so this sign-in is put away once no session uses it here.',
       byHandNew: 'It goes to {main} once no session uses it here.',
       removedTitle: '{main} removed this Mac from the link',

@@ -379,9 +379,9 @@ class LaterTests(MergeTestCase):
         self.assertEqual({(one["status"], one["holder"]) for one in laptop.link.store.accounts()},
                          {("adopted", laptop.id)})
         self.assertEqual(self.notices(laptop), [("by_hand", "retired"), ("by_hand", "coming")])
-        told = [("work was signed in by hand on Laptop",
+        told = [("work was signed in on Laptop",
                  "Main already has work, so this sign-in is put away once no session uses it here."),
-                ("solo was signed in by hand on Laptop", "It goes to Main once no session uses it here.")]
+                ("solo was signed in on Laptop", "It goes to Main once no session uses it here.")]
         self.assertEqual(self.told(laptop), told)
         rig.live(SETTLE + 60)
         self.assertEqual((rig.where(work)["on"], self.put_away_on(rig, work), rig.where(theirs[WORK])["on"]),
@@ -408,7 +408,7 @@ class LaterTests(MergeTestCase):
         work = laptop.type_login("claude_cli", WORK)
         rig.live(SETTLE)
         self.assertEqual((rig.where(work)["on"], self.put_away_on(rig, work)), ([], ["Laptop"]))
-        self.assertEqual(self.told(laptop), [("work was signed in by hand on Laptop",
+        self.assertEqual(self.told(laptop), [("work was signed in on Laptop",
                                               "Air already has work, so this sign-in is put away once no session uses "
                                               "it here.")])
         for mac in rig.macs:
@@ -426,7 +426,7 @@ class LaterTests(MergeTestCase):
         self.assertEqual((self.notices(laptop), len(self.told(laptop))), ([], 1))
         rig.live(protocol.OFFLINE_AFTER)
         self.assertEqual(rig.where(solo)["on"], ["Main"])
-        self.assertEqual(self.told(laptop)[1:], [("solo was signed in by hand on Laptop",
+        self.assertEqual(self.told(laptop)[1:], [("solo was signed in on Laptop",
                                                   "It goes to Main once no session uses it here.")])
         rig.nothing_lost()
 
@@ -449,7 +449,7 @@ class LaterTests(MergeTestCase):
         self.assertEqual((rig.where(again)["on"], self.notices(laptop)), (["Laptop"], [("by_hand", "coming")]))
         rig.live(SETTLE)
         self.assertEqual(rig.where(again)["on"], ["Main"])
-        self.assertEqual(self.told(laptop), [("solo was signed in by hand on Laptop",
+        self.assertEqual(self.told(laptop), [("solo was signed in on Laptop",
                                               "It goes to Main once no session uses it here.")])
         rig.nothing_lost()
 

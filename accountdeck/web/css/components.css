@@ -1918,6 +1918,6 @@ a.btn:hover { text-decoration: none; }
    would end in an ellipsis. In the pop-up the name is the last thing cut, and the only one. */
 .picker__mac > *,
 .picker__popup > * { flex-shrink: 0; }
-.picker__popup > .name { flex-shrink: 1; min-width: 0; }
+.picker__popup > .name { flex-shrink: 1; min-width: 0; line-height: normal; }   /* a button's line-height of 1 would clip g, y, p */
 .picker--narrow .picker__macs { display: none; }
 .picker--narrow .picker__popup { display: inline-flex; }

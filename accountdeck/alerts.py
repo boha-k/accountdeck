@@ -936,7 +936,7 @@ LINK = {
     # SPEC §0A A11, point 4.
     "wrong_account": ("warning", "{mac} sent a sign-in for {label} that belongs to another account",
                       "It was not used."),
-    "by_hand": ("info", "{label} was signed in by hand on {me}", _by_hand),
+    "by_hand": ("info", "{label} was signed in on {me}", _by_hand),
     "put_away": ("info", "{label} is signed in already", "{mac} is using {label}, so the new sign-in was put away."),
     # SPEC §0A A15, point 5. Not raised by the service: `_Run.copied` does it, from the state.
     "copied": ("warning", _copied_title, _copied),
