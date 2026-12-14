@@ -148,10 +148,11 @@
   }
 
   /** With linked Macs one Mac shows an alert: the one in use when it was raised (as notify.py's Router has it). A Linked Mac
-   * without fresh word from the Main Mac can't know which that is, and shows its own. */
-  function shownHere({ link }) {
+   * shows its critical ones always, for no other Mac does; and all its own without fresh word from the Main Mac, for then it
+   * can't know which Mac is in use. */
+  function shownHere(alert, { link }) {
     const used = ((link || {}).macs || []).find((mac) => mac.in_use);
-    return !used || used.this || (link.role === 'linked' && !link.remote_actions);
+    return !used || used.this || (link.role === 'linked' && (alert.level === 'critical' || !link.remote_actions));
   }
 
   // One notification for all that is due. A critical one leads, else the newest; the others are counted.
@@ -174,7 +175,7 @@
     const alerts = ctx.mine.alerts || [];
     const { alerts_enabled: wanted, quiet_hours: hours } = ctx.mine.settings || {};
     const now = ctx.now / 1000;
-    const news = listed && shownHere(ctx.mine) ? alerts.filter((alert) => !listed.has(alert.id)) : [];
+    const news = listed ? alerts.filter((alert) => !listed.has(alert.id) && shownHere(alert, ctx.mine)) : [];
     listed = new Set(alerts.map((alert) => alert.id));
     const worth = (alert) => listed.has(alert.id) && !alert.dismissed && !(alert.snoozed_until > now) && now - alert.at <= EXPIRE
       && choice.kinds[alert.kind] && (alert.level === 'critical' || !quiet(hours, ctx.now));

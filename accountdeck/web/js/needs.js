@@ -10,8 +10,6 @@
 
   const N = AD.copy.needs;
   const NOTE = AD.copy.notify;
-  // Not in the copy deck yet; the words are SPEC §8.1's, notice `copied`.
-  const WORDS = { stillSignedIn: '{app} is still signed in with a sign-in that came along.' };
   const DAY = 86400;
   const AGAIN_MS = 60000;                      // VoiceOver hears about the same item at most once a minute
 
@@ -65,7 +63,7 @@
     keychain: () => [N.keychainTitle, N.keychainDetail],
     copied: ({ args }) => {
       // What couldn't be signed out there may still be in use on the other Mac too.
-      const still = (args.signed_in || []).map((name) => say(WORDS.stillSignedIn, { app: AD.copy.app[name] }));
+      const still = (args.signed_in || []).map((name) => say(N.stillSignedIn, { app: AD.copy.app[name] }));
       return [say(N.copiedTitle, args), [tell(N.copiedDetail, args), ...still].filter(Boolean).join(' ')];
     },
     recover: (item) => {
@@ -131,10 +129,13 @@
       return [say(N.unusableTitle, { app: app(item), main, mac }), tell(N.unusableDetail, { label, main })];
     },
     keeping: (item) => {
-      const { label, main, reachable, why } = item.args;
-      const here = app(item) || AD.copy.app.claude_cli;
-      if (!reachable) return [say(NOTE.swapBlocked[0], { label }), say(about(NOTE.swapBlocked[1], here), { label, main })];
-      return [say(N.keepingTitle, { label }), [why, say(about(N.keepingDetail.replace('{why} ', ''), here), { label })].filter(Boolean).join(' ')];
+      // A borrowed account that has to be left, and nothing takes its place: why that is, then what goes on here.
+      const { label, main, reachable, why, leave, pays } = item.args;
+      const [title, detail] = pays ? [N.keepingPaysTitle, N.keepingPaysDetail]
+        : leave === 'out' ? [N.keepingOutTitle, N.keepingNoneDetail]
+          : leave === 'login' ? [N.keepingLoginTitle, N.keepingNoneDetail] : [N.keepingTitle, N.keepingDetail];
+      const then = say(about(detail.replace('{why} ', ''), app(item) || AD.copy.app.claude_cli), { label });
+      return [say(title, { label }), [reachable ? why : say(N.keepingAway, { main }), then].filter(Boolean).join(' ')];
     },
     move_unknown: ({ args }) => [say(N.unknownTitle, args), tell(N.unknownDetail, { ...args, clock: clock(args.heard_at) })],
     mac_quiet: ({ args }, ctx) => [say(N.quietTitle, { mac: args.mac, n: args.heard_at ? Math.floor((ctx.now / 1000 - args.heard_at) / DAY) : null }), tell(N.quietDetail, { mac: args.mac, names: together(args.names) })],

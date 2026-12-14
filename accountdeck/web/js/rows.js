@@ -107,7 +107,7 @@
       el('div', 'list__about', el('h2', { class: 'list__title', id: 'list-title' }, title), said ? el('p', { class: ['list__note', said.tone && `tone-${said.tone}`] }, said.text) : null),
       n ? [total(name(first), pool && pool.five_left, pool, ctx), total(name(second), pool && pool.week_left, pool, ctx)] : null,
       el('div', 'list__tools', n > 1 ? sortButton() : null,
-        button('', () => AD.app.run('add', { provider: ctx.app }), { kind: 'round', icon: 'plus', label: L.add, title: there || `${L.add} (⌘N)`, disabled: cut, key: 'add' })));
+        button('', () => AD.app.run('add'), { kind: 'round', icon: 'plus', label: L.add, title: there || `${L.add} (⌘N)`, disabled: cut, key: 'add' })));
   }
 
   // ---- A row --------------------------------------------------------------------------------------------------------------
