@@ -80,11 +80,11 @@ npx wrangler@4.173.1 dev --local --ip 127.0.0.1 --port 8787 \
   --var SETUP_TOKEN_SHA256:$(printf %s made-up | shasum -a 256 | cut -d' ' -f1)
 ```
 
-and then, from the top folder of the source code:
+and then, from the top folder of the source code (`$PY` is the Python of [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
 ```sh
 ACCOUNTDECK_RELAY_URL=http://127.0.0.1:8787 ACCOUNTDECK_RELAY_SETUP_TOKEN=made-up \
-  python3.14 -m unittest -v tests.test_link_relay
+  "$PY" -E -s -m unittest -v tests.test_link_relay
 ```
 
 For the relay you deployed, give its address instead, and the real setup token without leaving it in the shell's

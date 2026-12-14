@@ -383,8 +383,8 @@ class FakeRelayTests(Conformance, unittest.TestCase):
 
 if WORKER:
     class WorkerTests(Conformance, unittest.TestCase):
-        """Item 18 needs a clock that can be moved, and item 20's 500 a fault: the relay's README says how they are
-        checked."""
+        """Two things can't be had from outside: a clock that can be moved, for item 18, and a fault inside, for the
+        500 of item 20."""
         patient = True
         setup_token = os.environ.get("ACCOUNTDECK_RELAY_SETUP_TOKEN", "")
         url = WORKER
