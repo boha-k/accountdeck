@@ -135,7 +135,7 @@ class Carrier(abc.ABC):
 TEMPORARY_AGE = 3600.0                   # a temporary file this old was left by a write that never finished
 LINK_JSON_MAX = 4096                     # link.json holds some 50 bytes: {"api": 1, "group": "<32 hex>"}
 FOLDER_FETCH_MAX = 64                    # one fetch reads at most so many notes (a full link's inbox has 34)...
-FOLDER_FETCH_BYTES = 16 * NOTE_MAX       # ... and so many bytes, 4 MiB; what is left comes with the next fetch
+FOLDER_FETCH_BYTES = 34 * NOTE_MAX       # ... and bytes: that inbox at its largest. The rest comes with the next fetch
 FOLDER_LOOK_MAX = 100_000                # names one fetch looks at: a link's folder holds some dozens
 _TEMPORARY = re.compile(r"\.tmp-[0-9a-f]{16}")
 
