@@ -171,7 +171,7 @@
   // ---- Listeners, and waiting for what they start ---------------------------------------------------
 
   const handlers = new WeakMap();              // node → {type: handler}: a patch renews them without touching the node
-  const waits = new WeakMap();                 // node → {count, next, undo, timer} while a handler's promise is out
+  const waits = new WeakMap();                 // node → {count, next, undo, timer, fields} while a handler's promise is out
   let clicked = null;                          // the last control clicked, until a key is pressed: WebKit gives it no focus
 
   document.addEventListener('keydown', () => { clicked = null; }, true);
@@ -189,23 +189,25 @@
     if (!handler || (event.type === 'click' && node.getAttribute('aria-busy') === 'true')) return;
     if (event.type === 'click') clicked = node;
     const result = handler.call(node, event);
-    if (result && typeof result.then === 'function') busy(node, result);
+    if (result && typeof result.then === 'function') busy(node, result, event.target);
   }
 
   /** Keep `node` busy until `promise` settles; handlers given to `el` and `button` do this by themselves. A refusal is said
    * where it was asked for: in the open sheet, else as a toast. Then the page is drawn again ('ad:settled'), and a control
-   * shows what the state says, not what was clicked. `node` is null when no control started it (a shortcut). */
-  function busy(node, promise) {
-    const free = node ? hold(node) : () => {};
+   * shows what the state says, not what was clicked. `node` is null when no control started it (a shortcut); `field` is
+   * the one that was changed when the handler belongs to something around it (a group of radio buttons). */
+  function busy(node, promise, field = node) {
+    const free = node ? hold(node, field) : () => {};
     promise.then(free, (error) => {
       free();
       refused(error, node);
     }).finally(() => document.dispatchEvent(new CustomEvent('ad:settled')));
   }
 
-  function hold(node) {
-    const state = waits.get(node) || { count: 0, next: null, undo: null, timer: null };
+  function hold(node, field) {
+    const state = waits.get(node) || { count: 0, next: null, undo: null, timer: null, fields: new Set() };
     state.count += 1;
+    if (isField(field)) state.fields.add(field);
     waits.set(node, state);
     node.setAttribute('aria-busy', 'true');
     if (state.count === 1 && node.matches('.btn')) state.timer = window.setTimeout(() => { state.undo = spin(node); }, SPINNER_AFTER_MS);
@@ -218,8 +220,7 @@
       if (state.undo) state.undo();
       node.removeAttribute('aria-busy');
       waits.delete(node);
-      const field = fieldOf(node);
-      if (field && drawn.has(node)) Object.assign(drawn.get(node), field);
+      state.fields.forEach(chosen);
       if (state.next) patch(node, state.next);
     };
   }
@@ -249,6 +250,13 @@
 
   function fieldOf(node) {
     return isField(node) ? { value: node.value, checked: node.checked } : null;
+  }
+
+  // What a field shows is now the person's choice, not a drawing: noted, so that the next drawing puts the state's value
+  // there. Choosing one radio button changed the others of its group, too.
+  function chosen(field) {
+    const all = field.type === 'radio' ? [field, ...document.getElementsByName(field.name)] : [field];
+    for (const one of all) if (drawn.has(one)) Object.assign(drawn.get(one), fieldOf(one));
   }
 
   function record(node) {
