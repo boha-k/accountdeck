@@ -26,6 +26,10 @@ clock and fixed zip timestamps, so the same checkout writes the same bytes.
 what 2.2 keeps in the data folder: the update check's setting and memory (`update_memory`), and Antigravity's
 accounts in their own table (`antigravity_accounts`) with their `agy-<id>` records, one with a reading and an
 older copy of its sign-in, one needing sign-in, and both Antigravity settings, all in the daily backup too.
+
+2.3.0 (`baseline-data-2.3.0.zip`): 2.2's recipe on 2.3's code, plus what 2.3 keeps in the data folder: automatic limit
+resets turned on, with what they remember (`limit_resets`) beside an account's resets, the account the owner chose
+(`cli_history`) and a terminal account's refill.
 """
 import copy
 import hashlib
@@ -45,7 +49,8 @@ import zipfile
 BASE_NOW = 1790000000.0
 VAULT_KEY = hashlib.sha256(b"accountdeck-test-vault-key").digest()
 HERE = Path(__file__).resolve().parent
-FIXTURES = {"2.0.0": "baseline-data.zip", "2.1.0": "baseline-data-2.1.0.zip", "2.2.0": "baseline-data-2.2.0.zip"}
+FIXTURES = {"2.0.0": "baseline-data.zip", "2.1.0": "baseline-data-2.1.0.zip", "2.2.0": "baseline-data-2.2.0.zip",
+            "2.3.0": "baseline-data-2.3.0.zip"}
 ZIP_TIME = (2026, 11, 5, 0, 0, 0)          # 2.1.0's release day; every entry carries it
 WORK = "accountdeck-fixture"               # the temporary folder's name (vault records name no path, but logs might)
 
@@ -61,7 +66,7 @@ def main(checkout, out=None):
     checkout = Path(checkout).resolve()
     version = version_of(checkout)
     if version not in FIXTURES:
-        raise SystemExit(f"no recipe for {version}: add one beside build_2_2 (it uses that release's own functions)")
+        raise SystemExit(f"no recipe for {version}: add one beside build_2_3 (it uses that release's own functions)")
     target = Path(out).resolve() if out else HERE / FIXTURES[version]
     if os.environ.get("PYTHONHASHSEED") != "0":          # set iteration order is part of what lands in the files
         env = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "LANG") if key in os.environ}
@@ -74,7 +79,7 @@ def main(checkout, out=None):
         root = Path(temp) / "baseline"
         data = root / "data"
         _stop_the_world(data)
-        {"2.0.0": build_2_0, "2.1.0": build_2_1, "2.2.0": build_2_2}[version](root, data)
+        {"2.0.0": build_2_0, "2.1.0": build_2_1, "2.2.0": build_2_2, "2.3.0": build_2_3}[version](root, data)
         for name in ("accounts.sqlite3-wal", "accounts.sqlite3-shm"):
             (data / name).unlink(missing_ok=True)
         payload = pack(data, with_backups=version != "2.0.0")
@@ -297,6 +302,38 @@ def keeps_2_2(store, vault):
     store.set_setting("update_check", False)
     store.set_setting(updates.MEMORY_KEY, updates.load_memory({"checked_at": BASE_NOW - 300, "tried_at": BASE_NOW - 300,
                                                                "latest": "2.2.0", "skipped": "2.2.0"}))
+
+
+def build_2_3(root, data):
+    build_2_1(root, data, more=keeps_2_3)
+
+
+def keeps_2_3(store, vault):
+    """What 2.3 adds to 2.2's: automatic limit resets and the last one they used, beside the resets an account holds,
+    the owner's own choice of an account, and a terminal account's refill."""
+    from accountdeck import resets
+    keeps_2_2(store, vault)
+    terminals = {row["label"]: row["id"] for row in store.accounts() if row["provider"] == "claude_cli"}
+    alpha, gamma = terminals["Alpha"], terminals["Gamma Ultra"]
+    grant = {"id": "grant_weekly", "kind": "weekly", "label": None, "left": 1, "total": 2, "starts": None,
+             "ends": BASE_NOW + 30 * 86400, "paused": False, "usable_now": True, "needs_limit": False,
+             "clears": ["seven_day"], "blocking": [], "unavailable": None}
+    block = {"eligible": True, "reason": None, "at_limit": False, "exhausted": [], "cooldown_until": None, "next": None,
+             "grants": [grant]}
+    read = {"tried": BASE_NOW - 900, "checked": BASE_NOW - 900, "failures": 0, "block": block}
+    last = {"account": gamma, "at": BASE_NOW - 7200, "limits": ["seven_day"], "open": False, "unsure": False}
+    memory = {"accounts": {gamma: {"claude": read, "used": BASE_NOW - 7200}}, "auto": {"last": last}}
+    if resets.clean_memory(memory) != memory:
+        raise SystemExit("2.3 would not keep this memory of its limit resets")
+    store.set_setting(resets.MEMORY, memory)
+    store.set_setting("auto_reset", True)
+    store.record_refill(gamma, "seven_day", reset_at=BASE_NOW - 7200, confirmed_at=BASE_NOW - 7000, previous_used=98.0)
+    # As CLISwitch leaves it after Undo: back on Alpha by the owner's own choice.
+    store.set_setting("cli_history", {**(store.setting("cli_history") or {}), "left": gamma, "left_at": BASE_NOW - 600,
+                                      "exhausted": False, "manual_at": BASE_NOW - 600, "manual_for": alpha,
+                                      "last": {"from": alpha, "to": gamma, "at": BASE_NOW - 1200, "kind": "threshold",
+                                               "reason": "Alpha reached 88% of its weekly limit.",
+                                               "undo_until": BASE_NOW - 600}})
 
 
 def pack(data, *, with_backups):
