@@ -1,8 +1,9 @@
 """The merge plan (SPEC §7.4): what becomes of the sign-ins a Linked Mac already had when it was linked, on the made-up
 Macs of tests/link_rig.py with the real LinkService and Moves. The rig's check runs all along and fails as soon as two
 Macs could use one sign-in, or an older login is used once there is a newer one."""
-from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import Rig, RigTestCase, crash_everywhere    # first: it turns safe mode on
 
+import inspect
 import unittest
 from unittest import mock
 
@@ -13,6 +14,9 @@ from accountdeck.link.service import LinkService
 
 HOME, WORK, SOLO = "home@example.test", "work@example.test", "solo@example.test"
 SETTLE = protocol.OWN_SETTLE + 60       # long enough for a step that waits for no session
+# rig.link confirms each new Mac's plan unless told not to (`review`); a rig from before that word confirms none. These
+# tests confirm the plan of the Mac they are about themselves.
+REVIEW = {"review": True} if "review" in inspect.signature(Rig.link).parameters else {}
 
 
 class MergingLink(LinkService):
@@ -61,7 +65,7 @@ class MergeTestCase(RigTestCase):
         main.add(provider, HOME, live=True)
         theirs = {email: main.add(provider, email) for email in main_has}
         mine = {email: laptop.add(provider, email, live=email == live) for email in own}
-        rig.link(main, laptop)
+        rig.link(main, laptop, **REVIEW)
         for mac in (main, laptop):
             mac.tick()
         rig.run()
@@ -165,7 +169,7 @@ class RuleOneTests(MergeTestCase):
         air.tick()
         self.assertEqual(rig.where(work)["on"], ["Air"])
         air.sleep()
-        rig.link(main, laptop)
+        rig.link(main, laptop, **REVIEW)
         for mac in (main, laptop):
             mac.tick()
         rig.run()
@@ -198,7 +202,7 @@ class RuleOneTests(MergeTestCase):
         rig.lend(work, air)
         rig.run()
         air.tick()
-        rig.link(main, laptop)
+        rig.link(main, laptop, **REVIEW)
         rig.live(protocol.HEARTBEAT + 30)       # the Air has answered since the Laptop was added
         link = self.entry(laptop, work)["link"]
         self.assertEqual((link["holder"], link["sure"], link["refused"]), (air.id, True, True))
