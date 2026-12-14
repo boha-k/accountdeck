@@ -4,6 +4,60 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version has a heading
 `## [X.Y.Z] - YYYY-MM-DD`; the release notes on GitHub are cut from these headings.
 
+## [Unreleased]
+
+### Added
+
+- **Linked Macs**, off until you set them up in Settings → Macs ([the guide](docs/GUIDE.md#linked-macs)). One Mac,
+  the Main Mac, keeps every Claude Code and Codex sign-in, the account list, the shared settings, the readings and
+  the alerts. Another Mac links to it, shows its deck and acts on it, and borrows a Claude Code or Codex account
+  while it uses one. At any moment at most one Mac holds a usable copy of a sign-in. Claude Desktop and
+  Antigravity stay each Mac's own.
+  - The Macs pass notes through a relay that you deploy on your own Cloudflare account (`relay/`,
+    [relay/README.md](relay/README.md)) or through a shared folder. Each note is encrypted and signed on the Mac
+    that writes it, so the relay can neither read nor change one.
+  - Linking a Mac takes an invite that works once for 15 minutes, a code of 8 characters that the new Mac shows
+    and you type on the Main Mac, and your review of what linking does with the new Mac's own sign-ins. Nothing
+    changes there before you confirm.
+  - On a Linked Mac, **Switch** brings an account of the deck there. It goes back after 30 minutes without a
+    session (10 minutes to 4 hours in Settings → Macs), on **Give Back**, or when the Main Mac asks for it back;
+    **Keep It Here** keeps it. With **Take an account when Claude Code starts here** (off by default), a Claude
+    Code that starts without an account takes the one with the most room.
+  - An account added on a Linked Mac waits at the Main Mac until you accept it there, with **Use It Here** or
+    `run.py --link-accept`. It is named by the e-mail its provider gave.
+  - **Remove…**, **Unlink…**, **Stop Linking…** and **Forget This Move…**, each showing its plan first. A Linked
+    Mac that holds an account and hasn't been heard from for 3 days raises an alert.
+  - A Mac set up from another one (Migration Assistant, a cloned disk, a new logic board) says "This
+    AccountDeck was copied from …", keeps the sign-ins that came along off, and offers **Use Them Here…** or
+    **Link to a Main Mac…**. A data folder put back from a copy is put right when AccountDeck starts.
+  - Each notification shows once, on the Mac you used last. What another Mac did that needs your eye is told at
+    the Main Mac and can't be put away from another Mac.
+  - `run.py --link-setup`, `--link-invite`, `--link-join`, `--link-confirm`, `--link-merge`, `--link-accept`,
+    `--link-remove`, `--link-unlink`, `--link-stop` and `--link-status`, for a Mac you reach over SSH. They act
+    through the running service and read every secret from the terminal, never from the command line.
+  - The health report checks the link: this Mac's keys, the relay or the folder, when each other Mac was last
+    heard, moves not confirmed yet and the versions. The log, Diagnostics and the health report never show an
+    invite, a token or the relay's address.
+
+### Changed
+
+- **A new dashboard.** It shows one Mac at a time, chosen with the picker at the top right: the account in use as
+  one blue card and every other account in a list below. **Needs you** says what needs you, the same in the
+  window, the menu and the picker. Settings have a pane for each topic and are about the Mac you sit at, and
+  every clock time follows this Mac's 12- or 24-hour setting. The menu bar menu shows one section per Mac, the Main Mac first.
+- **Quiet hours.** Five alerts come through them: every Claude Code account is out; a switch failed; usage
+  credits are being spent, from half the monthly limit on; the terminals go on with paid credits because no
+  account can take over; and, with linked Macs, a swap that can't be made. An alert about a sign-in that ends or
+  is gone, the run-out forecast, limits that can't be read, a new kind of limit, an account that is out, or a
+  copied Mac waits for the end of quiet hours. The rest is not sent later; what needs you stands under Needs you.
+- Alerts say what is left rather than what is used. The automatic limit reset waits, as before, until every
+  terminal account has 3 % or less left, and says so in those words.
+- When AccountDeck saves the sign-in Claude Code uses, it says "Saved Claude Code's current sign-in as …".
+- An update of a linked Mac doesn't take an account whose sign-in moved to another Mac while the new version
+  started for a lost one: "All N saved accounts are still here (1 more, whose sign-in is on another Mac, is no
+  longer listed here)".
+- `uninstall.sh` says which of the link's keychain items it leaves, and tells a Linked Mac to unlink first.
+
 ## [2.3.0] - 2026-11-16
 
 ### Added
