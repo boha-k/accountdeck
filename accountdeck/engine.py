@@ -972,7 +972,9 @@ class Engine:
         for refill in self.store.refills(now - REFILL_KEEP):
             refills.setdefault(refill["account"], {})[refill["window"]] = {
                 "at": refill["reset_at"], "confirmed": refill["confirmed_at"], "from": refill["previous_used"]}
-        accounts = [self._raw_account(row, now, status, refills.get(row["id"], {}), identities) for row in rows]
+        marks = self.link.brought()          # accounts another Mac brought (§0A A18 point 1)
+        accounts = [self._raw_account(row, now, status, refills.get(row["id"], {}), identities, marks.get(row["id"]))
+                    for row in rows]
         accounts += self._unsaved_rows(now, status)
         runner = self.runner.snapshot()
         pending, report = runner["pending"], runner["report"]
@@ -1096,7 +1098,7 @@ class Engine:
                 "paused": bool(self.prefs.get("refresh_paused")) or self.scheduler.provider_pause.get("antigravity", False),
                 **block}
 
-    def _raw_account(self, row, now, status, refills, identities):
+    def _raw_account(self, row, now, status, refills, identities, brought=None):
         name, key, flags = row["provider"], row["id"], row["flags"]
         active = row["identity"] == identities.get(name)
         error = None
@@ -1114,7 +1116,9 @@ class Engine:
                     "login_ends_at": self.link.login_ends(row) if is_frozen(row) else login_ends(flags)}
                    if name == "claude_cli" else {}),
                 "saved": True, "active": active,
-                "switchable": bool(flags.get("restorable", True)) and not is_frozen(row),
+                # One another Mac brought waits for the owner before anything switches to it (§0A A18 point 1).
+                "switchable": bool(flags.get("restorable", True)) and not is_frozen(row)
+                and (brought is None or brought["accepted"]), "brought": brought,
                 "imported_from": row["imported_from"], "owner": row["owner"], "usage": row["last_good_usage"],
                 "credential": {"state": "live" if active and row["credential_state"] not in DEAD_CREDENTIALS
                                else row["credential_state"],
@@ -1273,6 +1277,9 @@ class Engine:
             row = self.store.account(body["id"])
             if is_frozen(row) and not (name == "use-reset" and self.link.role == "main"):      # resets.py says who has it
                 raise FrozenAccountError(row)   # every provider's switch and read path, before any planner runs
+            if name in ("switch-plan", "switch") and row is not None and row["identity"] in self.link.waiting(
+                    row["provider"]):
+                raise DeckError(words.accept_first(row["label"], self.link.name()), "unsupported")
         if move_import.check_action(self, name, body):      # accounts still on the PC, Desktop waiting to convert
             self.bump()
             return {}

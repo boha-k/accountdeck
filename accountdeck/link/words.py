@@ -151,17 +151,40 @@ def returns_there(holder, minutes, *, kept=False, recalled=False):
     return f"Kept on {holder}" if kept else f"Goes back {_minutes(minutes)} after the last session there"
 
 
-def lend_block(key, provider, main):
+def lend_block(key, provider, main, label=None):
     """Why a Linked Mac can't have an account of the Main Mac's, the first that fits: "review", "unreachable",
-    "unusable", then cli_policy.lend_block's keys. None for "away": place_text says where the sign-in is."""
+    "unusable", "accept" (it waits to be accepted there, and this Mac didn't bring it; needs `label`), then
+    cli_policy.lend_block's keys. None for "away": place_text says where the sign-in is."""
     if key is None or key == "away":
         return None
     app = APPS[provider]
+    if key == "accept":
+        return accept_first(label, main)
     return {"review": "Review this Mac’s accounts first.", "unreachable": unreachable(main),
             "unusable": f"{app} sign-ins from {main} didn’t work on this Mac.",
             "in_use": f"{main}’s terminals are using it." if provider == "claude_cli" else f"{app} on {main} is using it.",
             "held": f"{app} sessions on {main} may still use it.", "on_hold": "Claude has put this account on hold.",
             "signin": "It needs a new sign-in.", "ending": "Its sign-in ends within 12 hours."}[key]
+
+
+# ---- accounts another Mac brought (§0A A18 point 1, A21) ----
+NOT_BROUGHT = "Only an account that another Mac added waits to be accepted."
+ANOTHER_MAC = "Another Mac"
+
+
+def accept_first(label, main):
+    """Why no switch goes to an account another Mac brought, and why no other Linked Mac borrows it."""
+    return f"Accept {label} on {main} first."
+
+
+def added(mac, email):
+    """The history line when another Mac brings an account: by the e-mail the provider showed, else none (A21)."""
+    return f"{mac or ANOTHER_MAC} added {email}." if email else f"{mac or ANOTHER_MAC} added an account."
+
+
+def accepted(name, mac):
+    """The history line when the owner accepts it: `name` is its e-mail, else its label."""
+    return f"Accepted {name}, which {mac} added." if mac else f"Accepted {name}, which another Mac added."
 
 
 # ---- the merge plan (§7.4) ----
@@ -217,6 +240,8 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
         text = _told("unusable", now, giver=args["from"], mac=args["to"], label=label, **said)
     elif kind == "keeping":
         level, text = "warn", _told("swap_blocked", now, **said, **args)
+    elif kind == "delivered":
+        text = f"{main} uses {label} once you accept it there."
     elif kind == "deliver":
         level = "wait"
         text = (f"{label}’s new sign-in is waiting for {main}. It stays sealed on {me} and goes to {main} when it’s back. "

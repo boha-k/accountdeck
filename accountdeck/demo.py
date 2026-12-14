@@ -355,6 +355,8 @@ class _Linked:
         self.known = {}                 # identity -> (app, label in the world) of every Claude Code and Codex account
         if self.world["invite"] is not None and "ends" not in self.world["invite"]:
             self.world["invite"]["ends"] = base + self.world["invite"]["expires_at"]
+        for mark in self.world["brought"].values():         # when an account was added stays when it was
+            mark["began"] = base - mark.pop("since")
 
     def change(self, change):
         """Runs `change(world)` on a copy that then takes the world's place: no state is made of half a change."""
@@ -517,6 +519,21 @@ class _DemoLink(LinkService):
     def login_ends(self, row):
         return login_ends(row["flags"])         # as the Mac that has it would say
 
+    def brought(self):
+        """The marks of what a Linked Mac added, as the world has them: on the Main Mac, also once it is on its own."""
+        if self.me != fixtures.MAIN_MAC:
+            return {}
+        world, now, ids = self.shared.now(), self.engine.clock(), self.ids()
+        return {ids[(mark["provider"], label)]: fixtures.brought_mark(world, label, now)
+                for label, mark in world["brought"].items() if (mark["provider"], label) in ids}
+
+    def waiting(self, provider=None):
+        if self.me != fixtures.MAIN_MAC:
+            return set()
+        waits = fixtures.waiting(self.shared.now())
+        return {identity for identity, (app, label) in self.shared.known.items()
+                if label in waits and provider in (None, app)}
+
     def deck_refs(self):
         if self.role != "linked":
             return set()
@@ -602,13 +619,14 @@ class _DemoLink(LinkService):
         return seen.said(fixtures.link_fields(seen.world, me, told, now, minutes=self.engine.prefs.get("link_return_minutes")))
 
     def decorate(self, accounts, now, *, main=False):
-        seen = self.seen
+        seen, marks = self.seen, self.brought() if self.role == "standalone" else {}
         for account in accounts:
             if self.role != "standalone":
                 account.update(self._fields(self.me, seen, account, now))
-            else:
+            else:                           # what another Mac added goes on waiting here (§0A A21 point 3)
                 copied = seen.world["connection"] == "copied" and account["owner"] == "moved"
-                account.update({**account_defaults(), "place_text": words.copied(fixtures.PRO) if copied else None})
+                account.update({**account_defaults(), "place_text": words.copied(fixtures.PRO) if copied else None,
+                                "brought": seen.said(marks.get(account["id"]))})
 
     def count_needs(self, state, now):
         super().count_needs(state, now)
@@ -866,18 +884,37 @@ class _DemoLink(LinkService):
             raise DeckError(words.GONE, "not_found")
         return mac
 
+    def _added(self, labels):
+        """What a Linked Mac added, as a plan names it: by the e-mail the provider showed, and whether it was accepted."""
+        ids, world = self.ids(), self.shared.world
+        rows = {row["id"]: row for row in self.engine.store.accounts()}
+        return [{**one, "email": rows[one["account"]]["email"] if one["account"] in rows else None,
+                 "accepted": world["brought"][one["label"]]["accepted"]} for one in self._told(labels)
+                if one["account"] in ids.values()]
+
     def _link_remove_plan(self, body):
         mac = self._linked_mac(body)
         (holds, moves), back = self._with(mac), self._only_claimed(mac)
         lately = [label for label in ("Gamma",) if mac == fixtures.PRO and label not in self.shared.world["seats"]]
+        added = [label for label, mark in self.shared.world["brought"].items() if mark["mac"] == mac]
         return self._plan("link-remove-plan", mac, mac=fixtures.mac_ref(mac), moves=moves, back=self._told(back),
                           holds=self._told([label for label in holds if label not in back]),
-                          lately=[{**one, "until": self.engine.clock() - 2 * DAY} for one in self._told(lately)])
+                          lately=[{**one, "until": self.engine.clock() - 2 * DAY} for one in self._told(lately)],
+                          brought=self._added(added))
 
     def _link_remove(self, body):
         mac = self._linked_mac(body)
         self._confirmed("link-remove-plan", body, mac)
         self._leave([mac], self._only_claimed(mac))
+        # What it added and nobody accepted goes with it; what was accepted stays (§0A A18 point 1 g).
+        gone = [label for label, mark in fixtures.waiting(self.shared.world).items() if mark["mac"] == mac]
+        for identity, (_app, label) in self.shared.known.items():
+            if label in gone and (row := self._row(identity)) is not None:
+                self.engine.vault.remove(row["id"])
+                self.engine.store.remove(row["id"])
+                self.engine.scheduler.forget(row["id"])
+        self.shared.change(lambda world: world.update(brought={
+            label: mark for label, mark in world["brought"].items() if label not in gone}))
         self.engine.store.event("link", seen_said(self, f"Removed {mac} from the link."))
 
     def _leave(self, macs, back=(), *, owner="moved"):
@@ -904,7 +941,10 @@ class _DemoLink(LinkService):
             holds, with_it = self._with(mac)
             macs.append({"mac": fixtures.mac_ref(mac), "holds": self._told(holds)})
             moves += with_it
-        return self._plan("link-stop-plan", macs=macs, moves=moves)
+        # What waits for the owner goes on waiting on this Mac on its own (§0A A21 point 3).
+        waiting = [{key: one[key] for key in ("account", "label", "provider", "email")}
+                   for one in self._added(list(fixtures.waiting(world)))]
+        return self._plan("link-stop-plan", macs=macs, moves=moves, waiting=waiting)
 
     def _link_stop(self, body):
         macs = list(self.shared.world["macs"])
@@ -922,6 +962,29 @@ class _DemoLink(LinkService):
         self.shared.change(lambda world: world.update(
             linked=False, macs={}, seats={}, own={}, connection="off", heard=None, notices=[], requests=[], invite=None,
             join=None, merge=None, unlinking=False, deliveries=[]))
+
+    def _link_accept(self, body):
+        """Use It Here on what a Linked Mac added: from now on it is an account like any other; its mark stays."""
+        provider, ids = body.get("provider"), body.get("ids")
+        if provider not in protocol.LINK_PROVIDERS or not isinstance(ids, list) or not ids or not all(
+                isinstance(key, str) for key in ids):
+            raise DeckError("Choose the accounts to use here.", "invalid")
+        mine, world = self.ids(), self.shared.now()
+        labels = []
+        for key in ids:
+            label = next((one for (app, one), identifier in mine.items() if identifier == key and app == provider), None)
+            if label is None:
+                raise DeckError("That account no longer exists.", "not_found")
+            if label not in world["brought"]:
+                raise DeckError(words.NOT_BROUGHT, "invalid")
+            labels.append(label)
+        fresh = [label for label in dict.fromkeys(labels) if not world["brought"][label]["accepted"]]
+        self.shared.change(lambda world: [world["brought"][label].update(accepted=True) for label in fresh])
+        for label in fresh:
+            row = self.engine.store.account(mine[(provider, label)])
+            self.engine.store.event("link", seen_said(self, words.accepted(row["email"] or row["label"],
+                                                                          world["brought"][label]["mac"])))
+        return {}
 
     def _link_forget_plan(self, body):
         move = next((move for move in self.engine.snapshot()["link"]["moves"]

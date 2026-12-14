@@ -90,7 +90,7 @@ ACTIONS = ("refresh", "rename", "reorder", "switch-plan", "switch", "quit-claude
            "link-merge", "link-borrow", "link-give-back", "link-keep", "link-recall", "link-forget-plan",
            "link-forget", "link-remove-plan", "link-remove", "link-unlink", "link-stop-plan", "link-stop",
            "link-relay-again", "link-lend-again", "link-dismiss", "link-rename-mac", "link-retry",
-           "link-copy-use-plan", "link-copy-use")
+           "link-copy-use-plan", "link-copy-use", "link-accept")
 INTERNAL_SETTINGS = ("recommender_state", "alert_latches", "update_memory", "agy_notice_seen")  # = config's internal keys
 UNSAVED_IDS = {"claude": "unsaved-claude", "codex": "unsaved-codex", "antigravity": "unsaved-antigravity"}
 # Claude switch step ids in order (PLAN §5.4).
@@ -127,6 +127,7 @@ LINK_NOTICES = {
     "unusable": (("warn",), ("main", "linked"), ("from", "to", "label"), ("lend_again",)),
     "keeping": (("warn",), ("linked",), ("main", "label", "why", "reachable", "leave", "pays"), ()),
     "deliver": (("wait",), ("linked",), ("main", "label"), ()),
+    "delivered": (("info",), ("linked",), ("main", "label"), ()),
     "recall": (("info",), ("linked",), ("main", "label"), ("give_back",)),
     "by_hand": (("info",), ("linked",), ("main", "label", "outcome"), ()),
     "swap": (("info",), ("linked",), ("main", "old", "new"), ("dismiss",)),
@@ -138,7 +139,7 @@ LEAVE_REASONS = ("threshold", "out", "login")   # why a borrowed account has to 
 # The `window` of an alert of kind `link` says which one it is (alerts.LINK has the words).
 LINK_ALERTS = ("moved_here", "took_one", "went_back", "swapped", "swap_blocked", "link_down", "mac_quiet", "delivered",
                "version_gap", "unusable", "ghost", "restored", "claimed", "wrong_account", "by_hand", "put_away",
-               "copied")
+               "copied", "added", "removed_afar")
 PLACES = ("here", "main", "other", "moving", "unknown", "nowhere")
 ACCOUNT_LINK_ACTIONS = ("use_here", "give_back", "keep_here", "stop_keeping", "ask_back", "never_mind", "forget")
 _LINKED_BUTTONS = frozenset({"use_here", "give_back", "keep_here", "stop_keeping"})    # only a Linked Mac shows these
@@ -169,7 +170,7 @@ _SETTING_RULES = {
     "notifications": ("bool",), "tray": ("bool",), "start_on_login": ("bool",), "cwd": ("text",),
     "log_level": ("choice", ("debug", "info", "warning")), "refresh_paused": ("bool",), "update_check": ("bool",),
     "agy_usage_on_open": ("bool",), "claude_resets": ("bool",), "auto_reset": ("bool",),
-    "link_return_minutes": ("int", 10, 240), "link_auto_borrow": ("bool",),
+    "link_return_minutes": ("int", 10, 240), "link_auto_borrow": ("bool",), "link_accept_new": ("bool",),
 }
 # Keys that would leak identities or secrets to the browser (PLAN §3.3: uuids never leave the server).
 FORBIDDEN_KEYS = frozenset({"identity", "org", "org_uuid", "organization_uuid", "account_uuid", "uuid", "token",
@@ -337,7 +338,10 @@ _STATE_KEYS = ("app", "version", "rev", "now", "mode", "safe_mode", "ready", "re
 _ACCOUNT_KEYS = ("id", "provider", "label", "email", "plan", "active", "switchable", "saved", "imported_from", "owner",
                  "state", "headline", "credential", "checked", "last_good_at", "stale", "age_tier", "refreshing", "error",
                  "next_check", "paused_until", "score", "recommended", "rank", "sort_order", "windows", "other_windows",
-                 "raw_windows", "credits", "tokens", "trend", "temporary_limit") + _LINK_ACCOUNT_KEYS
+                 "raw_windows", "credits", "tokens", "trend", "temporary_limit") + _LINK_ACCOUNT_KEYS + ("brought",)
+# `brought` (§0A A18 point 1, A21): null, or {"mac": the ref of the Mac that brought the account, "at": when, "accepted"}.
+# It is the row's own mark: it outlives the link, and every Mac that shows the account shows it. Anything but accepted
+# true waits for the owner at the Mac that keeps the account, also after the link has ended.
 _WINDOW_KEYS = ("id", "kind", "label", "short", "model", "minutes", "used", "left", "known", "started", "reset",
                 "reset_state", "state", "severity", "binding", "pace", "blocked", "primary", "refilled")
 _CREDENTIAL_KEYS = ("state", "expires_in", "last_outcome", "dormant_days", "session_expires_in_days", "revoked_hint")
@@ -613,9 +617,9 @@ def _check_account_link(a, path, r):
     r.num(a["returns_at"], f"{path}.returns_at")
     for key in ("remote", "kept", "recalled"):
         r.flag(a[key], f"{path}.{key}")
-    if a["provider"] not in LINK_PROVIDERS and any(
-            a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items() if key != "remote"):
-        r.add(path, "Claude Desktop accounts stay on each Mac: no place and no link buttons")
+    if a["provider"] not in LINK_PROVIDERS and (a["brought"] is not None or any(
+            a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items() if key != "remote")):
+        r.add(path, "Claude Desktop accounts stay on each Mac: no place, no link buttons, no other Mac brings one")
     news = a["place"] in ("other", "moving", "unknown", "nowhere") or (a["place"] == "main" and a["in_use_on"] is not None)
     if a["place"] is not None and (a["place_text"] is not None) != news:
         r.add(f"{path}.place_text", "says where the account is exactly while that is news: not for one this Mac has, "
@@ -624,6 +628,14 @@ def _check_account_link(a, path, r):
         r.add(f"{path}.returns_at", "comes with its words (returns_text), and never for an account that is kept")
     if a["lend_block"] is not None and a["place"] != "main":
         r.add(f"{path}.lend_block", "is for an account the Main Mac has; of any other place_text says enough")
+    brought = a["brought"]
+    if brought is not None and r.obj(brought, ("mac", "at", "accepted"), f"{path}.brought"):
+        if set(brought) != {"mac", "at", "accepted"}:
+            r.add(f"{path}.brought", "holds mac, at and accepted, nothing else")
+        if not _is_ref(brought["mac"]):
+            r.add(f"{path}.brought.mac", "must be mac_<6 hex>: the Mac that brought the account")
+        r.num(brought["at"], f"{path}.brought.at")
+        r.flag(brought["accepted"], f"{path}.brought.accepted")
     if not r.seq(a["link_actions"], f"{path}.link_actions"):
         return
     for index, action in enumerate(a["link_actions"]):
@@ -980,7 +992,7 @@ def _check_link_notices(block, role, connection, r):
             r.add(path, f"{kind} occurs only on a {' or '.join(roles)} Mac")
         r.text(notice["text"], f"{path}.text")
         r.text(notice["account"], f"{path}.account", nullable=True)
-        about = kind in ("unusable", "keeping", "deliver", "recall", "by_hand", "swap")       # ... a sign-in of an app
+        about = kind in ("unusable", "keeping", "deliver", "delivered", "recall", "by_hand", "swap")   # ... an app's
         r.enum(notice["provider"], LINK_PROVIDERS, f"{path}.provider", nullable=not about)
         if not r.obj(args, names, f"{path}.args"):
             continue
@@ -995,6 +1007,8 @@ def _check_link_notices(block, role, connection, r):
             r.add(f"{path}.args.pays", "only an account that is out goes on with paid credits")
         elif kind == "recall" and notice["account"] is None:
             r.add(f"{path}.account", "names the account to give back")
+        elif kind == "delivered" and notice["account"] is None:
+            r.add(f"{path}.account", "names the account that waits on the Main Mac")
         if r.enum(notice["level"], allowed, f"{path}.level"):
             levels.append(notice["level"])
         if r.seq(notice["actions"], f"{path}.actions"):
@@ -1047,6 +1061,7 @@ def _check_link_accounts(accounts, block, theirs, connection, r):
     if not isinstance(accounts, list):
         return
     role, macs = block["role"], block["macs"] if isinstance(block["macs"], list) else []
+    me = block["this_mac"].get("ref") if isinstance(block["this_mac"], dict) else None
     names = {mac.get("name") for mac in macs if isinstance(mac, dict)}
     shown = block["view"].get("name") if isinstance(block["view"], dict) else None
     using = {hold.get("account"): mac.get("name") for mac in macs if isinstance(mac, dict) and isinstance(mac.get("holds"), list)
@@ -1058,6 +1073,10 @@ def _check_link_accounts(accounts, block, theirs, connection, r):
         path = f"accounts[{index}]"
         movable, remote = a["provider"] in LINK_PROVIDERS, a["remote"] is True
         actions = set(map(str, a["link_actions"])) if isinstance(a["link_actions"], list) else set()
+        waits = _waits(a)
+        if waits and (theirs or role != "linked") and (a["switchable"] or a["recommended"]):
+            r.add(path, "an account another Mac brought is neither switched to nor recommended until it is accepted "
+                        "(brought.accepted)")
         if role == "standalone":
             off = connection == "copied" and movable and a["switchable"] is False and isinstance(a["place_text"], str)
             if any(a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items() if not (off and key == "place_text")):
@@ -1071,6 +1090,8 @@ def _check_link_accounts(accounts, block, theirs, connection, r):
             r.add(f"{path}.in_use_on", "names the Mac the state describes exactly while the account is active there")
         if a.get("id") in using and a["in_use_on"] != using[a.get("id")]:
             r.add(f"{path}.in_use_on", f"must be {using[a.get('id')]}, which says in link.macs that it uses the account")
+        if waits and role == "linked" and not theirs and "use_here" in actions and a["brought"].get("mac") != me:
+            r.add(f"{path}.link_actions", "an account that waits to be accepted is lent only to the Mac that brought it")
         if theirs:
             if not remote:
                 r.add(f"{path}.remote", "every row of the Main Mac's view comes from its deck")
@@ -1091,6 +1112,20 @@ def _check_link_accounts(accounts, block, theirs, connection, r):
                 r.add(f"{path}.link_actions", "no use_here while the Main Mac can't be asked")
         if a["place"] == "main" and (theirs or role == "main"):
             r.add(f"{path}.place", "main is only for a Linked Mac's own state; there the Main Mac is here")
+    # On the Mac that brought an account, the notice `delivered` says so for as long as it waits (§0A A18 point 1 f).
+    if role == "linked" and not theirs and isinstance(block["notice"], list):
+        brought = {a.get("id") for a in accounts if isinstance(a, dict) and _waits(a) and a["brought"].get("mac") == me}
+        told = [notice.get("account") for notice in block["notice"]
+                if isinstance(notice, dict) and notice.get("kind") == "delivered"]
+        if set(told) != brought:
+            r.add("link.notice", "has delivered for each account this Mac brought that waits on the Main Mac, and only "
+                                 "for those")
+
+
+def _waits(account):
+    """Whether an account another Mac brought waits for the owner (§0A A18 point 1, A21 point 1)."""
+    brought = account.get("brought")
+    return isinstance(brought, dict) and brought.get("accepted") is not True
 
 
 def _check_link_ids(block, accounts, r):
@@ -2243,7 +2278,8 @@ _ANSWERS = {"link-relay-again": ("missing",), "link-invite": ("text", "expires_a
             **dict.fromkeys(PLAN_IDS, ("plan",))}
 _PLAN_SHAPES = {"remove-plan": ("provider", "account", "effects", "blockers"), "link-merge-plan": ("rows",),
                 "link-forget-plan": ("move", "account", "label", "mac", "since"),
-                "link-remove-plan": ("mac", "holds", "lately", "back", "moves"), "link-stop-plan": ("macs", "moves"),
+                "link-remove-plan": ("mac", "holds", "lately", "back", "moves", "brought"),
+                "link-stop-plan": ("macs", "moves", "waiting"),
                 "link-copy-use-plan": ("mac", "was_main", "keeps", "signin")}
 
 
@@ -2310,6 +2346,30 @@ def _check_link_plan(action, plan, path, r):
     for key in ("holds", "back", "keeps", "signin"):
         if key in plan:
             accounts(key, plan[key], f"{path}.{key}")
+
+    def brought(rows, where):
+        """The accounts a Mac brought: those not accepted go with it, accepted ones stay (§0A A18 point 1 g)."""
+        if r.seq(rows, where):
+            for index, row in enumerate(rows):
+                at = f"{where}[{index}]"
+                if r.obj(row, ("account", "label", "provider", "email", "accepted"), at):
+                    r.text(row["account"], f"{at}.account", nullable=True)
+                    r.text(row["label"], f"{at}.label")
+                    r.enum(row["provider"], LINK_PROVIDERS, f"{at}.provider")
+                    r.text(row["email"], f"{at}.email", nullable=True)
+                    r.flag(row["accepted"], f"{at}.accepted")
+
+    if "brought" in plan:
+        brought(plan["brought"], f"{path}.brought")
+    # What goes on waiting after Stop Linking, on this Mac on its own: no account is deleted (§0A A21 point 3).
+    if "waiting" in plan and r.seq(plan["waiting"], f"{path}.waiting"):
+        for index, row in enumerate(plan["waiting"]):
+            at = f"{path}.waiting[{index}]"
+            if r.obj(row, ("account", "label", "provider", "email"), at):
+                r.text(row["account"], f"{at}.account")
+                r.text(row["label"], f"{at}.label")
+                r.enum(row["provider"], LINK_PROVIDERS, f"{at}.provider")
+                r.text(row["email"], f"{at}.email", nullable=True)
     if "lately" in plan:
         accounts("lately", plan["lately"], f"{path}.lately", ("until",))
     if action == "link-copy-use-plan":

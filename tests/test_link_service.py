@@ -3,12 +3,13 @@ Mac's view and asks it, refuses with the spec's sentence what belongs elsewhere,
 documented shape, with plans that are good once and for 300 s."""
 import tempfile
 import unittest
+from unittest import mock
 
-import tests.helpers  # noqa: F401  (safe mode before accountdeck loads)
+from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
 from accountdeck import alerts, contract, demo, fixtures
 from accountdeck.core import DeckError
-from accountdeck.link import protocol
+from accountdeck.link import protocol, service
 from accountdeck.link.service import HERE_ONLY, LINK_ACTIONS, SIGN_IN
 
 
@@ -58,7 +59,10 @@ class RoutingTests(unittest.TestCase):
         link = {name for name in contract.ACTIONS if name.startswith("link-")}
         self.assertLessEqual(set(LINK_ACTIONS), link)
         self.assertEqual({name for name in link if not hasattr(demo._DemoLink, "_" + name.replace("-", "_"))}, set())
-        self.assertEqual(set(alerts.LINK), set(contract.LINK_ALERTS))
+        # Every alert window of the contract has its words in alerts.LINK; `added` and `removed_afar` (§0A A18 point 4)
+        # come with alerts.py's follow-up.
+        self.assertLessEqual(set(alerts.LINK), set(contract.LINK_ALERTS))
+        self.assertLessEqual(set(contract.LINK_ALERTS) - set(alerts.LINK), {"added", "removed_afar"})
 
 
 class LinkedMacTests(DemoCase):
@@ -201,3 +205,93 @@ class EngineFieldTests(DemoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BroughtTests(DemoCase):
+    """An account another Mac added waits for the owner where it is kept (§0A A18 point 1, A21)."""
+
+    def test_the_main_mac_uses_it_once_the_owner_accepts_it_there(self):
+        engine = self.demo("link-added")
+        state = self.valid(engine)
+        lambda_, laptop, pro = account(state, "Lambda"), account(state, "Codex laptop", "codex"), fixtures.mac_ref(fixtures.PRO)
+        self.assertEqual((lambda_["brought"]["mac"], lambda_["brought"]["accepted"]), (pro, False))
+        self.assertFalse(lambda_["switchable"] or laptop["switchable"] or lambda_["recommended"])
+        self.assertEqual([(i["args"]["email"], i["args"]["mac"]) for i in state["needs"]["items"]
+                          if i["kind"] == "added"], [("lambda@example.test", "MacBook Pro"), (None, "MacBook Pro")])
+        self.refused(engine, "switch", {"provider": "claude_cli", "id": lambda_["id"]}, "unsupported",
+                     "Accept Lambda on Mac Studio first.")
+        self.refused(engine, "switch-plan", {"provider": "codex", "id": laptop["id"]}, "unsupported",
+                     "Accept Codex laptop on Mac Studio first.")
+        accept = {"provider": "claude_cli", "ids": [lambda_["id"]]}
+        self.refused(engine, "link-accept", {**accept, "via": fixtures.mac_id(fixtures.PRO)}, "unsupported",
+                     "Do this on Mac Studio.")
+        self.refused(engine, "link-accept", {**accept, "provider": "codex"}, "not_found")
+        self.refused(engine, "link-accept", {**accept, "ids": [account(state, "Alpha")["id"]]}, "invalid")
+        self.assertEqual(self.act(engine, "link-accept", accept), {})
+        state = self.valid(engine)
+        self.assertTrue(account(state, "Lambda")["switchable"] and account(state, "Lambda")["brought"]["accepted"])
+        self.assertEqual(state["events"][0]["message"], "Accepted lambda@example.test, which MacBook Pro added.")
+        # Remove This Mac names what it added; what nobody accepted goes with it, the rest stays.
+        plan = self.act(engine, "link-remove-plan", {"mac": pro})["plan"]
+        self.assertEqual([(row["label"], row["accepted"]) for row in plan["brought"]],
+                         [("Iota", True), ("Lambda", True), ("Codex laptop", False)])
+        self.act(engine, "link-remove", {"mac": pro, "plan_id": plan["plan_id"]})
+        self.assertEqual({a["label"] for a in self.valid(engine)["accounts"]} & {"Iota", "Lambda", "Codex laptop"},
+                         {"Iota", "Lambda"})
+
+    def test_the_mac_that_added_it_says_so_and_may_borrow_it(self):
+        engine = self.demo("link-brought")
+        state, main = self.valid(engine), fixtures.mac_ref(fixtures.MAIN_MAC)
+        self.assertEqual(sorted((n["args"]["label"], n["text"]) for n in state["link"]["notice"] if n["kind"] == "delivered"),
+                         [("Codex laptop", "Mac Studio uses Codex laptop once you accept it there."),
+                          ("Lambda", "Mac Studio uses Lambda once you accept it there.")])
+        lambda_ = account(engine.snapshot(main=True), "Lambda")
+        self.refused(engine, "switch", {"provider": "claude_cli", "id": lambda_["id"], "mac": main}, "unsupported",
+                     "Accept Lambda on Mac Studio first.")
+        self.refused(engine, "link-accept", {"provider": "claude_cli", "ids": [lambda_["id"]], "mac": main},
+                     "unsupported", "Do this on Mac Studio.")
+        engine.update_settings({"link_accept_new": False}, mac=main)        # this Mac's own, never the Main Mac's
+        self.assertIs(engine.link.theirs.prefs.get("link_accept_new"), True)
+        with self.assertRaises(DeckError) as refused:
+            engine.link.theirs.link.serve("settings", {"patch": {"link_accept_new": False}}, fixtures.mac_id(fixtures.PRO))
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("invalid", "These settings belong to each Mac."))
+        self.assertIn("use_here", account(state, "Lambda")["link_actions"])
+        self.act(engine, "link-borrow", {"provider": "claude_cli", "account": account(state, "Lambda")["id"]})
+
+
+class BroughtAloneTests(SyntheticTestCase):
+    def test_what_another_mac_added_waits_on_a_mac_on_its_own_too(self):
+        """The mark is the row's (§0A A21 point 3): a link that ended leaves it waiting, and link-accept works here."""
+        engine = self.make_engine()
+        key = self.save_terminal(engine, *terminal_login(new_uuid(), "spare@example.test"))
+        row, pro, now = engine.store.account(key), "b2" * 16, engine.clock()
+        self.assertTrue(engine.link.may_bring(pro, now))
+        engine.link.bring(pro, key, at=now)
+        engine.link.added(key)
+        self.assertEqual(engine.link.waiting("claude_cli"), {row["identity"]})
+        state = engine.snapshot()                            # safe mode: an invalid state raises AssertionError
+        spare = state["accounts"][0]
+        self.assertEqual(spare["brought"], {"mac": protocol.short_ref("mac", pro), "at": now, "accepted": False})
+        self.assertFalse(spare["switchable"] or spare["recommended"])
+        self.assertEqual([i["args"]["email"] for i in state["needs"]["items"] if i["kind"] == "added"],
+                         ["spare@example.test"])
+        self.assertEqual(state["events"][0]["message"], "Another Mac added spare@example.test.")
+        with self.assertRaises(DeckError) as refused:
+            engine.action("switch", {"provider": "claude_cli", "id": key})
+        self.assertEqual(str(refused.exception), f"Accept {spare['label']} on Test Mac first.")
+        # At most BROUGHT_MAX wait from one Mac; with link_accept_new off, at most that many come in a day.
+        with mock.patch.object(service, "BROUGHT_MAX", 1):
+            self.assertFalse(engine.link.may_bring(pro, now))
+            self.assertTrue(engine.link.may_bring("c3" * 16, now))
+            engine.update_settings({"link_accept_new": False})
+            self.assertFalse(engine.link.may_bring(pro, now + 3600))
+            self.assertTrue(engine.link.may_bring(pro, now + service.BROUGHT_WINDOW))
+            engine.update_settings({"link_accept_new": True})
+        with self.assertRaises(DeckError) as refused:
+            engine.action("link-accept", {"provider": "claude_cli", "ids": [key], "via": pro})
+        self.assertEqual(refused.exception.code, "unsupported")
+        self.assertEqual(engine.action("link-accept", {"provider": "claude_cli", "ids": [key]}), {})
+        state = engine.snapshot()
+        self.assertTrue(state["accounts"][0]["switchable"] and state["accounts"][0]["brought"]["accepted"])
+        self.assertEqual(engine.link.waiting(), set())
+        self.assertEqual(state["events"][0]["message"], "Accepted spare@example.test, which another Mac added.")

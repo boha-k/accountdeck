@@ -359,6 +359,9 @@ SETTINGS_SCHEMA = {
     # seen a running Claude Code pick up a login written while it runs).
     "link_return_minutes": Setting("int", 30, low=10, high=240),
     "link_auto_borrow": Setting("bool", False),
+    # The Main Mac's own: "Ask me here before this Mac uses an account that another Mac added" (SPEC §0A A18 point 1 h).
+    # Off, an account that a Linked Mac brings is accepted as it arrives; it is marked and told all the same.
+    "link_accept_new": Setting("bool", True),
     "recommender_state": Setting("object", {}, internal=True),
     "alert_latches": Setting("object", {}, internal=True),
     "update_memory": Setting("object", {}, internal=True),       # updates.load_memory: what the check remembers
@@ -366,10 +369,11 @@ SETTINGS_SCHEMA = {
 }
 # The public settings each Mac keeps for itself when Macs are linked: the menu bar, opening at login, notifications,
 # quiet hours and appearance, and what only makes sense per Mac (log level, folder, the update check, Claude Desktop's
-# cookie route, Antigravity, auto-borrow). Every other public setting is shared: the Main Mac keeps it.
+# cookie route, Antigravity, auto-borrow, and whether the Main Mac asks before it uses an account another Mac added,
+# which no request from afar may change). Every other public setting is shared: the Main Mac keeps it.
 LOCAL_SETTINGS = frozenset({"tray", "start_on_login", "notifications", "quiet_hours", "density", "usage_display",
                             "sort", "log_level", "cwd", "update_check", "agy_usage_on_open", "cookie_route",
-                            "link_auto_borrow"})
+                            "link_auto_borrow", "link_accept_new"})
 # Stored settings of earlier builds (Windows and AccountDeck 1 era: taskbar_widget, taskbar_widget_gap,
 # claude_aumid, v1_retired_at, first_run_done) stay in the database untouched; Settings ignores any key
 # the schema does not know, so an old data folder loads unchanged and a downgrade still finds them.

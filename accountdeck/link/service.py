@@ -26,7 +26,15 @@ from .store import LinkStore
 
 # The per-account fields of §8.2 on a standalone Mac, and for the per-Mac apps (Claude Desktop) on any Mac.
 ACCOUNT_DEFAULTS = {"place": None, "in_use_on": None, "place_text": None, "remote": False, "returns_at": None,
-                    "returns_text": None, "kept": False, "recalled": False, "link_actions": [], "lend_block": None}
+                    "returns_text": None, "kept": False, "recalled": False, "link_actions": [], "lend_block": None,
+                    "brought": None}
+# An account that a delivery from a Linked Mac made where there was no row is marked in its row's flags (§0A A18 point
+# 1, A21): {"mac": that Mac's id, "at", "accepted"}. The mark stays with the row, also after the link has ended.
+BROUGHT_FLAG = "brought"
+# At most this many accounts that one Mac brought wait for the owner; with link_accept_new off, at most this many come
+# from one Mac in BROUGHT_WINDOW. Moves declines one more `capacity` (§0A A18 point 1 i).
+BROUGHT_MAX = 16
+BROUGHT_WINDOW = 86400.0
 
 # ---- where an action runs (§5.3) ----
 # Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
@@ -47,7 +55,9 @@ LINK_ACTIONS = {
     "link-merge-plan": ("linked",), "link-merge": ("linked",), "link-borrow": ("linked",), "link-give-back": ("linked",),
     "link-keep": ("linked",), "link-unlink": ("linked",), "link-forget-plan": ("main", "linked"),
     "link-forget": ("main", "linked"), "link-retry": ("main", "linked"), "link-copy-use-plan": ("standalone",),
-    "link-copy-use": ("standalone",)}
+    "link-copy-use": ("standalone",),
+    # An account another Mac brought waits on the Mac that keeps it, also once that Mac is on its own (§0A A21).
+    "link-accept": ("main", "standalone")}
 
 
 def account_defaults():
@@ -164,10 +174,11 @@ class LinkService:
 
     def decorate(self, accounts, now, *, main=False):
         """Sets the per-account fields of §8.2 on each account of the enriched state, in place: place, in_use_on,
-        place_text, remote, returns_at, returns_text, kept, recalled, link_actions, lend_block; `main` as in `state`.
-        Standalone: the defaults."""
+        place_text, remote, returns_at, returns_text, kept, recalled, link_actions, lend_block, brought; `main` as in
+        `state`. Standalone: the defaults, but for the mark of an account another Mac brought (`brought`)."""
+        marks = self.brought()
         for account in accounts:
-            account.update(account_defaults())
+            account.update(account_defaults(), brought=marks.get(account["id"]))
 
     def count_needs(self, state, now):
         """Fills in `link.macs[].needs` where the finished state knows it: this Mac's own count, and on a Linked Mac the
@@ -184,6 +195,62 @@ class LinkService:
     def login_ends(self, row):
         """When the sign-in of an account that is frozen here ends, as the Mac that has it says; None when no Mac says so."""
         return None
+
+    # ---- accounts another Mac brought (§0A A18 point 1, A21) ----
+    def brought(self):
+        """{account id: {"mac", "at", "accepted"}}, as an account's `brought` says it (§8.2), of each account here that
+        another Mac brought. `mac` is that Mac's ref, also once the link doesn't know it any more."""
+        found = {}
+        for row in self.engine.store.accounts():
+            mark = row["flags"].get(BROUGHT_FLAG)
+            if isinstance(mark, dict) and isinstance(mark.get("mac"), str):
+                at = mark.get("at")
+                found[row["id"]] = {"mac": protocol.short_ref("mac", mark["mac"]),
+                                    "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else None,
+                                    "accepted": mark.get("accepted") is True}
+        return found
+
+    def waiting(self, provider=None):
+        """The identities of the accounts here that wait for the owner: another Mac brought them, and nobody accepted
+        them yet. No switch goes to one, auto-switch never picks one, and only the Mac that brought it borrows it (§0A
+        A18 point 1 a, b). `provider`: of that app only."""
+        return {row["identity"] for row in self.engine.store.accounts()
+                if provider in (None, row["provider"]) and _waits(row["flags"].get(BROUGHT_FLAG))}
+
+    def may_bring(self, mac, now):
+        """Whether the Linked Mac `mac` (its id) may bring one more account (§0A A18 point 1 i): fewer than BROUGHT_MAX
+        of its wait for the owner, and with link_accept_new off fewer than BROUGHT_MAX came from it in BROUGHT_WINDOW.
+        Moves asks before R5 makes a row, and declines the delivery `capacity` when not."""
+        marks = [mark for mark in (row["flags"].get(BROUGHT_FLAG) for row in self.engine.store.accounts())
+                 if isinstance(mark, dict) and mark.get("mac") == mac]
+        if self.engine.prefs.get("link_accept_new"):
+            return sum(_waits(mark) for mark in marks) < BROUGHT_MAX
+        return sum(isinstance(mark.get("at"), (int, float)) and now - mark["at"] < BROUGHT_WINDOW
+                   for mark in marks) < BROUGHT_MAX
+
+    def bring(self, mac, account_id, *, at):
+        """Marks the row `account_id` that a delivery from the Linked Mac `mac` (its id) made here, where there was no
+        row (§6.3 R5, §0A A18 point 1). Call it inside the transaction that makes the row; after its commit, `added`.
+        With link_accept_new off the account is accepted as it arrives; marked and told all the same."""
+        row = self.engine.store.account(account_id)
+        if row is None:
+            raise ValueError("Unknown account")
+        mark = {"mac": mac, "at": at, "accepted": not self.engine.prefs.get("link_accept_new")}
+        self.store.update_account(account_id, flags={**row["flags"], BROUGHT_FLAG: mark})
+
+    def added(self, account_id):
+        """The history line of an account `bring` marked, once its transaction is committed: "{mac} added {e-mail}."
+        (§0A A18 point 1 e). The e-mail is what the provider said, never the note (A21 point 2). The alert `added` is
+        alerts.py's."""
+        row = self.engine.store.account(account_id)
+        mark = row and row["flags"].get(BROUGHT_FLAG)
+        if isinstance(mark, dict):
+            self.engine.store.event("link", words.added(self._known_as(mark.get("mac")), row["email"]))
+
+    def _known_as(self, mac):
+        """The name of the Mac with the id `mac`, while the link knows it."""
+        peer = self.store.peer(mac) if isinstance(mac, str) and self.role != "standalone" else None
+        return peer["name"] if peer is not None else None
 
     # ---- actions (§5.3) ----
     def macs(self):
@@ -270,6 +337,8 @@ class LinkService:
         from .pairing import NOT_MAIN, OTHER_OWNER        # pairing.py reaches this module through its tests' stand-ins
         if not self.engine.owns_login:
             raise DeckError(OTHER_OWNER, "read_only")
+        if body.get("via") is not None:     # done only by someone at this Mac (`serve` never brings one here)
+            raise DeckError(words.do_this_on(self.name()), "unsupported")
         roles = LINK_ACTIONS.get(name, protocol.ROLES)
         if self.role not in roles:
             raise DeckError(words.do_this_on(self.main_name()) if self.role == "linked" and "main" in roles else
@@ -280,6 +349,32 @@ class LinkService:
         if handler is None:
             raise NotImplementedError(f"LinkService: {name} (P4)")
         return handler(body)
+
+    def _link_accept(self, body):
+        """Use It Here on accounts another Mac brought (§0A A18 point 1 d, A21): each is an account like any other from
+        now on, and its mark stays. Only here: `action` refuses a request from afar, and a Linked Mac."""
+        provider, ids = body.get("provider"), body.get("ids")
+        if provider not in protocol.LINK_PROVIDERS or not isinstance(ids, list) or not ids or not all(
+                isinstance(key, str) for key in ids):
+            raise DeckError("Choose the accounts to use here.", "invalid")
+        rows = {row["id"]: row for row in self.engine.store.accounts()}
+        for key in ids:
+            row = rows.get(key)
+            if row is None or row["provider"] != provider:
+                raise DeckError("That account no longer exists.", "not_found")
+            if not isinstance(row["flags"].get(BROUGHT_FLAG), dict):
+                raise DeckError(words.NOT_BROUGHT, "invalid")
+        accepted = []
+        with self.store.transaction():
+            for key in dict.fromkeys(ids):
+                row = rows[key]
+                mark = row["flags"][BROUGHT_FLAG]
+                if mark.get("accepted") is not True:
+                    self.store.update_account(key, flags={**row["flags"], BROUGHT_FLAG: {**mark, "accepted": True}})
+                    accepted.append((row, mark))
+        for row, mark in accepted:
+            self.engine.store.event("link", words.accepted(row["email"] or row["label"], self._known_as(mark.get("mac"))))
+        return {}
 
     # ---- for pairing.py and moves.py ----
     def identity(self):
@@ -376,3 +471,8 @@ class LinkService:
         take over (§6.6, §7.1). `leave` says why: cli_policy's "login", "out" or "threshold". Sends link-borrow with
         swap_for, at most once a minute while the need lasts. Only a Linked Mac calls it."""
         raise NotImplementedError("LinkService.swap_needed: P4")
+
+
+def _waits(mark):
+    """Whether the mark of an account another Mac brought says that it waits for the owner (§0A A21 point 1)."""
+    return isinstance(mark, dict) and mark.get("accepted") is not True

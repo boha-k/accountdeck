@@ -21,7 +21,7 @@ MAIN, PRO = "a1" * 16, "b2" * 16
 
 class LinkStateTests(SyntheticTestCase):
     def test_both_states_of_every_scenario_are_valid_also_with_fifty_accounts(self):
-        self.assertEqual(len(LINK_SCENARIOS), 26)
+        self.assertEqual(len(LINK_SCENARIOS), 28)
         many = {f"Claude {n:02d}": (None if n % 7 == 0 else ((n * 37) % 101, 600 + n * 400),
                                     ((n * 13 + 7) % 101, 3600 + (n * 104729) % 590000)) for n in range(1, 26)}
         codex = {f"Codex {n:02d}": ((n * 17) % 101 and ((n * 17) % 101, 900 + n * 900), ((n * 29) % 101, 7200 + n * 30000))
@@ -104,6 +104,19 @@ class LinkStateTests(SyntheticTestCase):
             ("typical", "lists no Macs", lambda s: s["link"].update(macs=example_state("link-main")["link"]["macs"])),
             ("@link-linked", "the Main Mac's view", lambda s: s.update(sessions=[{"pid": 1}])),
             ("@link-linked", "use_here is for an account", lambda s: account(s, "Alpha").update(link_actions=["use_here"])),
+            # What another Mac added waits for the owner (§0A A18 point 1, A21): no switch, and lent to that Mac alone.
+            ("link-added", "neither switched to nor recommended", lambda s: account(s, "Lambda").update(switchable=True)),
+            ("@link-brought", "neither switched to nor recommended",
+             lambda s: account(s, "Codex laptop", "codex").update(recommended=True)),
+            ("link-brought", "lent only to the Mac that brought it",
+             lambda s: account(s, "Lambda")["brought"].update(mac=fixtures.mac_ref(fixtures.AIR))),
+            ("link-brought", "has delivered for each account", lambda s: s["link"].update(
+                notice=[n for n in s["link"]["notice"] if n["account"] != account(s, "Lambda")["id"]])),
+            ("link-added", "no other Mac brings one", lambda s: account(s, "Alpha", "claude").update(
+                brought={"mac": fixtures.mac_ref(fixtures.PRO), "at": None, "accepted": True})),
+            ("link-added", "brought.mac", lambda s: account(s, "Lambda")["brought"].update(mac="MacBook Pro")),
+            ("typical", "holds mac, at and accepted", lambda s: s["accounts"][1].update(
+                brought={"mac": fixtures.mac_ref(fixtures.PRO), "at": None, "accepted": False, "email": "x@example.test"})),
         )
         for scenario, told, change in cases:
             with self.subTest(told, scenario=scenario):
@@ -126,7 +139,11 @@ class LinkStateTests(SyntheticTestCase):
         self.assertFalse(LOCAL_SETTINGS & {"cli_autoswitch", "cli_threshold", "auto_reset", "confirm_when_idle",
                                            "refresh_paused", "link_return_minutes"})
         self.assertIn("link_auto_borrow", LOCAL_SETTINGS)
-        self.assertEqual(contract._LINK_ACCOUNT_DEFAULTS, ACCOUNT_DEFAULTS)     # two copies: contract imports no service
+        # The Main Mac's own, and on: no request from afar changes whether it asks (§0A A18 point 1 h).
+        self.assertIn("link_accept_new", LOCAL_SETTINGS)
+        self.assertIs(SETTINGS_SCHEMA["link_accept_new"].default, True)
+        # Two copies, as contract imports no service; `brought` is the row's own mark and stands on any Mac (A21).
+        self.assertEqual({**contract._LINK_ACCOUNT_DEFAULTS, "brought": None}, ACCOUNT_DEFAULTS)
 
 
 class NotePayloadTests(unittest.TestCase):
