@@ -8,12 +8,15 @@ from unittest import mock
 
 from accountdeck import cli_accounts
 from accountdeck.cli_locks import credential_locks
-from accountdeck.core import DeckError, json_bytes, read_json
+from accountdeck.core import DeckError, json_bytes, read_json, recover_transactions
+from accountdeck.link.moves import Moves
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers.claude_cli import profile
 from accountdeck.switch_cli import CLITransaction
 
 HOME, WORK = "home@example.test", "work@example.test"
+# Where Claude Code keeps its login on a Mac whose keychain never had it: a Linked Mac that borrowed one.
+CREDENTIALS = "file:home/.claude/.credentials.json"
 
 
 def login_of(mac, who):
@@ -312,3 +315,399 @@ class EmptiedTests(OneMacTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TwoMacsTestCase(RigTestCase):
+    def two_macs(self, provider="claude_cli", **options):
+        """(rig, Main, Laptop, Work's SignIn): two linked Macs. The Main Mac's app is on Home, and Work is saved beside
+        it; the Laptop has nothing."""
+        rig = self.rig(moves=Moves, **options)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add(provider, HOME, live=True)
+        work = main.add(provider, WORK)
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        return rig, main, laptop, work
+
+
+class LendTests(TwoMacsTestCase):
+    """SPEC §6.3 and §6.4: lend, and give back."""
+
+    def test_a_sign_in_goes_there_and_back(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                self.assertIn("move", rig.lend(work, laptop))
+                rig.run()
+                laptop.tick()
+                self.assertTrue(laptop.engine.runner.wait(30))
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Laptop"], work.identity))
+                self.assertEqual(main.move_state(work), "took")
+                self.assertIn("move", rig.give_back(work))
+                rig.run()
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Main"], None))
+                rig.nothing_lost()
+
+    def test_what_a_session_remembers_is_used_up(self):
+        """§6.1 rule 1, the first review's F1: a session on the Main Mac remembers Work's login. Seal renews it before it
+        leaves, so that session can't use it any more."""
+        rig, main, laptop, work = self.two_macs()
+        main.use(WORK)
+        session = main.session()
+        main.use(HOME)
+        rig.lend(work, laptop)
+        rig.run()
+        self.assertEqual((rig.where(work)["on"], session.renew()), (["Laptop"], "refused"))
+        rig.nothing_lost()
+
+
+class CrashTests(TwoMacsTestCase):
+    """The crash column of §6.3 and §6.4: AccountDeck on either Mac ends after any step of a lend or a return, and starts
+    again: the giver once the other Mac went on, the receiver at once. Every move ends, the sign-in is usable on one
+    Mac, and nothing is lost but what §6.13 allows."""
+
+    def sweep(self, provider, on, meanwhile, *, back=False):
+        def make():
+            rig, main, laptop, self.work = self.two_macs(provider)
+            if provider == "claude_cli":            # a session may remember it: Seal renews it before it leaves
+                key = main.account(self.work)["id"]
+                main.engine.vault.put(key, {**main.record(self.work), "touched": True}, generation=False)
+            if back:
+                rig.lend(self.work, laptop)
+                rig.run()
+                laptop.tick()
+            return rig
+
+        def act(rig):
+            rig.give_back(self.work) if back else rig.lend(self.work, rig["Laptop"])
+            rig.run()
+
+        def then(rig, last):
+            rig.live(300, step=150)
+            self.assertEqual([(mac.name, move["kind"], move["state"]) for mac in rig.macs
+                              for move in mac.tables().moves if move["closed"] is None], [])
+            # §6.13: what a renewal was told died with AccountDeck, or nobody can say whether it was asked.
+            asked = last in ("provider:ask", "provider:answer") or last.startswith("vault:cli-stash-")
+            self.assertEqual(len(rig.where(self.work)["on"]), 1 - (asked and rig.where(self.work)["lost"]))
+            rig.nothing_lost(*[self.work] * asked)
+        crashes = crash_everywhere(make, act, then, on=on, meanwhile=(meanwhile,))
+        self.assertGreater(crashes, 8)
+
+    def test_a_lend_cut_short_anywhere(self):
+        for on, meanwhile in (("Main", True), ("Laptop", False)):
+            with self.subTest(on=on):
+                self.sweep("claude_cli", on, meanwhile)
+
+    def test_a_return_cut_short_anywhere(self):
+        for provider, on, meanwhile in (("claude_cli", "Laptop", True), ("claude_cli", "Main", False),
+                                        ("codex", "Laptop", False)):
+            with self.subTest(provider=provider, on=on):
+                self.sweep(provider, on, meanwhile, back=True)
+
+
+class GhostTests(TwoMacsTestCase):
+    """§6.1 rule 3 and N14 (2.3.0 has it too): a session writes back the login that this Mac gave away, with the
+    account's name beside it or alone. It is never saved, and the next look puts the login of the account in use back."""
+
+    def test_an_old_login_written_back_is_replaced(self):
+        for name in (True, False):
+            with self.subTest(name=name):
+                rig, main, laptop, work = self.two_macs()
+                main.use(WORK)
+                session = main.session()        # it remembers Work's login...
+                main.use(HOME)
+                rig.lend(work, laptop)          # ... which Seal uses up on its way out
+                rig.run()
+                session.write_back(name=name)
+                main.tick()
+                main.tick()
+                self.assertEqual(main.live(), main.account(HOME)["identity"])
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertIn("ghost", [window for window, _account, _args in main.link.alerts])
+                self.assertIsNone(main.record(work))            # nothing was saved of it
+                rig.nothing_lost()
+
+    def test_one_written_back_before_it_left_keeps_it_here(self):
+        """Written back while Seal asks Claude: the account is in use here. Without its name too (A11 point 8)."""
+        for name in (True, False):
+            with self.subTest(name=name):
+                rig, main, laptop, work = self.two_macs()
+                main.use(WORK)
+                session = main.session()
+                main.use(HOME)
+                main.at("vault:cli-stash-*", lambda: session.write_back(name=name))
+                self.assertIn("move", rig.lend(work, laptop))
+                rig.run()
+                main.tick()
+                main.tick()
+                self.assertEqual((main.move_state(work), rig.where(work)["on"]), ("aborted", ["Main"]))
+                rig.nothing_lost()
+
+    def test_a_switch_that_finds_one_saves_nothing(self):
+        """§6.1 rule 3: the owner switches before the next look. The old login is saved under no account."""
+        rig, main, laptop, work = self.two_macs()
+        other = main.add("claude_cli", "other@example.test")
+        main.use(WORK)
+        session = main.session()
+        main.use(HOME)
+        rig.lend(work, laptop)
+        rig.run()
+        session.write_back(name=False)
+        main.use(other)
+        self.assertNotEqual(main.record(HOME)["fingerprint"], main.record(other)["fingerprint"])
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost()
+
+
+class WindowTests(OneMacTestCase):
+    def test_a_window_stores_its_login_once(self):
+        """N13 (2.3.0 has it too): its clean-up fails, and meanwhile the account gets a newer login. The next look at the
+        window stores nothing over that, and cleans up."""
+        rig, mac, _work = self.one_mac()
+        mac.fail("keychain:* deleted")
+        new = mac.sign_in("new@example.test")
+        mac.tick()
+        mac.fail("keychain:* deleted", on=False)
+        self.assertIsNotNone(mac.engine.cli.enrollment)         # still there: it can't be cleaned up
+        mac.renew(new)
+        newer = mac.record(new)["fingerprint"]
+        mac.tick()
+        self.assertEqual(mac.record(new)["fingerprint"], newer)
+        self.assertIsNone(mac.engine.cli.enrollment)
+        rig.nothing_lost()
+
+
+class ReturnTests(TwoMacsTestCase):
+    def lent(self, provider="claude_cli"):
+        rig, main, laptop, work = self.two_macs(provider)
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live(provider), work.identity)
+        return rig, main, laptop, work
+
+    def test_a_return_cut_short_meets_a_new_login(self):
+        """N17: B3 took Claude Code's login out, AccountDeck stopped, and the owner typed /login meanwhile. The new
+        login is an answer: it stays, nothing is put back over it, and the return ends. Where Claude Code keeps its
+        login in the keychain, the rollback finds that item changed (a conflict, which is closed as `kept`)."""
+        for keychain in (False, True):
+            with self.subTest(keychain=keychain):
+                rig, main, laptop, work = self.two_macs()
+                if keychain:                    # once Claude Code has an item there, every login goes there
+                    laptop.type_login("claude_cli", "own@example.test")
+                    laptop.tick()
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                self.assertEqual(laptop.live(), work.identity)
+                with laptop.crash(after="keychain:Claude Code-credentials" if keychain else CREDENTIALS):
+                    rig.give_back(work)
+                mine = laptop.type_login("claude_cli", "mine@example.test")
+                laptop.start()
+                rig.run()
+                laptop.tick()
+                self.assertEqual((laptop.move_state(work), laptop.live()), ("aborted", mine.identity))
+                self.assertFalse(laptop.link.store.account("claude_cli", work.identity)["resume"])
+                # Finished: no Recover waits, which would hold every switch and every update.
+                self.assertEqual((laptop.link.moves._clearing(), recover_transactions(laptop.engine.vault)), ([], []))
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                rig.nothing_lost()
+
+    def test_claude_code_keeps_its_name_when_its_login_cant_be_taken_out(self):
+        """B3 takes the name out first. When the login can't follow, the name goes back: without it the login would
+        count as nobody's (CLITransaction.wrote)."""
+        rig, main, laptop, work = self.lent()
+
+        def full():
+            raise OSError(28, "No space left on device")
+        laptop.at(before=CREDENTIALS, do=full)
+        self.assertIn("move", rig.give_back(work))
+        self.assertEqual(laptop.move_state(work), "aborted")
+        self.assertEqual(read_json(laptop.paths.claude_user_config)["oauthAccount"]["accountUuid"], work.identity)
+        self.assertEqual((laptop.live(), rig.where(work)["on"]), (work.identity, ["Laptop"]))
+        rig.nothing_lost()
+
+    def test_a_session_that_starts_while_the_login_is_taken_out(self):
+        """B4: one more look under Claude Code's locks. A session that started meanwhile keeps the login."""
+        rig, main, laptop, work = self.lent()
+        laptop.at(CREDENTIALS, laptop.session)
+        self.assertIn("move", rig.give_back(work))
+        self.assertEqual((laptop.move_state(work), laptop.live()), ("aborted", work.identity))
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost()
+
+    def test_a_return_that_comes_to_nothing_goes_back_into_its_app(self):
+        """`resume`: B5 took the login out, then Claude said no to Seal. The ordinary switch puts it back."""
+        rig, main, laptop, work = self.lent()
+        rig.authority.next("rejected", mac="Laptop")
+        self.assertIn("move", rig.give_back(work))
+        self.assertEqual((laptop.move_state(work), laptop.live()), ("aborted", None))
+        laptop.tick()
+        self.assertEqual(laptop.live(), work.identity)
+        self.assertFalse(laptop.link.store.account("claude_cli", work.identity)["resume"])
+        rig.nothing_lost()
+
+    def test_an_unused_sign_in_goes_back_by_itself(self):
+        """§6.10: after link_return_minutes without a session it goes back, unless it is kept here. A session sets the
+        count to 0, and the Main Mac says why the account came back."""
+        rig, main, laptop, work = self.lent()
+        laptop.engine.prefs.set_internal("link_return_minutes", 10)
+        session = laptop.session()
+        rig.live(700)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])     # in use all along
+        session.end()
+        rig.live(300)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])     # the count began when the session ended
+        laptop.link.store.set_account("claude_cli", work.identity, keep=True)
+        rig.live(700)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])     # kept here
+        laptop.link.store.set_account("claude_cli", work.identity, keep=False)
+        rig.live(700)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        self.assertIn("went_back", [window for window, _account, _args in main.link.alerts])
+        rig.nothing_lost()
+
+
+class DeclinedTests(TwoMacsTestCase):
+    """§6.2: what each "declined" leads to. The sign-in is back on the Main Mac each time."""
+
+    def test_a_sign_in_that_didnt_work_there(self):
+        rig, main, laptop, work = self.two_macs()
+        rig.authority.next("refused", mac="Laptop")
+        rig.lend(work, laptop)
+        rig.run()
+        self.assertEqual((main.move_state(work), rig.where(work)["on"]), ("returned", ["Main"]))
+        self.assertIn("unusable", [window for window, _account, _args in main.link.alerts])
+        refused = rig.lend(work, laptop)                        # it works here: no more until Try Again
+        self.assertIn("didn’t work on this Mac", refused["refused"])
+        main.link.moves.try_again(laptop.id, "claude_cli")
+        rig.lend(work, laptop)
+        rig.run()
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost()
+
+    def test_a_sign_in_it_could_not_open(self):
+        """§6.2 and A12 point 6: each try is a new move, sealed to a new key; after three in a row no more by itself."""
+        rig, main, laptop, work = self.two_macs()
+        from accountdeck.link import crypto
+        with mock.patch.object(crypto, "open_signin", side_effect=crypto.LinkCryptoError("damaged", "unreadable")):
+            rig.lend(work, laptop)
+            for _ in range(6):
+                rig.run()
+                main.tick()
+                laptop.tick()
+        lends = [move for move in main.tables().moves if move["kind"] == "lend"]
+        self.assertEqual([(move["state"], move["reason"]) for move in lends], [("returned", "unreadable")] * 3)
+        self.assertEqual(len({move["id"] for move in lends} | {move["otk"] for move in lends}), 6)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_a_mac_that_cannot_decide_says_so(self):
+        """N4: while a "never" condition holds on the receiver it says nothing, for 120 s at most; then "busy"."""
+        rig, main, laptop, work = self.two_macs()
+        with mock.patch.object(laptop.engine.updates, "_updating", return_value=True):
+            rig.lend(work, laptop)
+            rig.run()
+            self.assertEqual(main.move_state(work), "sent")
+            rig.live(130, step=130)
+        self.assertEqual((main.move_state(work), rig.where(work)["on"]), ("returned", ["Main"]))
+        self.assertEqual(laptop.tables().moves[-1]["reason"], "busy")
+        rig.nothing_lost()
+
+    def test_nothing_starts_by_itself_after_a_move_without_an_answer(self):
+        """A10 point 6: Claude was silent to Seal. The account asks for a sign-in (§6.13), and for 10 minutes the Main
+        Mac picks none by itself; an account the owner names still goes."""
+        rig, main, laptop, work = self.two_macs()
+        other = main.add("claude_cli", "other@example.test")
+        main.engine.vault.put(main.account(work)["id"], {**main.record(work), "touched": True}, generation=False)
+        rig.may_lose(work)
+        rig.authority.next("lost", mac="Main")
+        rig.lend(work, laptop)
+        self.assertEqual(main.move_state(work), "aborted")
+        picked = main.link.moves.lend(laptop.id, {"provider": "claude_cli"})
+        self.assertIn("isn’t answering", picked["refused"])
+        self.assertIn("renewal", rig.lend(work, laptop)["refused"])     # its stash waits to be settled
+        rig.lend(other, laptop)
+        rig.run()
+        self.assertEqual(rig.where(other)["on"], ["Laptop"])
+
+
+class NeverTests(TwoMacsTestCase):
+    """§6.1's "never" conditions and §7.2: what a lend or a return waits for, and what the Main Mac never lends."""
+
+    def test_what_the_main_mac_never_lends(self):
+        rig, main, laptop, work = self.two_macs()
+        home = rig.authority.sign_ins[0]
+        self.assertIn("terminals are using it", rig.lend(home, laptop)["refused"])
+        rig.lend(work, laptop)
+        rig.run()
+        other = main.add("claude_cli", "other@example.test")
+        self.assertIn("already has a Claude Code account", rig.lend(other, laptop)["refused"])
+        rig.nothing_lost()
+
+    def test_a_login_under_another_accounts_name_is_in_use(self):
+        """A11 point 8: Claude Code is known by its login. Here it has Work's, and `.claude.json` names Home (an older
+        build's rollback put the name back alone, say). Work stays, and the terminals keep working."""
+        rig, main, laptop, work = self.two_macs()
+        main.use(WORK)
+        config = read_json(main.paths.claude_user_config)
+        config["oauthAccount"] = main.record(HOME)["oauthAccount"]
+        main.paths.claude_user_config.write_bytes(json_bytes(config))
+        self.assertIn("terminals are using it", rig.lend(work, laptop)["refused"])
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_no_move_while_the_other_mac_hasnt_read_the_answer(self):
+        """A12 point 3: the Laptop took Work, and the Main Mac's newest ctl still offers that lend. Were the Laptop's
+        folder put back now, it would answer that offer anew: so Work stays here until the answer has been read."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        main.turn()
+        laptop.turn()
+        self.assertEqual(laptop.move_state(work), "took")
+        self.assertIn("waiting", rig.give_back(work))
+        rig.run()
+        self.assertIn("move", rig.give_back(work))
+        rig.run()
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_a_power_cut_right_after_the_note_left(self):
+        """N11: the note with the sign-in has left, and the power goes. What made it `sent` is on the disk before
+        (core.full_sync), so the Main Mac doesn't start with its own copy back."""
+        rig, main, laptop, work = self.two_macs()
+        with main.crash(after="note:ctl", power=True, when=lambda: main.move_state(work) == "sent"):
+            rig.lend(work, laptop)
+            rig.run()
+        rig.run()
+        main.start()
+        rig.run()
+        rig.live(60)
+        self.assertEqual((main.move_state(work), rig.where(work)["on"]), ("took", ["Laptop"]))
+        rig.nothing_lost()
+
+
+class CodexTests(TwoMacsTestCase):
+    def test_a_codex_that_may_still_have_it_holds_it_here(self):
+        """§6.10: Codex reads its login when it starts. After a `codex login` by hand every Codex that ran with the
+        account before may still have it, and it isn't lent until the last of them has ended."""
+        rig, main, laptop, work = self.two_macs("codex")
+        home = rig.authority.sign_ins[0]
+        main.tick()
+        session = main.session("codex")
+        main.tick()
+        main.type_login("codex", "other@example.test")
+        main.tick()
+        self.assertIn("may still use it", rig.lend(home, laptop)["refused"])
+        self.assertIn("move", rig.lend(work, laptop))           # nothing ran with it
+        rig.run()
+        session.end()
+        main.tick()
+        rig.give_back(work)
+        rig.run()
+        self.assertIn("move", rig.lend(home, laptop))
+        rig.run()
+        self.assertEqual(rig.where(home)["on"], ["Laptop"])
+        rig.nothing_lost()

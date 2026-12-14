@@ -14,7 +14,8 @@ What each column holds:
   {"heard", "payload"}, the last one, and merge {"state", "outcomes"} (§7.4). left {"why", "main", "at"}: what a Mac
   that is not linked any more still says about it. copied {"mac", "at", "hw", "cleaned", "live", "decided"}: this data
   folder came from another Mac, and the owner has not decided yet (§6.11); resume {<app>: <account id>}: the sign-ins
-  that go back into Claude Code and Codex after they decided. It outlives the link too.
+  that go back into Claude Code and Codex after they decided. It outlives the link too. codex_seen [[pid, start]]: on
+  the Main Mac the Codex processes of its last look (§6.10).
 - link_peers: each Mac this one exchanges notes with (on the Main Mac every Linked Mac, on a Linked Mac the Main
   Mac). x25519 and ed25519 are 32-byte public keys; removed marks Remove This Mac or Unlink (the row stays as a
   tombstone, so its id is never used again); seq_in {"ctl", "deck", "welcome", "join": highest seq accepted}; seq_echo
@@ -269,6 +270,14 @@ class LinkStore:
         values = [_encode(value) if name in _PEER_JSON else value for name, value in fields.items()]
         self._write("UPDATE link_peers SET " + ", ".join(name + "=?" for name in fields) + " WHERE mac=?",
                     (*values, mac))
+
+    def note_peer(self, mac, **keys):
+        """Changes these keys of a peer's `info` and leaves the others; None takes a key out."""
+        with self.transaction():
+            peer = self.peer(mac)
+            if peer is not None:
+                info = {**peer["info"], **keys}
+                self.update_peer(mac, info={key: value for key, value in info.items() if value is not None})
 
     def accept_seq(self, mac, slot, seq):
         """True, storing it, when `seq` is above the highest seq accepted from peer `mac` in `slot`: the replay check

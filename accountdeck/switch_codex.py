@@ -10,6 +10,7 @@ import tempfile
 import time
 import uuid
 
+from .cli_accounts import ON_THE_MOVE
 from .rules import plan_current, plan_target
 from .core import DeckError, FileTransaction, is_frozen
 from .diagnostics import Manifest, log
@@ -29,12 +30,20 @@ def processes(ctx):
     return consumers, daemons, ProcessSet.of(consumers + daemons)
 
 
+def moving(engine, account):
+    """True while a move of this Codex account to or from another Mac is open: its sign-in is the link's alone then."""
+    row = engine.store.account(account)
+    return row is not None and engine.link.store.open_move("codex", row["identity"]) is not None
+
+
 def build_plan(ctx, account, purpose="switch", *, ignore_op=None):
     if purpose not in ("switch", "capture", "add", "finish-login", "cancel-login", "recover"):
         raise DeckError("That Codex action is unavailable.", "invalid")
     engine = ctx.engine
     if purpose == "switch" and is_frozen(engine.store.account(account)):
         raise DeckError("This account's sign-in belongs to another computer.", "read_only")
+    if purpose == "switch" and moving(engine, account):
+        raise DeckError(ON_THE_MOVE, "busy")
     engine.sense_active()
     views = [a for a in engine.snapshot()["accounts"] if a["provider"] == "codex"]
     current = next((a for a in views if a["active"]), None)
@@ -160,6 +169,8 @@ class CodexSwitch(Operation):
                     raise DeckError("That account no longer exists.", "not_found")
                 if is_frozen(self.target):
                     raise DeckError("This account's sign-in belongs to another computer.", "read_only")
+                if moving(engine, self.account):
+                    raise DeckError(ON_THE_MOVE, "busy")
                 with self.step("wait", phase="waiting_idle", message="Waiting for Codex sessions to close…"):
                     allowed = set(self.token.pairs)
                     while True:
@@ -196,7 +207,9 @@ class CodexSwitch(Operation):
                     if processes(ctx)[2].pairs:
                         raise DeckError("Codex is still running. Nothing was changed.", "busy")
                 with self.step("save", phase="saving", message="Saving the current Codex sign-in…"):
-                    if engine.active_identity["codex"] is not None:
+                    current = engine.active_identity["codex"]
+                    # One that this Mac gave away is nobody's here: it isn't saved, and after this Codex has it no more.
+                    if current is not None and not ctx.accounts.left(ctx.codex.current(), engine.store.find("codex", current)):
                         ctx.accounts.capture("codex", owner="v2")
                 with self.step("restore", phase="restoring", message="Restoring the selected sign-in…"):
                     if processes(ctx)[2].pairs:
@@ -235,6 +248,8 @@ class CodexSwitch(Operation):
                                        summary=f"Codex is ready as {self.label}." +
                                        (" The outgoing account was saved." if self.claimed.plan["saves_outgoing"] else ""))
                     tx.commit()
+                    if engine.link.moves is not None:
+                        engine.link.moves.codex_switched(self.target["identity"])
                     manifest.set("verification.result", verified)
                     outcome = "success"
         except BaseException:
@@ -330,9 +345,11 @@ def dispatch(engine, name, body):
 
 
 class Enrollment:
-    """A fresh helper home prevents the official login flow from revoking the current account."""
+    """A fresh helper home prevents the official login flow from revoking the current account. The sign-in made in it is
+    stored once (`saved`, then its identity): when the clean-up fails, the account may have a newer one by the next
+    try, or be on another Mac."""
     def __init__(self, ctx, *, device=False):
-        self.ctx, self.rpc, self.closed = ctx, None, False
+        self.ctx, self.rpc, self.closed, self.saved = ctx, None, False, None
         work = Path(ctx.paths.data_dir) / "work"
         work.mkdir(parents=True, exist_ok=True)
         self.home = Path(tempfile.mkdtemp(prefix="login-", dir=work))
@@ -357,9 +374,15 @@ class Enrollment:
             raise
 
     def save(self):
+        if self.saved is not None:
+            return
         profile = self.adapter.current()
         info = self.adapter.identity(profile)
+        row = self.ctx.engine.store.find("codex", info["identity"])
+        if row is not None and moving(self.ctx.engine, row["id"]):
+            raise DeckError(ON_THE_MOVE, "busy")
         self.ctx.accounts.save("codex", profile, info, source="login", owner="v2")
+        self.saved = info["identity"]
 
     def close(self):
         if self.closed:
@@ -369,10 +392,9 @@ class Enrollment:
             self.rpc.close()
         # Preserve any completed sign-in before deleting a helper home, even on cancel/shutdown.
         auth = self.adapter.codex_home / "auth.json"
-        if auth.exists():
+        if auth.exists() and self.saved is None:
             try:
-                profile = self.adapter.current()
-                self.ctx.accounts.save("codex", profile, self.adapter.identity(profile), source="login", owner="v2")
+                self.save()
             except Exception:
                 self.ctx.vault.quarantine("codex-login", auth.read_bytes())
         facts_mac.remove_work_directory(self.home, Path(self.ctx.paths.data_dir) / "work")

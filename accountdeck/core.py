@@ -202,6 +202,23 @@ class Vault:
             found.append({"n": n, "at": at, "digest": _blob_digest(raw)})
         return found
 
+    def older(self, key):
+        """The copies that a record displaced and that are still here: its older generations, and the `.prev` of one
+        that is overwritten only when it is fresher (`put_guarded`). Those that can't be read are left out."""
+        from .platform.keychain import KeychainError
+        found = []
+        with self.lock:
+            for path in (*(self._slot(key, n) for n in range(1, GENERATIONS)), self._file(key, ".prev")):
+                try:
+                    found.append(self._decode(path.read_bytes()))
+                except FileNotFoundError:
+                    continue
+                except KeychainError:
+                    raise
+                except DeckError:
+                    continue
+        return found
+
     def newest_good(self, key, is_good):
         """(n, profile) of the newest generation that decrypts and satisfies is_good(profile), or
         None. Restores prefer it (A3), so one bad capture never strands an account."""

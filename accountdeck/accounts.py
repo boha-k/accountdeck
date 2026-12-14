@@ -22,6 +22,7 @@ from . import diagnostics, intel
 from .contract import ERROR_CODES, PROVIDER_FAILURES, UNSAVED_IDS
 from .core import DeckError, FrozenAccountError, is_frozen
 from .platform.facts_mac import remove_work_directory
+from .platform.keychain import KeychainError
 from .providers import CredentialState, OutcomeLog
 from .providers.codex import fingerprint, freshness, identity_key, refresh_due, token_state
 from .resets import offer as offer_resets_read
@@ -46,6 +47,7 @@ RENEWAL_UNCLEAR = ("A renewal of this Codex login gave no clear answer, so its r
 SIGN_IN_FIRST = "Sign in again before switching to this account."
 RENEWAL_HELD = "An interrupted Codex switch is not settled yet, so this login is not renewed yet. Its last reading is kept."
 RENEWAL_FINISHING = "A renewal of this Codex login is still finishing. Try again in a moment."
+GIVEN_AWAY = "Codex has an old sign-in that this Mac already gave to another Mac, so it isn’t saved. Switch Codex to another account."
 
 
 def default_label(email, provider):
@@ -71,7 +73,10 @@ class AccountService:
     `lock_for(account_id)` is the account's lock (the scheduler's): saving or removing an account
     waits up to `lock_wait` seconds for a read of it to finish. `on_change()` is called after the
     saved accounts changed (the engine moves its revision). `held(identity)` is True while a Codex
-    login must not be renewed (engine.login_held: Recover may still put it back)."""
+    login must not be renewed (engine.login_held: Recover may still put it back). `gone(fingerprint)`, which the link
+    sets, is True for a Codex login that this Mac gave away or put away."""
+
+    gone = staticmethod(lambda _fingerprint: False)
 
     def __init__(self, store, vault, providers, settings, *, clock=time.time, observed=None,
                  levels=lambda: {"claude": "ok", "codex": "ok"}, lock_for=None, lock_wait=30.0, on_change=None,
@@ -138,6 +143,10 @@ class AccountService:
         """Stores a captured profile under its identity (a new account or the saved one). An account whose
         sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event)."""
         existing = self.store.find(provider, info["identity"])
+        if provider == "codex" and self.left(profile, existing):
+            diagnostics.log("capture.refused", lvl="warning", provider=provider, reason="gone",
+                            acct=existing and diagnostics.account_ref(existing["id"]))
+            raise DeckError(GIVEN_AWAY, "read_only")
         if is_frozen(existing):
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason=existing["owner"],
                             acct=diagnostics.account_ref(existing["id"]))
@@ -166,6 +175,22 @@ class AccountService:
                         complete=restorable(provider, profile), new=existing is None)
         self._changed()
         return key
+
+    def left(self, profile, row=None):
+        """True for a Codex login that this Mac gave to another one or put away: found in `auth.json` or in an old
+        sign-in folder it is nobody's here any more, and it is never saved again (SPEC §6.1). The login that its usable
+        account has is never one, as the very same login comes back when another Mac returns it."""
+        fp = fingerprint(profile)
+        if fp is None or not self.gone(fp):
+            return False
+        if row is None or is_frozen(row):
+            return True
+        try:
+            return fingerprint(self.vault.get(row["id"])) != fp
+        except KeychainError:
+            raise
+        except DeckError:
+            return True
 
     def _carry_over(self, key, provider, identity):
         """A newly saved account keeps the reading its unsaved row showed, so it never goes blank."""
@@ -544,7 +569,9 @@ class AccountService:
                     raw = auth.read_bytes()
                     try:
                         profile = json.loads(raw)
-                        self.save("codex", profile, codex.identity(profile), source="login", owner="v2")
+                        info = codex.identity(profile)
+                        if not self.left(profile, self.store.find("codex", info["identity"])):
+                            self.save("codex", profile, info, source="login", owner="v2")
                         saved = True
                     except Exception:
                         self.vault.quarantine("codex-login", raw)

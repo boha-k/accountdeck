@@ -56,7 +56,7 @@ HOLDING_STATUSES = ("held", "adopted", "kept")                                  
 MAC_KINDS = ("laptop", "desktop")               # the picture of a Mac in the picker; None: not known
 CARRIER_KINDS = ("relay", "folder", "memory")
 META_KEYS = ("group", "role", "mac", "name", "main", "carrier", "status", "ledger", "seq_block", "epoch_floor",
-             "created", "deck", "merge", "left", "copied", "resume")
+             "created", "deck", "merge", "left", "copied", "resume", "codex_seen")
 
 # ---- moves (§6.1, §6.2) ----
 MOVE_KINDS = ("lend", "return", "deliver")      # what a note may carry
@@ -224,8 +224,9 @@ BASE = {"pv": "int", "app": "str", "mac": "hex32", "name": "str"}
 OTK = {"id": "hex16", "pub": "bytes32"}
 ECHO = {"ctl": "int", "deck": "int"}
 PRESENCE = {"watching": "bool", "idle_s": "num?"}
+# `idle`: a return that nobody asked for, after link_return_minutes without a session; the Main Mac's alert says so.
 MOVE = {"id": "hex32", "kind": MOVE_KINDS, "provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?",
-        "epoch": "int", "swap_for": "str?", "fingerprint": "str?", "otk": "hex16", "sealed": "b64"}
+        "epoch": "int", "swap_for": "str?", "fingerprint": "str?", "otk": "hex16", "sealed": "b64", "idle?": "bool"}
 ANSWER = {"id": "hex32", "outcome": OUTCOMES, "reason": MOVE_REASONS + (None,), "epoch": "int"}
 ACCOUNT_STATE = {"ref": "hex16", "holder": "hex32?", "epoch": "int", "status": DECK_STATUSES}
 # The last four only for a sign-in of the Linked Mac's own ("adopted"), which the Main Mac may not know. An empty one is
