@@ -1515,22 +1515,37 @@ class Moves:
             return record.get("label") or record.get("email") or APPS[provider]
         return default_label(codex.Codex.identity(record)["email"], provider)
 
-    def _place(self, move, incoming):
+    def place_restored(self, move_id):
+        """§6.11, before step 1 of a restore (link/restore.py): a `taking` move that the ledger item counts, whose
+        `link-in` has the proof done, goes through R5 up to its transaction without raising `ledger`. R5's writes in
+        one commit, and nothing after it: no ledger item, no barrier, no note, no alert, as the restore raises the
+        ledger last (§0A A8, A10). What R5 can't decide now (a usable row, a decline) waits for the first pass, and so
+        do the `link-in`'s deletion and the switch to a borrowed account."""
+        move = self.store.move(move_id)
+        incoming = self._record(IN + move_id) if move is not None else None
+        if move is None or (move["side"], move["state"]) != ("receiver", "taking") or incoming is None:
+            return
+        self._place(move, incoming, restoring=True)
+
+    def _place(self, move, incoming, *, restoring=False):
         """R5: first the sign-in is in its account's place while no build can use it, as the row is frozen; then one
         commit makes it usable, names this Mac as its holder, and says `took`. A delivery to the Main Mac (§6.5) gives
         the account the higher of its epoch and next_epoch(), and its answer says which; into a row that is usable here
-        it goes as a sign-in made on another Mac (`_save_delivered`)."""
+        it goes as a sign-in made on another Mac (`_save_delivered`). `restoring`: `place_restored`'s."""
         provider, identity, record = move["provider"], move["identity"], dict(incoming["record"])
         main, known = self.store.role() == "main", self.rows.find(provider, identity)
         delivery = main and move["kind"] == "deliver"
         if (delivery or main and move["kind"] == "return" and provider == CODEX) and known is not None and not (
                 is_frozen(known)):
-            self._save_delivered(move, incoming, known)
+            if not restoring:
+                self._save_delivered(move, incoming, known)
             return
         # A decline here is safe only while the giver's copy is the one that came. After R4b renewed it here, the
         # giver's is used up and the link-in's may be the only one that works: then it is taken, or waits.
         renewed = incoming["proof"] == "renewed"
         if not delivery and known is not None and not is_frozen(known):
+            if restoring:
+                return
             # The row became usable here after R1, and R5 never fills a usable row: after DECIDE_WITHIN the move is
             # declined as R1 would have declined it (review F6).
             if not renewed and self._now() - self._since.get(move["id"], self._now()) >= protocol.DECIDE_WITHIN:
@@ -1545,7 +1560,8 @@ class Moves:
         follows = main and not brings and known is not None and self._brought_by_another(known, move["giver"])
         if brings and not incoming.get("brings"):
             if not renewed and self._brought_full(move["giver"]):      # R1 counted: in a race one more comes
-                self._decline(move, "capacity")
+                if not restoring:
+                    self._decline(move, "capacity")
                 return
             incoming = {**incoming, "brings": True}
             self.vault.put(IN + move["id"], incoming)
@@ -1558,7 +1574,7 @@ class Moves:
             if _fingerprint(provider, self.vault.get(key)) != incoming["fingerprint"]:
                 raise DeckError("The sign-in that came from another Mac could not be stored.", "vault")
             fields["flags"].pop(SHOWS, None)    # it holds the sign-in now
-            with self._step():
+            with self.store.transaction() if restoring else self._step():
                 self.store.update_account(key, owner="v2", **fields)
                 self.store.set_account(provider, identity, main_id=key if main else move["main_id"],
                                        holder=move["receiver"], status="held", epoch=epoch, **NEW_HOLDING)
@@ -1567,10 +1583,12 @@ class Moves:
                 if brings or follows:
                     self._mark_brought(key, move["giver"], new=brings)
                 self.store.set_move(move["id"], "took")
-            if digest is not None:
+            if digest is not None and not restoring:
                 self.rows.record_generation(key, digest, source="link", health=record["health"])
         diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
-                        acct=diagnostics.account_ref(key))
+                        acct=diagnostics.account_ref(key), restoring=restoring)
+        if restoring:
+            return
         if move["id"] in self._newer:
             self._newer.discard(move["id"])
             self.engine.store.event("link", NEWER_BACK.format(label=self.rows.account(key)["label"],
