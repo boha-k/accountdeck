@@ -6,8 +6,8 @@ ids it has settled, when its sink last delivered, the start/resume hold). Alerts
 
 Two sinks read the same alerts: `page` (in-page toasts) and `desktop` (macOS notifications from the menu bar
 item, platform/notify_mac.py). A sink
-delivers an alert at most once. A disabled sink drops it, and so do quiet hours unless it is critical (the
-dashboard still lists it; alerts.py holds a sign-in alert back until they end); the start/resume hold, the
+delivers an alert at most once. A disabled sink drops it, and so do quiet hours unless it is critical (what is still
+to be told when they end, alerts.py raises only then: `_Run.quiet_hours`); the start/resume hold, the
 spacing between deliveries and a desktop that is not accepting notifications only defer it, for at most
 `EXPIRE` seconds after it was raised.
 
@@ -162,7 +162,8 @@ class Notifier:
             self._settle(waiting, now)
             return None
         if in_quiet_hours(settings.get("quiet_hours"), self.localtime(now).tm_hour):
-            # A critical alert is let through: every account is out, a switch failed, a swap can't be made (alerts.py).
+            # A critical alert is let through: every account is out, a switch failed, a swap can't be made, real money
+            # is being spent (alerts.py).
             self._settle([alert for alert in waiting if alert.get("level") != "critical"], now)
             waiting = [alert for alert in waiting if alert.get("level") == "critical"]
             if not waiting:

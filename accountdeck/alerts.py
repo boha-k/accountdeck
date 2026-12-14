@@ -12,7 +12,8 @@ repeat an alert. Alert text names accounts, windows and Macs only, never a token
 
 Titles and messages are the copy deck's (`notify` in web/js/copy.js), always in what is left; where it has none for an
 alert, they are this module's. "critical" means one thing: the notification comes through quiet hours (notify.Notifier).
-Only three have it: every Claude Code account is out, a switch that failed, a swap that can't be made.
+Only five have it: every Claude Code account is out, a switch that failed, a swap that can't be made, and the two about
+real money, which nobody would notice asleep (`spent` from half the monthly limit on, `on_credits`).
 
 Linked Macs (SPEC §7.1): the Main Mac also speaks for the accounts a Linked Mac has (`lent`), from the readings that
 Mac reports. A Linked Mac says nothing about those (`elsewhere`) nor about the accounts of the deck, and has the kind
@@ -50,6 +51,7 @@ RUNWAY_SOON, RUNWAY_CLEAR = 24 * 3600, 36 * 3600
 RUNWAY_CRITICAL, RUNWAY_REARM = 3 * 3600, 6 * 3600
 RUNWAY_GAP, RUNWAY_GAP_CLEAR = 3600, 1800
 CREDITS_EVERY = 3600          # at most one "spent" alert per account this often while the amount keeps rising
+CREDITS_CRITICAL = 50.0       # ... critical from this share of its limit
 # These are limit_reached alerts (the kind notifications carry), told apart by their `window`.
 RUNWAY_WINDOW, SPENT_WINDOW, OUT_OF_PLAN_WINDOW = "runway", "credits", "credits_only"
 CLAUDE_CODE_WINDOW, ALL_OUT_WINDOW = "claude_code", "all_out"
@@ -267,10 +269,21 @@ class _Run:
 
     def quiet_hours(self):
         """True inside the quiet hours (the state's settings, local time), which drop all but critical notifications
-        (notify.Notifier): an alert that asks for a sign-in, tells of money being spent, of accounts running out or of
-        limits that can't be read waits for their end instead, unlatched, so it is still delivered."""
+        (notify.Notifier): an alert that asks for a sign-in, tells of a limit that is reached, of accounts running out or
+        of limits that can't be read waits for their end instead, unlatched, so it is still delivered."""
         hours = self.settings.get("quiet_hours")
         return bool(hours) and in_quiet_hours(hours, dt.datetime.fromtimestamp(self.now, self.tz).hour)
+
+    def waits(self, group, key):
+        """True while an alert that is due has to wait for the end of the quiet hours. Its "<key>|wait" mark makes it
+        wait out a quiet period too (the Mac asleep at the end of the quiet hours, or a restart), which would otherwise
+        latch it unsaid."""
+        latch, wait = self.latches[group], f"{key}|wait"
+        if (self.quiet_hours() and not self.quiet) or (self.quiet and wait in latch):
+            latch.setdefault(wait, self.now)
+            return True
+        latch.pop(wait, None)
+        return False
 
     def account(self, account, old, best):
         self.credential(account)
@@ -303,20 +316,15 @@ class _Run:
     def credential(self, account):
         """credential_expired once per failure episode; only a fresh successful reading re-arms it, so a
         network error, a rate limit, a block or an outage neither raises nor clears it. One found in the quiet hours
-        waits for their end unlatched, like a login's end (`login`), which it often follows; its "<id>|wait" mark
-        makes it wait out a quiet period too (the Mac asleep at the end of the quiet hours, or a restart), which
-        would otherwise latch it unsaid."""
-        latch, wait = self.latches["cred"], f"{account['id']}|wait"
+        `waits` for their end, like a login's end (`login`), which it often follows."""
+        latch = self.latches["cred"]
         if account["credential"]["state"] == "reauth_required":
-            if (self.quiet_hours() and not self.quiet) or (self.quiet and wait in latch):
-                latch.setdefault(wait, self.now)
-                return
-            latch.pop(wait, None)
             # Not again for a login whose end was just announced: that alert asked for the sign-in.
-            if self.arm("cred", account["id"]) and not self.told(account["id"], "ended"):
+            if (not self.waits("cred", account["id"]) and self.arm("cred", account["id"])
+                    and not self.told(account["id"], "ended")):
                 self.signed_out(account)
         else:
-            latch.pop(wait, None)
+            latch.pop(f"{account['id']}|wait", None)
             if account["id"] in latch and (account["last_good_at"] or 0) > latch[account["id"]]:
                 del latch[account["id"]]
 
@@ -438,13 +446,16 @@ class _Run:
 
     def limit(self, account, window, best):
         """limit_reached once per episode: it ends when the window is no longer out. A window Claude locked
-        says so (it is no quota used up, so it names no time to wait for) and lasts until a reading clears it."""
+        says so (it is no quota used up, so it names no time to wait for) and lasts until a reading clears it. One that
+        begins in the quiet hours `waits` for their end, and is told then if the account is still out and in use."""
         key = f"{account['id']}|{window['id']}"
         locked = rules.locked(window)
         if window["state"] != "out" and not locked:
             self.latches["limit"].pop(key, None)
+            self.latches["limit"].pop(f"{key}|wait", None)
             return
-        if not self.arm("limit", key) or account["id"] in self.latches["on_credits"]:
+        on_credits = account["id"] in self.latches["on_credits"]
+        if (not on_credits and self.waits("limit", key)) or not self.arm("limit", key) or on_credits:
             return
         if locked:
             title = f"{account['label']}’s {rules.phrase(window)} limit is locked by Claude"
@@ -476,7 +487,7 @@ class _Run:
 
     def on_credits(self, account):
         """The terminals' account is past a limit, its usage credits can still pay (`_spends`) and no other account
-        can take over (`stranded`): real money from here on. One alert per episode, which ends when the
+        can take over (`stranded`): real money from here on. One critical alert per episode, which ends when the
         account is back under the limit, no longer in use or its credits can pay no more (a pool that changes its
         mind does not end it). It says what `limit` would, so `limit` stays silent for this account meanwhile."""
         latch, credit = self.latches["on_credits"], _credit(account)
@@ -487,12 +498,12 @@ class _Run:
                 # Its credits can pay no more: the terminals stop, and `limit` says so after all.
                 for key in [key for key in self.latches["limit"] if key.split("|")[0] == account["id"]]:
                     del self.latches["limit"][key]
-        elif self.stranded and not self.quiet and account["id"] not in latch and not self.quiet_hours():
+        elif self.stranded and not self.quiet and account["id"] not in latch:
             latch[account["id"]] = self.now
             label = account["label"]
             self.alerts.append(_alert("limit_reached", account["id"], OUT_OF_PLAN_WINDOW, f"{label} now spends usage credits",
                                       f"{label} is out of plan usage and now spends usage credits; no other account "
-                                      "can take over.", self.now))
+                                      "can take over.", self.now, "critical"))
 
     def spent(self, accounts):
         """Usage credits are real money at API prices: the amount rising is news at once, also when it rose
@@ -506,14 +517,16 @@ class _Run:
             base = latch.get(key)
             if base is None or used < base:
                 latch[key] = used
-            elif (not self.quiet and not self.quiet_hours() and money(used, credit) != money(base, credit)
+            elif (not self.quiet and money(used, credit) != money(base, credit)
                   and self.now - told.get(key, -math.inf) >= CREDITS_EVERY):
                 latch[key], told[key] = used, self.now
+                share = used / limit * 100 if _is_num(limit) and limit > 0 else credit.get("percent")
+                level = "critical" if _is_num(share) and share >= CREDITS_CRITICAL else "warning"
                 amount = money(used, credit)
                 tail = f" ({amount} of {money(limit, credit, fit=True)})" if _is_num(limit) else ""
                 self.alerts.append(_alert("limit_reached", key, SPENT_WINDOW, f"{account['label']} is spending usage credits",
                                           f"{account['label']} spent {amount} of usage credits this month{tail}.",
-                                          self.now))
+                                          self.now, level))
 
     def runway(self, forecast):
         """The terminal pool's run-out (`runway.forecast`), once per event and once more when it comes close (the latch
@@ -720,7 +733,7 @@ def _swap_title(label, leave, **_):
 def _swap_blocked(label, main, leave, reachable, why, **_):
     """With the args of the link's notice `keeping`: `why` is what a Main Mac that is `reachable` says when it has none to
     give (cli_policy.LEND_WHY). `leave` is cli_policy's."""
-    then = f"keeps using {label} up to 99%" if leave == "threshold" else "has no account to go on with"
+    then = f"keeps using {label} up to 99%" if leave == "threshold" else "has no other account to go on with"
     return _said(why if reachable else f"{main} can’t be reached, so", f"Claude Code here {then}.")
 
 
@@ -729,36 +742,26 @@ def _link_down(me, names, age, **_):
 
 
 def _ghost(app, mac, label, holder, uses, **_):
+    """`holder`: None when `label` is on this Mac, or on none; `uses`: None when no account could take its place."""
+    place = f", which is on {holder} now" if holder else ""
     then = f"It uses {uses} again." if uses else "It asks for a sign-in now."
-    return f"{app} on {mac} had gone back to an old sign-in of {label}, which is on {holder} now. {then}"
+    return f"{app} on {mac} had gone back to an old sign-in of {label}{place}. {then}"
 
 
 def _restored(labels, other, **_):
-    many = len(labels) > 1
-    where = f"{'are' if many else 'is'} on {other}" if other else f"{'have' if many else 'has'} moved since"
-    return (f"It still held {_names(labels)}, which {where}. "
-            f"{'Those old sign-ins were' if many else 'That old sign-in was'} put away.")
+    if len(labels) > 1:
+        return f"It still held {_names(labels)}. Those old sign-ins were put away."
+    return (f"It still held {_names(labels)}, which {f'is on {other}' if other else 'has moved since'}. "
+            "That old sign-in was put away.")
 
 
 def _claimed(main, mac, labels, **_):
-    own, back = ("sign-ins for them", "they come") if len(labels) > 1 else ("sign-in for it", "it comes")
-    return (f"{main} put its own {own} away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, "
-            f"and {back} back.")
+    own = "sign-ins for them" if len(labels) > 1 else "sign-in for it"
+    return f"{main} put its own {own} away. If that’s wrong, remove {mac} in Settings › Macs."
 
 
-def _twin_title(mac, main, **_):
-    return f"Two Macs act as {main}" if mac == main else f"Two Macs are linked as {mac}"
-
-
-def _twin(mac, main, **_):
-    """`mac` is the one that is there twice: a Linked Mac, said on the Main Mac, or the Main Mac, said on a Linked Mac."""
-    apart = "They can’t be told apart, so nothing moves between"
-    return (f"{apart} this Mac and {main}. Quit AccountDeck on the one you no longer use." if mac == main
-            else f"{apart} {main} and {mac}. Remove {mac} in Settings › Macs, then link the one you use again.")
-
-
-def _by_hand(app, label, main, outcome, **_):
-    once = f"once no {app} session uses it here"
+def _by_hand(label, main, outcome, **_):
+    once = "once no session uses it here"
     return (f"{main} already has {label}, so this sign-in is put away {once}." if outcome == "retired"
             else f"It goes to {main} {once}.")
 
@@ -782,8 +785,7 @@ LINK = {
     "ghost": ("info", "An old sign-in of {label} was put away", _ghost),
     "restored": ("warning", "AccountDeck’s data on {mac} was restored from a copy", _restored),
     "claimed": ("warning", "{mac} says it has {labels}", _claimed),
-    # SPEC §0A A11, points 1 and 4.
-    "twin": ("warning", _twin_title, _twin),
+    # SPEC §0A A11, point 4.
     "wrong_account": ("warning", "{mac} sent a sign-in for {label} that belongs to another account",
                       "It was not used."),
     "by_hand": ("info", "{label} was signed in by hand on {me}", _by_hand),

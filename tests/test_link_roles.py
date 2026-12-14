@@ -1,6 +1,7 @@
 """What linking changes where AccountDeck decides and tells (SPEC §7): a Linked Mac asks for another account instead of
 switching by itself, the Main Mac alone lends and alone decides about limit resets, and an alert is shown on one Mac.
 The link's service is a small stand-in here (`Link`), over the real link tables."""
+import datetime as dt
 import time
 import types
 import unittest
@@ -225,6 +226,19 @@ class LendingTests(unittest.TestCase):
                          ["in_use", "away", None, "on_hold", "ending", "signin", None])
 
 
+def in_use(left, active=False, spent=None, **fields):
+    """An enriched Claude Code account with a 5-hour limit; `spent`: $ of usage credits this month, of $100."""
+    state = "out" if left <= 0 else "ok"
+    window = {"id": "five_hour", "kind": "session", "label": "5-hour", "primary": True, "used": 100 - left, "left": left,
+              "state": state, "severity": state, "reset": NOW + HOUR, "reset_state": "scheduled", "refilled": None,
+              "binding": True}
+    credits = [] if spent is None else [{"label": "Usage credits", "enabled": True, "used": spent * 100, "limit": 10000}]
+    return {"id": "work", "label": "Work", "provider": "claude_cli", "owner": "v2", "active": active, "excluded": False,
+            "health": "ok", "credential": {"state": "fresh"}, "login_ends_at": NOW + 2 * DAY, "switchable": False,
+            "email": None, "age_tier": "fresh", "last_good_at": NOW, "error": None, "windows": [window],
+            "credits": credits, **fields}
+
+
 class AlertTests(RoleTestCase):
     def test_the_main_mac_speaks_for_the_accounts_it_lent_and_a_linked_mac_for_none_of_them(self):
         link = self.link("main")
@@ -238,13 +252,7 @@ class AlertTests(RoleTestCase):
         self.assertEqual(alerts.link_parts(self.engine), (set(), {self.keys["Work"]}))
 
         def shown(left, active=False):
-            window = {"id": "five_hour", "kind": "session", "label": "5-hour", "primary": True, "used": 100 - left,
-                      "left": left, "state": "ok", "severity": "ok", "reset": NOW + HOUR, "reset_state": "scheduled",
-                      "refilled": None, "binding": True}
-            return {"id": "work", "label": "Work", "provider": "claude_cli", "owner": "moved", "active": active,
-                    "in_use_on": "MacBook Pro", "place_text": "In use on MacBook Pro", "excluded": False, "health": "ok",
-                    "credential": {"state": "fresh"}, "login_ends_at": NOW + 2 * DAY, "switchable": False, "email": None,
-                    "age_tier": "fresh", "last_good_at": NOW, "error": None, "windows": [window]}
+            return in_use(left, active, owner="moved", in_use_on="MacBook Pro", place_text="In use on MacBook Pro")
 
         def raised(active=False, **parts):
             engine, before, after = alerts.AlertEngine(started=NOW - HOUR), shown(20, active), shown(10, active)
@@ -259,7 +267,33 @@ class AlertTests(RoleTestCase):
         self.assertEqual([(due["id"], due["state"]) for due in alerts.signin_due([shown(50)], NOW, {"work"})],
                          [("work", "soon")])
 
-    def test_each_alert_of_the_link_has_its_level_and_only_three_alerts_pass_quiet_hours(self):
+    def raised(self, *steps, latches=None, started=NOW - DAY):
+        """What each step raises while the quiet hours are 10 PM to 8 AM (NOW is 8 AM), and the latches after the last.
+        A step: when, % left of the account the terminals use, $ of credits it has spent, whether no other can take over."""
+        engine, latches, found = alerts.AlertEngine(started=started), latches or {}, []
+        for at, left, spent, stranded in steps:
+            state = {"accounts": [in_use(left, True, spent)], "settings": {"quiet_hours": [22, 8]}}
+            new, latches = engine.evaluate(None, state, latches, at, tz=dt.timezone.utc, stranded=stranded)
+            found.append(new)
+        return found, latches
+
+    def test_in_quiet_hours_money_is_told_at_once_and_an_account_that_is_out_in_the_morning(self):
+        night, before = NOW - 5 * HOUR, (NOW - 6 * HOUR, 50, 49, False)
+
+        def told(*steps, **start):
+            found, _ = self.raised(*steps, **start)
+            return [[(alert["window"], alert["level"]) for alert in new] for new in found]
+        self.assertEqual(told(before, (night, 50, 50, False)), [[], [("credits", "critical")]])
+        self.assertEqual(told(before, (night, 50, 49.9, False)), [[], [("credits", "warning")]])     # under half its limit
+        self.assertEqual(told(before, (night, 0, 49, True), (NOW, 0, 49, True)), [[], [("credits_only", "critical")], []])
+        # One that is out waits for the morning, also when AccountDeck restarts just then, and is told if it still is.
+        _, latches = self.raised(before, (night, 0, 49, False))
+        self.assertEqual(told((NOW, 0, 49, False), (NOW + 60, 0, 49, False), latches=latches, started=NOW - 60),
+                         [[], [("five_hour", "warning")]])
+        found, latches = self.raised(before, (night, 0, 49, False), (NOW - HOUR, 90, 49, False), (NOW, 90, 49, False))
+        self.assertEqual((found, latches["limit"]), ([[]] * 4, {}))
+
+    def test_each_alert_of_the_link_has_its_level_and_only_five_alerts_pass_quiet_hours(self):
         words = {"me": "MacBook Pro", "main": "Mac Studio", "mac": "MacBook Pro", "other": "Mac Studio",
                  "holder": "Mac Studio", "giver": "Mac Studio", "label": "Work", "old": "Work", "new": "Home",
                  "uses": None, "names": ["Work", "Home"], "labels": ["Work"], "minutes": 30, "age": 2 * DAY, "days": 3,
@@ -268,15 +302,19 @@ class AlertTests(RoleTestCase):
         self.assertEqual({window: alert["level"] for window, alert in link.items()}, {
             "moved_here": "info", "took_one": "info", "went_back": "good", "swapped": "info", "swap_blocked": "critical",
             "link_down": "warning", "mac_quiet": "warning", "delivered": "good", "version_gap": "warning",
-            "unusable": "warning", "ghost": "info", "restored": "warning", "claimed": "warning", "twin": "warning",
+            "unusable": "warning", "ghost": "info", "restored": "warning", "claimed": "warning",
             "wrong_account": "warning", "by_hand": "info", "put_away": "info"})
         self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
             "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
         self.assertEqual((link["claimed"]["title"], link["claimed"]["message"]), (
-            "MacBook Pro says it has Work", "Mac Studio put its own sign-in for it away for 7 days. If that’s wrong, "
-            "remove MacBook Pro in Settings › Macs, and it comes back."))
+            "MacBook Pro says it has Work", "Mac Studio put its own sign-in for it away. If that’s wrong, remove "
+            "MacBook Pro in Settings › Macs."))
+        unknown = [alerts.link_alert(window, NOW, **{**words, "holder": None, "other": None})
+                   for window in ("ghost", "restored")]
+        self.assertNotIn("None", " ".join(alert["message"] for alert in (*link.values(), *unknown)))
         out = decide([account("work", 100, 40, active=True), account("home", 100, 40)])
-        raised = {**link, "all_out": alerts.all_out(out, NOW),
+        [_, [on_credits, spending]], _ = self.raised((NOW - HOUR, 50, 49, False), (NOW, 0, 50, True))
+        raised = {**link, "all_out": alerts.all_out(out, NOW), "on_credits": on_credits, "spending": spending,
                   "switched": alerts.switch_result("Work", "codex", "verified", NOW),
                   "switch_failed": alerts.switch_result("Work", "codex", "failed", NOW, before="Home"),
                   **{kind: {"kind": kind, "level": level, "title": kind, "message": "", "at": NOW}
@@ -287,7 +325,7 @@ class AlertTests(RoleTestCase):
                                        localtime=lambda _: types.SimpleNamespace(tm_hour=23))
             return at_night.poll([{"id": "al_1", **alert}], {"quiet_hours": [22, 8]}, NOW) is not None
         self.assertEqual({name for name, alert in raised.items() if passes(alert)},
-                         {"all_out", "switch_failed", "swap_blocked"})
+                         {"all_out", "switch_failed", "swap_blocked", "on_credits", "spending"})
 
 
 class NotificationTests(unittest.TestCase):
