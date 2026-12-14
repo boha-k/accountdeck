@@ -1,503 +1,384 @@
-/* AccountDeck 2 — the Settings window, laid out like System Settings: a sidebar of panes and, for
- * each pane, grouped rows with the label on the left and the control (a switch, a segmented
- * control, a pop-up button, a stepper) on the right.
- * Panes: General, Auto-Switch (with automatic limit resets), Notifications, Menu Bar & Login, Advanced (usage
- * checks, Claude limit resets), About
- * (with the update check: the update_check switch, what the last check found and Check Now; update.js has the words).
- * Service settings go through /api/settings; the appearance, Hide emails and browser notifications belong to this
- * browser. The open pane is rebuilt only when what it shows changed, and data-keep carries focus.
- * Keyboard: ↑ ↓ (or ← →) move between panes in the sidebar, Esc or ⌘. closes, ⌘, toggles. */
+/* AccountDeck 2 — Settings: a window with a list of panes, and in each pane rows: what it is, a line about it, its control.
+ * It is about the Mac you sit at, whatever the picker shows. With Macs linked a pane has two groups: this Mac's own
+ * settings (config.LOCAL_SETTINGS), and those every linked Mac shares. The app passes the shared ones on to the Main Mac
+ * (SPEC §3.2), so they are off while that can't be reached. Appearance, Hide email addresses and the browser's
+ * notifications are kept in this browser.
+ * A refused change is said at the top of the pane, and its control goes back to what the state says. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { STRINGS, fill } = AD.format;
-  const A = AD.accounts;
-  const S = STRINGS.settings;
+  const { el, icon, button, maskEmail: mask } = AD.dom;
+  const { row, group, toggle, segments, popup, more, aloud } = AD.parts;
+  const t = (...args) => AD.t(...args);
 
-  const THEME_ICONS = { system: 'circle-half', light: 'sun', dark: 'moon' };
-  const ALIASES = { 'cli-settings': 'autoswitch' };
-  const STEP_DELAY_MS = 450;
-  const el = (...args) => AD.dom.el(...args);
-  const mask = (text) => AD.dom.maskEmail(text);
+  const TERMINALS = 'claude_cli';
+  const IN_TAB = !navigator.userAgent.includes('AccountDeck2App');         // how platform/dashboard_window.py names its window
 
-  let current = null;
-  let pane = 'general';
-  let drawn = null;
-  let tabsDrawn = null;
-  let trigger = null;
-  let stepTimer = null;
+  const S = () => AD.copy.settings;
+  const set = (patch) => AD.api.settings(patch);
 
-  const PANES = [
-    { id: 'general', icon: 'gear', tone: 'graphite', build: general },
-    { id: 'autoswitch', icon: 'bolt', tone: 'orange', build: autoswitch, available: (state) => !!A.provider(state) },
-    { id: 'notifications', icon: 'bell', tone: 'red', build: notifications },
-    { id: 'menubar', icon: 'menubar', tone: 'blue', build: menubar,
-      available: (state) => (AD.format.feature('menu_bar') && 'tray' in ((state && state.settings) || {}))
-        || AD.format.feature('start_on_login') },
-    { id: 'advanced', icon: 'sliders', tone: 'graphite', build: advanced },
-    { id: 'about', icon: 'info', tone: 'graphite', build: about },
-  ];
+  // ---- Rows and groups --------------------------------------------------------------------------------
 
-  function dialog() {
-    return document.getElementById('settings');
+  /** One of the app's settings that is on or off. */
+  function onOff(ctx, key, label, hint, { shared } = {}) {
+    return row(label, hint, toggle(label, ctx.mine.settings[key], (on) => set({ [key]: on }), { disabled: shared && ctx.linkDown }));
   }
 
-  function panes() {
-    return PANES.filter((p) => !p.available || p.available(current));
+  const ours = (ctx) => (ctx.linked ? t(S().onThisMac, { me: ctx.me.name }) : null);
+
+  /** What every linked Mac shares; on one Mac alone a group without a title. */
+  function shared(ctx, rows) {
+    return group(ctx.linked ? t(S().onMain, { main: ctx.main }) : null, rows, { key: 'shared', note: ctx.linkDown ? t(S().mainAway, { main: ctx.main }) : null });
   }
 
-  function title(id) {
-    return id === 'menubar' ? AD.format.label('section') : S.tabs[id];
+  function scoped(ctx, own, all, { note, rest } = {}) {
+    if (!ctx.linked) return group(null, [own, all], { rest });
+    return [group(ours(ctx), own, { key: 'own', note, rest }), shared(ctx, all)];
   }
 
-  // ---- Form building blocks ---------------------------------------------------------------------
+  // ---- General ----------------------------------------------------------------------------------------
 
-  function patch(values) {
-    return AD.api.settings(values).catch((err) => {
-      AD.dom.toast(err.message, { level: 'critical' });
-      draw(true);
-    });
+  function general(ctx) {
+    const { features } = ctx.mine.platform;
+    return scoped(ctx, [
+      row(S().appearance, null, segments(S().appearance, 'appearance', [['system', S().auto], ['light', S().light], ['dark', S().dark]], AD.theme.get(), AD.theme.set)),
+      row(S().numbers, null, segments(S().numbers, 'numbers', [['left', S().left], ['used', S().used]], ctx.display, (display) => set({ usage_display: display }))),
+      row(S().hideEmails, S().hideEmailsHint, toggle(S().hideEmails, AD.dom.hideEmails(), AD.dom.setHideEmails)),
+      features.menu_bar ? onOff(ctx, 'tray', S().menuBar, S().menuBarHint) : null,
+      features.start_on_login ? onOff(ctx, 'start_on_login', S().login, S().loginHint) : null,
+    ], onOff(ctx, 'confirm_when_idle', S().confirmIdle, S().confirmIdleHint, { shared: true }));
   }
 
-  function group(heading, rows, footnote) {
-    return el('section', 'form-group',
-      heading ? el('h4', { class: 'form-group-title', text: heading }) : null,
-      el('div', 'form-box', rows),
-      footnote ? el('p', { class: 'form-footnote', text: footnote }) : null);
-  }
+  // ---- Auto-Switch ------------------------------------------------------------------------------------
 
-  /** A row: the label (a <label> when `forId` names the control) and hint on the left, the control on the right. */
-  function row(label, hint, control, options = {}) {
-    const hintId = hint && options.forId ? `${options.forId}-hint` : null;
-    if (hintId && control && control.querySelector) {
-      const target = control.id === options.forId ? control : control.querySelector(`#${options.forId}`);
-      if (target) target.setAttribute('aria-describedby', hintId);
+  let theirs = null;                           // {ref, state, stop}: the Main Mac's state, followed while it is needed here
+
+  /** The state of the Mac whose accounts auto-switch goes through: on a Linked Mac the Main Mac's, because only that one
+   * has them all. Null until it is here. */
+  function deck(ctx) {
+    const main = ctx.me.role === 'linked' ? ctx.macs.find((mac) => mac.role === 'main') : null;
+    if (!main) return ctx.mine;
+    if (ctx.mac.ref === main.ref) return ctx.state;
+    if (!theirs) {
+      const one = theirs = { ref: main.ref, state: null, stop: null };
+      one.stop = AD.api.follow(main.ref, (state) => {
+        // An app that doesn't know `mac` yet answers about itself.
+        if (((state.link || {}).view || {}).ref !== one.ref) return;
+        one.state = state;
+        AD.sheet.redraw();
+      }, () => {});
     }
-    return el('div', { class: ['form-row', options.stacked && 'is-stacked'] },
-      el('div', 'form-row-text',
-        options.forId ? el('label', { class: 'form-label', for: options.forId, text: label })
-          : el('p', { class: 'form-label', id: options.labelId, text: label }),
-        hint ? el('p', { class: 'form-hint', id: hintId, text: hint }) : null),
-      control ? el('div', 'form-control', control) : null);
+    return theirs.state;
   }
 
-  function switchRow(id, label, hint, checked, onChange, options = {}) {
-    const input = el('input', { type: 'checkbox', class: 'switch', role: 'switch', id, checked: !!checked,
-      disabled: options.disabled, 'data-keep': id });
-    input.addEventListener('change', () => onChange(input.checked));
-    return row(label, hint, input, { forId: id });
+  function leaveDeck() {
+    if (theirs) theirs.stop();
+    theirs = null;
   }
 
-  function serverSwitch(settings, key, label, hint) {
-    return switchRow(`setting-${key}`, label, hint, settings[key] === true, (on) => patch({ [key]: on }));
-  }
-
-  function buttonRow(label, hint, text, run, key) {
-    return row(label, hint, AD.dom.button(text, run, { attrs: { 'data-keep': key } }));
-  }
-
-  // ---- General ------------------------------------------------------------------------------------
-
-  function appearance() {
-    const mode = AD.theme.get();
-    return el('div', { class: 'segmented', role: 'radiogroup', 'aria-labelledby': 'setting-theme-label' },
-      ['system', 'light', 'dark'].map((value) => el('button', { type: 'button', role: 'radio', 'data-theme-value': value,
-        'data-keep': `setting-theme-${value}`, 'aria-checked': String(mode === value), tabindex: mode === value ? 0 : -1 },
-      AD.dom.svgIcon(THEME_ICONS[value]), STRINGS.theme[value])));
-  }
-
-  function usageDisplay(settings) {
-    const display = settings.usage_display === 'left' ? 'left' : 'used';
-    const option = (value) => el('button', { type: 'button', 'aria-pressed': String(display === value),
-      'data-keep': `setting-display-${value}`, on: { click: () => { if (display !== value) patch({ usage_display: value }); } } },
-    S[value]);
-    return el('div', { class: 'segmented', role: 'group', 'aria-labelledby': 'setting-display-label' }, option('used'), option('left'));
-  }
-
-  /** Whether General shows the Antigravity group: while the dashboard shows its section and the service has the setting. */
-  function antigravityShown(state) {
-    return !!AD.antigravity && AD.antigravity.shown(state) && 'agy_usage_on_open' in ((state && state.settings) || {});
-  }
-
-  function general(state) {
-    const settings = state.settings || {};
-    const G = STRINGS.antigravity;
+  function autoswitch(ctx) {
+    const prefs = ctx.mine.settings;
+    const state = deck(ctx);
+    const app = (state && state.providers[TERMINALS]) || {};
+    const resets = app.auto_reset || {};
+    const missing = prefs.auto_reset && !(prefs.cli_autoswitch && prefs.claude_resets);
     return [
-      group(null, [
-        row(S.appearance, null, appearance(), { labelId: 'setting-theme-label' }),
-        row(S.numbers, null, usageDisplay(settings), { labelId: 'setting-display-label' }),
+      shared(ctx, [
+        row(S().autoOn, [S().autoOnHint, app.watch && !app.watch.running ? el('div', 'tone-warn', S().watchOff) : null],
+          toggle(S().autoOn, prefs.cli_autoswitch, (on) => set({ cli_autoswitch: on }), { disabled: ctx.linkDown })),
+        switchPoint(ctx, state),
+        onOff(ctx, 'cli_early_switch', S().early, S().earlyHint, { shared: true }),
+        // The server's words when it has stopped by itself; else what it does, and what it needs.
+        onOff(ctx, 'auto_reset', S().autoReset, resets.stopped || [S().autoResetHint,
+          prefs.cli_threshold > 97 ? t(S().autoResetPoint, { value: inWords(prefs.cli_threshold, ctx) }) : null,
+          missing ? S().autoResetNeeds : null].filter(Boolean).join(' '), { shared: true }),
       ]),
-      group(S.privacy, [
-        switchRow('setting-hide-emails', S.hideEmails, S.hideEmailsHint, AD.dom.hideEmails(), (on) => AD.dom.setHideEmails(on)),
-        serverSwitch(settings, 'confirm_when_idle', S.confirmIdle, S.confirmIdleHint),
-      ]),
-      antigravityShown(state) ? group(G.settings, [serverSwitch(settings, 'agy_usage_on_open', G.usageOnOpen, G.usageOnOpenHint)]) : null,
+      order(ctx, state, app),
     ];
   }
 
-  // ---- Auto-Switch --------------------------------------------------------------------------------
+  // The point where terminals move on is stored as what is used, 50 to 99%, and shown as Show usage as says: 5% left is
+  // 95% used. Clicks on its arrows are sent together, once they stop.
+  const STEPS_MS = 450;
+  let point = null;                            // the one chosen but not sent yet
+  let timer = null;
 
-  function orderList(state, mode) {
-    const prefs = state.settings || {};
-    const auto = A.autoswitch(state);
-    const previews = auto.previews || {};
-    const rows = new Map();
-    for (const list of Object.values(previews)) {
-      for (const item of list || []) rows.set(item.id, item);
+  const other = (number, ctx) => (ctx.display === 'used' ? number : 100 - number);       // used ↔ what stands here, both ways
+  const inWords = (used, ctx) => t(ctx.display === 'used' ? S().thresholdUsedValue : S().thresholdValue, { at: other(used, ctx) });
+
+  function switchPoint(ctx, state) {
+    const label = ctx.display === 'used' ? S().thresholdUsed : S().threshold;
+    const used = point === null ? ctx.mine.settings.cli_threshold : point;
+    const five = state && AD.model.accounts(TERMINALS, state).some((account) => {
+      const [session] = AD.model.limits(account, ctx).columns;
+      return !/^(none|unknown)$/.test(session.state);
+    });
+    const choose = (number) => { point = Math.max(50, Math.min(99, other(number, ctx))); };
+    const step = (by) => {
+      choose(other(point === null ? used : point, ctx) + by);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => AD.dom.busy(document.getElementById('switch-point'), sendPoint()), STEPS_MS);
+      AD.sheet.redraw();
+    };
+    const type = (event) => {
+      const number = /\d+/.exec(event.target.value);
+      if (number) choose(Number(number[0]));
+      event.target.value = inWords(point === null ? used : point, ctx);
+      return sendPoint();
+    };
+    const keys = (event) => {
+      const by = { ArrowUp: 1, ArrowDown: -1 }[event.key];
+      if (!by && event.key !== 'Enter') return null;
+      event.preventDefault();
+      return by ? step(by) : type(event);
+    };
+    return row(label, five ? S().thresholdHint : S().thresholdHintWeekly, el('div', 'stepper',
+      el('input', { class: 'stepper__value', id: 'switch-point', value: inWords(used, ctx), disabled: ctx.linkDown, 'aria-label': label, autocomplete: 'off', inputmode: 'numeric', on: { change: type, keydown: keys } }),
+      el('div', 'stepper__buttons',
+        button('', () => step(-1), { kind: 'icon', icon: 'chevron-down', label: S().less, disabled: ctx.linkDown }),
+        button('', () => step(1), { kind: 'icon', icon: 'chevron-up', label: S().more, disabled: ctx.linkDown }))), { key: 'point' });
+  }
+
+  function sendPoint() {
+    window.clearTimeout(timer);
+    const chosen = point;
+    if (chosen === null || chosen === AD.app.context.mine.settings.cli_threshold) {
+      point = null;
+      return Promise.resolve();
     }
-    const automatic = (previews.soonest_reset || []).map((r) => r.id);
-    const saved = prefs.cli_manual_order || [];
-    const manual = mode === 'manual';
-    const ids = manual ? [...saved.filter((id) => automatic.includes(id)), ...automatic.filter((id) => !saved.includes(id))]
-      : (previews[mode] || []).map((r) => r.id);
-    const label = (id) => {
-      const account = (state.accounts || []).find((a) => a.id === id);
-      return mask((account && account.label) || (rows.get(id) || {}).label || id);
+    return set({ cli_threshold: chosen }).finally(() => { if (point === chosen) point = null; });
+  }
+
+  const ORDERS = ['most_room', 'soonest_reset', 'manual'];
+
+  function order(ctx, state, app) {
+    const { cli_order: mode, cli_manual_order: saved } = ctx.mine.settings;
+    const previews = (app.autoswitch || {}).previews || {};
+    const automatic = (previews.soonest_reset || []).map((item) => item.id);
+    // My Own Order starts as the order it was in.
+    const choose = (next) => set({ cli_order: next, ...(next === 'manual' && !saved.length ? { cli_manual_order: automatic } : null) });
+    return group(S().orderTitle, [
+      row(S().order, null, popup(S().order, ORDERS.map((id, i) => [id, S().orders[i]]), mode, choose, { disabled: ctx.linkDown })),
+      state ? list(ctx, state, previews[mode] || previews.soonest_reset || []) : null,
+    ], {
+      key: 'order',
+      after: mode === 'manual' && automatic.length ? button(S().orderReset, () => set({ cli_manual_order: automatic }), { disabled: ctx.linkDown }) : null,
+    });
+  }
+
+  /** The order as it is now, and what puts each account there or keeps auto-switch from it. My Own Order is changed here:
+   * its rows are dragged, or moved with their arrows. */
+  function list(ctx, state, items) {
+    if (!items.length) return row(S().orderEmpty, null, null);
+    const { cli_order: mode, cli_manual_order: saved } = ctx.mine.settings;
+    const own = mode === 'manual' && !ctx.linkDown;
+    const accounts = new Map(AD.model.accounts(TERMINALS, state).map((account) => [account.id, account]));
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const known = (ids) => [...ids.filter((id) => byId.has(id)), ...items.map((item) => item.id).filter((id) => !ids.includes(id))];
+    const ids = known(held ? held.ids : mode === 'manual' ? saved : []);
+    const labelOf = (id) => mask((accounts.get(id) || byId.get(id)).label);
+    const keep = async (next, id) => {
+      await set({ cli_manual_order: next, cli_order: 'manual' });
+      aloud(t(S().orderMoved, { label: labelOf(id), n: next.indexOf(id) + 1 }));
     };
-    if (!ids.length) return el('p', { class: 'form-hint', dataset: { orderPreview: mode }, text: S.orderEmpty });
-    const move = (index, delta) => {
-      const next = ids.slice();
-      [next[index], next[index + delta]] = [next[index + delta], next[index]];
-      patch({ cli_manual_order: next, cli_order: 'manual' });
-    };
-    return el('ol', { class: ['order-list', manual && 'cli-manual-order'], dataset: { orderPreview: mode } }, ids.map((id, index) => {
-      const skip = (rows.get(id) || {}).skip;
-      return el('li', { dataset: { account: id } }, el('span', { class: 'order-name', text: label(id) }),
-        skip ? el('span', { class: 'order-skip', text: mask(skip), title: mask(skip) }) : el('span', { class: 'order-skip' }),
-        manual ? el('span', 'order-moves',
-          AD.dom.button('', () => move(index, -1), { kind: 'icon', icon: 'chevron-up', disabled: index === 0,
-            label: fill(S.moveUp, { label: label(id) }), attrs: { 'data-keep': `order-up-${id}` } }),
-          AD.dom.button('', () => move(index, 1), { kind: 'icon', icon: 'chevron', disabled: index === ids.length - 1,
-            label: fill(S.moveDown, { label: label(id) }), attrs: { 'data-keep': `order-down-${id}` } }))
-          : null);
+    return el('ol', { class: ['order', own && 'order--own'], role: 'list', dataset: { held: held ? '' : null }, on: own ? grips(ids, keep) : {} }, ids.map((id, i) => {
+      const label = labelOf(id);
+      const to = (by, sign, words) => button('', () => (ids[i + by] ? keep(moved(ids, i, i + by), id) : null),
+        { kind: 'icon', icon: sign, label: t(words, { label }), attrs: { 'aria-disabled': ids[i + by] ? null : 'true' } });
+      return el('li', { class: 'order__row', key: id, dataset: { held: held && held.id === id ? '' : null } },
+        el('span', 'order__rank', i + 1), el('span', 'name', label),
+        el('div', 'stepper', el('span', 'order__why num', reason(byId.get(id), accounts.get(id), mode, ctx)),
+          own ? el('div', 'stepper__buttons', to(-1, 'chevron-up', S().moveUp), to(1, 'chevron-down', S().moveDown)) : null));
     }));
   }
 
-  function thresholdStepper(value) {
-    const input = el('input', { id: 'setting-cli_threshold', type: 'number', min: 50, max: 99, step: 1, value,
-      inputmode: 'numeric', 'data-keep': 'setting-cli-threshold' });
-    const send = () => {
-      const next = Math.round(Number(input.value));
-      if (!Number.isFinite(next)) {
-        input.value = String(value);
-        return;
+  function moved(ids, from, to) {
+    const next = [...ids];
+    next.splice(to, 0, ...next.splice(from, 1));
+    return next;
+  }
+
+  function reason(item, account, mode, ctx) {
+    if (account && account.active) return S().orderInUse;
+    if (account && AD.model.signedOut(account, ctx)) return AD.copy.row.signedOut;
+    if (item.skip) return mask(item.skip[0].toUpperCase() + item.skip.slice(1));
+    if (mode === 'soonest_reset' && item.weekly_reset) return t(S().orderResets, { when: AD.clock(item.weekly_reset) });
+    const { binding } = account ? AD.model.limits(account, ctx) : {};
+    return binding ? inWords(100 - binding.left, ctx) : AD.copy.row.noReading;
+  }
+
+  let held = null;                             // {id, start, ids}: the row being dragged, the order before, and the one it makes
+
+  // The list keeps the pointer, not the row: a row that changes its place would lose it.
+  function grips(ids, keep) {
+    const drop = (event) => {
+      if (!held) return null;
+      const { id, start, ids: next } = held;
+      held = null;
+      if (event.type === 'pointercancel' || String(next) === String(start)) {
+        AD.sheet.redraw();
+        return null;
       }
-      const clamped = Math.min(99, Math.max(50, next));
-      input.value = String(clamped);
-      if (clamped !== value) patch({ cli_threshold: clamped });
+      return keep(next, id);
     };
-    const nudge = (delta) => {
-      input.value = String(Math.min(99, Math.max(50, Math.round(Number(input.value) || value) + delta)));
-      window.clearTimeout(stepTimer);
-      stepTimer = window.setTimeout(send, STEP_DELAY_MS);
+    return {
+      pointerdown: (event) => {
+        const grabbed = event.button === 0 && !event.target.closest('button') && event.target.closest('.order__row');
+        if (!grabbed || event.currentTarget.hasAttribute('aria-busy')) return;        // the last move is still on its way
+        event.currentTarget.setPointerCapture(event.pointerId);
+        held = { id: grabbed.dataset.key, start: ids, ids };
+        AD.sheet.redraw();
+      },
+      pointermove: (event) => {
+        if (!held) return;
+        const rows = Array.from(event.currentTarget.children);
+        const below = rows.findIndex((node) => event.clientY < node.getBoundingClientRect().bottom);
+        const from = held.ids.indexOf(held.id);
+        const to = below < 0 ? rows.length - 1 : below;
+        if (to === from) return;
+        held.ids = moved(held.ids, from, to);
+        AD.sheet.redraw();
+        event.currentTarget.children[to].scrollIntoView({ block: 'nearest' });
+      },
+      pointerup: drop,
+      pointercancel: drop,
     };
-    input.addEventListener('change', send);
-    return el('span', 'stepper', input,
-      el('span', 'stepper-buttons',
-        el('button', { type: 'button', tabindex: -1, 'aria-label': S.thresholdUp, on: { click: () => nudge(1) } }, AD.dom.svgIcon('chevron-up')),
-        el('button', { type: 'button', tabindex: -1, 'aria-label': S.thresholdDown, on: { click: () => nudge(-1) } }, AD.dom.svgIcon('chevron'))),
-      el('span', { class: 'stepper-unit', 'aria-hidden': 'true', text: '%' }));
   }
 
-  function autoswitch(state) {
-    const prefs = state.settings || {};
-    const auto = A.autoswitch(state);
-    const mode = S.orders[prefs.cli_order] ? prefs.cli_order : 'soonest_reset';
-    const automatic = ((auto.previews || {}).soonest_reset || []).map((r) => r.id);
-    const select = el('select', { id: 'setting-cli_order', 'data-keep': 'setting-cli-order' },
-      Object.entries(S.orders).map(([value, text]) => el('option', { value, text, selected: value === mode })));
-    select.addEventListener('change', () => patch({ cli_order: select.value,
-      ...(select.value === 'manual' && !(prefs.cli_manual_order || []).length ? { cli_manual_order: automatic } : {}) }));
-    const threshold = Number.isFinite(prefs.cli_threshold) ? prefs.cli_threshold : 95;
-    // The 5-hour limit only while an account reports one (Claude has reported none since 2026-10-31).
-    const hint = A.showsSession(A.terminals(state)) ? S.thresholdHint : S.thresholdHintWeekly;
-    // Automatic limit resets: the service's words when it stopped itself, else what it does and what it needs.
-    const resetting = (A.provider(state) || {}).auto_reset || {};
-    const needs = prefs.cli_autoswitch === false || prefs.claude_resets === false;
-    const resetHint = resetting.stopped || [S.autoResetHint, threshold > 97 ? fill(S.autoResetPoint, { percent: threshold }) : null,
-      S.autoResetOnce, needs ? S.autoResetNeeds : null].filter(Boolean).join(' ');
+  // ---- Notifications ----------------------------------------------------------------------------------
+
+  let quiet = [22, 8];                         // the quiet hours as they were last, for when they are turned on again
+
+  function notifications(ctx) {
+    const { quiet_hours: hours } = ctx.mine.settings;
+    if (hours) quiet = hours;
+    const all = Array.from({ length: 24 }, (_, hour) => [hour, AD.hour(hour)]);
+    const time = (label, i) => popup(label, all, quiet[i], (hour) => set({ quiet_hours: i ? [quiet[0], hour] : [hour, quiet[1]] }), { taken: quiet[1 - i] });
+    return scoped(ctx, [
+      macNotes(ctx),
+      IN_TAB ? browserNotes() : null,
+      row(S().quiet, S().quietHint, el('div', 'stepper', hours ? [time(S().quietFrom, 0), '–', time(S().quietTo, 1)] : null,
+        toggle(S().quiet, !!hours, (on) => set({ quiet_hours: on ? quiet : null })))),
+    ], onOff(ctx, 'alerts_enabled', S().alerts, S().alertsHint, { shared: true }), { note: S().notesWhere });
+  }
+
+  // macOS decides whether they may be shown, and the menu bar item is what sends them.
+  function macNotes(ctx) {
+    const { settings, platform: { notifications: { state, settings_url: page } } } = ctx.mine;
+    const line = (words, hint, control) => row(S().macNotes, hint, el('div', 'stepper', el('span', 'tone-muted', words), control));
+    if (!settings.notifications) return line(S().macNotesOff, null, button(S().turnOn, () => set({ notifications: true })));
+    if (/^(authorized|provisional)$/.test(state)) return line(S().macNotesOn, null, button(S().test, test));
+    if (/^(pending|not_determined)$/.test(state)) return line(S().macNotesAsking, S().macNotesAsk);
+    if (state === 'denied') return line(S().macNotesOff, S().macNotesDenied, button(S().openSettings, () => window.location.assign(page)));
+    return line(S().macNotesOff, state === 'rejected' ? S().macNotesRejected : settings.tray ? S().macNotesNone : S().macNotesNoItem);
+  }
+
+  async function test() {
+    await AD.app.context.action('test-notification', {}, { here: true });
+    AD.toast(S().testSent, 'good');
+  }
+
+  function browserNotes() {
+    const { enabled, permission } = AD.alerts.preferences();
+    const off = { denied: S().browserBlocked, unsupported: S().browserNone }[permission];
+    const on = enabled && permission === 'granted';
+    return row(S().browser, off || (permission === 'default' ? S().browserAsk : S().browserHint),
+      toggle(S().browser, on, (wanted) => (wanted ? AD.alerts.requestPermission() : Promise.resolve(AD.alerts.setPreferences({ enabled: false }))), { disabled: !!off }));
+  }
+
+  // ---- Advanced and About -----------------------------------------------------------------------------
+
+  const LEVELS = ['warning', 'info', 'debug'];
+
+  function advanced(ctx) {
+    const { settings, providers: { antigravity: agy } } = ctx.mine;
+    const cannot = AD.app.off('import');
+    return scoped(ctx, [
+      agy && (agy.installed || agy.accounts.length) ? onOff(ctx, 'agy_usage_on_open', S().agyOnOpen, S().agyOnOpenHint) : null,
+      row(S().diagnostics, S().diagnosticsHint, button(S().show, () => AD.app.run('diagnostics'), { label: `${S().diagnostics}: ${S().show}` })),
+    ], [
+      onOff(ctx, 'refresh_paused', S().pause, S().pauseHint, { shared: true }),
+      onOff(ctx, 'claude_resets', S().readResets, S().readResetsHint, { shared: true }),
+      row(S().importPC, typeof cannot === 'string' ? cannot : S().importPCHint, button(S().choose, () => AD.app.run('import'), { disabled: !!cannot, label: `${S().importPC}: ${S().choose}` })),
+    ], {
+      rest: more(S().more, group(null, [
+        onOff(ctx, 'cookie_route', S().webUsage, S().webUsageHint),
+        row(S().logDetail, S().logDetailHint, popup(S().logDetail, LEVELS.map((id, i) => [id, S().logLevels[i]]), settings.log_level, (level) => set({ log_level: level }))),
+      ])),
+    });
+  }
+
+  function about(ctx) {
+    const { version, build } = ctx.mine;
+    const { text, hint, busy, off } = AD.update.status(ctx);
+    const offer = AD.update.offered(ctx);
     return [
-      group(null, [
-        serverSwitch(prefs, 'cli_autoswitch', S.auto, S.autoHint),
-        row(S.threshold, hint, thresholdStepper(threshold), { forId: 'setting-cli_threshold' }),
-        serverSwitch(prefs, 'cli_early_switch', S.early, S.earlyHint),
-        'auto_reset' in prefs ? serverSwitch(prefs, 'auto_reset', S.autoReset, resetHint) : null,
-      ]),
-      group(S.order, [
-        row(S.orderBy, null, el('span', 'popup', select, AD.dom.svgIcon('chevrons', { className: 'popup-chevrons' })), { forId: 'setting-cli_order' }),
-        el('div', { class: 'form-row is-stacked' },
-          el('p', { class: 'form-hint', text: mode === 'manual' ? S.orderManual : S.orderNow }),
-          orderList(state, mode),
-          mode === 'manual' ? el('div', null, AD.dom.button(S.orderReset, () => patch({ cli_manual_order: automatic }),
-            { small: true, attrs: { 'data-keep': 'setting-order-reset' } })) : null),
-      ], STRINGS.accounts.tip),
+      el('div', 'about-app', AD.dom.mark(), el('div', null, el('div', 'about-app__name', AD.copy.app.name), el('div', 'tone-muted num selectable', t(S().version, { version })),
+        build ? el('div', 'tone-muted num selectable', t(build.dirty ? S().buildChanged : S().build, { commit: build.commit, date: AD.date(build.installed_at) })) : null)),
+      group(ours(ctx), [
+        row(text, hint, el('div', 'stepper', offer ? button(t(AD.copy.toolbar.update, { version: offer.latest }), () => AD.app.run('update'), { kind: 'tint', key: 'update' }) : null,
+          button(S().checkNow, AD.update.check, { busy, disabled: off })), { key: 'update' }),
+        onOff(ctx, 'update_check', S().checkAuto, S().checkAutoHint),
+      ], { note: S().signOut }),
+      el('div', null, button(S().quit, () => AD.app.run('quit'))),
     ];
   }
 
-  // ---- Notifications ------------------------------------------------------------------------------
+  // ---- The window -------------------------------------------------------------------------------------
 
-  function browserNotifications() {
-    const prefs = AD.alerts.preferences();
-    let status;
-    let control = null;
-    if (prefs.permission === 'unsupported') {
-      status = S.browserUnsupported;
-    } else if (prefs.permission === 'denied') {
-      status = S.browserBlocked;
-    } else if (prefs.enabled && prefs.permission === 'granted') {
-      status = S.browserOn;
-      control = AD.dom.button(S.turnOff, () => {
-        AD.alerts.setPreferences({ enabled: false });
-        draw(true);
-      }, { attrs: { 'data-keep': 'setting-notify' } });
-    } else {
-      status = S.browserOff;
-      // The permission prompt must start inside this click.
-      control = AD.dom.button(S.enable, async () => {
-        await AD.alerts.requestPermission();
-        draw(true);
-      }, { attrs: { 'data-keep': 'setting-notify' } });
-    }
-    return row(S.browser, status, control);
+  const PANES = { general, autoswitch, notifications, macs: (ctx) => AD.macs.pane(ctx), advanced, about };
+  const SIGNS = { general: 'gear', autoswitch: 'swap', notifications: 'bell', macs: 'laptop', advanced: 'sliders', about: 'info' };
+  const panes = () => Object.keys(PANES).filter((id) => id !== 'macs' || (AD.macs && AD.macs.pane));
+
+  let pane = 'general';                        // the one opened last
+
+  function tab(id) {
+    return el('button', {
+      type: 'button', role: 'tab', class: 'settings__tab', key: id, 'aria-selected': String(id === pane), tabindex: id === pane ? '0' : '-1',
+      'data-focus': id === pane, on: { click: () => turn(id), keydown: onKey },
+    }, icon(SIGNS[id]), S().tabs[id]);
   }
 
-  async function testNotification() {
-    try {
-      await AD.api.action('test-notification', {});
-      AD.dom.toast(S.testSent, { level: 'good' });
-    } catch (err) {
-      AD.dom.toast(err.message, { level: 'critical' });
-    }
-  }
-
-  /** A calm hint, only when macOS blocks AccountDeck 2's notifications. Turning them on happens in the
-   * menu bar item (it asks macOS) or System Settings, so the row only says where. */
-  function macNotifications() {
-    const state = AD.format.notificationState();
-    return state === 'denied' || state === 'rejected' ? row(S.mac, S.macOff, null) : null;
-  }
-
-  function notifications(state) {
-    const settings = state.settings || {};
-    return [
-      group(null, [
-        serverSwitch(settings, 'alerts_enabled', S.alertsOn, S.alertsOnHint),
-        // The app's own window has no browser notifications: Mac notifications come from the menu bar item.
-        AD.format.appWindow() ? null : browserNotifications(),
-      ]),
-      group(null, [macNotifications(), buttonRow(S.test, S.testHint, S.testButton, testNotification, 'setting-test-notification')]),
-    ];
-  }
-
-  // ---- Menu bar & login ---------------------------------------------------------------------------
-
-  function menubar(state) {
-    const settings = state.settings || {};
-    const rows = [];
-    if (AD.format.feature('menu_bar') && 'tray' in settings) {
-      rows.push(serverSwitch(settings, 'tray', AD.format.label('status_icon'), AD.format.label('status_icon_hint')));
-    }
-    if (AD.format.feature('start_on_login')) rows.push(serverSwitch(settings, 'start_on_login', AD.format.label('start_on_login'), S.loginHint));
-    return [group(null, rows)];
-  }
-
-  // ---- Advanced and About -------------------------------------------------------------------------
-
-  function advanced(state) {
-    const settings = state.settings || {};
-    return [
-      group(null, [
-        serverSwitch(settings, 'refresh_paused', S.pause, S.pauseHint),
-        // Only while the service has the setting: an older one would ignore it.
-        'claude_resets' in settings ? serverSwitch(settings, 'claude_resets', STRINGS.resets.setting, STRINGS.resets.settingHint) : null,
-      ]),
-      group(null, [
-        buttonRow(S.importPC, S.importPCHint, STRINGS.button.importPC, () => AD.move.open(current), 'setting-import'),
-        buttonRow(S.shortcuts, null, S.shortcutsButton, () => {
-          close();
-          AD.app.shortcuts();
-        }, 'setting-shortcuts'),
-        buttonRow(S.diagnostics, S.diagnosticsHint, S.diagnosticsButton, () => {
-          close();
-          AD.details.diagnostics();
-        }, 'setting-diagnostics'),
-      ]),
-    ];
-  }
-
-  /** One line of what the update check found, with Check Now (and Update… while a newer version is offered). */
-  function updateStatus(state) {
-    const U = STRINGS.update;
-    const words = AD.update.status(state.update);
-    const id = 'setting-update-status';
-    // "Checked 3h ago." keeps itself current: app.js patches every [data-ago] on its clock.
-    const age = words.ago !== null && words.agoText ? el('span', { 'data-ago': words.ago, 'data-ago-template': words.agoText,
-      text: fill(words.agoText, { age: AD.format.ago(words.ago, AD.app.clockNow()) }) }) : null;
-    const hint = words.hint || age
-      ? el('p', { class: 'form-hint', id: `${id}-hint` }, words.hint, words.hint && age ? ' ' : null, age) : null;
-    const offered = AD.update.offered(state.update);
-    const blocked = offered && typeof offered.blocked === 'string' && offered.blocked ? offered.blocked : null;
-    const controls = [
-      offered ? AD.dom.button(U.update, () => AD.update.confirm(offered), { disabled: !!blocked, title: blocked || undefined,
-        attrs: { 'data-keep': 'setting-update-start' } }) : null,
-      AD.dom.button(U.checkNow, () => AD.update.checkNow(() => draw(true)), {
-        disabled: !!words.off, title: words.off || undefined, className: words.checking ? 'is-busy' : undefined,
-        attrs: { 'data-keep': 'setting-update-check-now', 'aria-busy': words.checking ? 'true' : undefined,
-          'aria-describedby': `${id}-label${hint ? ` ${id}-hint` : ''}` } }),
-    ];
-    return el('div', { class: 'form-row', dataset: { update: (state.update && state.update.status) || 'none' } },
-      el('div', 'form-row-text', el('p', { class: 'form-label', id: `${id}-label`, text: words.label }), hint),
-      el('div', 'form-control', controls));
-  }
-
-  function about(state) {
-    const version = state.version ? fill(S.aboutVersion, { version: state.version }) : '';
-    const U = STRINGS.update;
-    return [
-      el('div', 'about', el('img', { src: '/icon.svg', alt: '', width: 72, height: 72 }),
-        el('p', { class: 'about-name', text: STRINGS.app }), el('p', { class: 'about-version', text: version })),
-      group(U.group, [
-        switchRow('setting-update_check', U.setting, U.settingHint, (state.settings || {}).update_check === true,
-          (on) => patch({ update_check: on })),
-        updateStatus(state),
-      ]),
-      group(null, [row(STRINGS.help.logout, null, null)]),
-      el('div', null, AD.dom.button(S.quit, () => {
-        close();
-        AD.app.quit();
-      }, { kind: 'danger', attrs: { 'data-keep': 'setting-quit' } })),
-    ];
-  }
-
-  // ---- Drawing ------------------------------------------------------------------------------------
-
-  function drawTabs() {
-    const list = panes();
-    const sig = JSON.stringify([list.map((p) => p.id), pane, title('menubar')]);
-    if (sig === tabsDrawn) return;
-    tabsDrawn = sig;
-    const host = document.getElementById('settings-tabs');
-    const focused = host.contains(document.activeElement);
-    host.replaceChildren(...list.map((p) => el('button', {
-      type: 'button', role: 'tab', class: 'settings-tab', id: `settings-tab-${p.id}`, 'aria-selected': String(p.id === pane),
-      'aria-controls': 'settings-body', tabindex: p.id === pane ? 0 : -1, dataset: { pane: p.id },
-    }, el('span', { class: 'tab-icon', dataset: { tone: p.tone } }, AD.dom.svgIcon(p.icon)), el('span', { text: title(p.id) }))));
-    if (focused) document.getElementById(`settings-tab-${pane}`).focus();
-  }
-
-  function signature() {
-    const state = current || {};
-    return JSON.stringify([pane, state.settings, A.provider(state), state.version, state.platform, AD.dom.hideEmails(),
-      AD.alerts.preferences(), A.terminals(state).map((a) => [a.id, a.label]), A.showsSession(A.terminals(state)),
-      state.update, AD.update.asking(), antigravityShown(state)]);
-  }
-
-  function draw(force) {
-    const body = document.getElementById('settings-body');
-    if (!body || !current) return;
-    if (!panes().some((p) => p.id === pane)) pane = 'general';
-    drawTabs();
-    const sig = signature();
-    if (!force && sig === drawn) return;
-    drawn = sig;
-    const spec = PANES.find((p) => p.id === pane);
-    document.getElementById('settings-pane-title').textContent = title(pane);
-    body.setAttribute('aria-labelledby', `settings-tab-${pane}`);
-    const next = el('div', { class: 'settings-pane', dataset: { pane } }, spec.build(current));
-    if (body.firstElementChild && body.firstElementChild.getAttribute('data-pane') === pane) AD.dom.swap(body.firstElementChild, next);
-    else {
-      body.replaceChildren(next);
-      body.scrollTop = 0;
-    }
-  }
-
-  function select(id, focusTab) {
-    if (id === pane) return;
-    pane = id;
-    draw(true);
-    if (focusTab) document.getElementById(`settings-tab-${id}`).focus();
-  }
-
-  function onTabKeys(event) {
-    const tab = event.target.closest('[role="tab"]');
-    if (!tab) return;
-    const tabs = Array.from(document.querySelectorAll('#settings-tabs [role="tab"]'));
-    const index = tabs.indexOf(tab);
-    let next = null;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
-    else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') next = tabs[(index - 1 + tabs.length) % tabs.length];
-    else if (event.key === 'Home') next = tabs[0];
-    else if (event.key === 'End') next = tabs[tabs.length - 1];
-    if (!next) return;
+  function onKey(event) {
+    const all = panes();
+    const at = all.indexOf(pane);
+    const next = { ArrowDown: (at + 1) % all.length, ArrowUp: (at - 1 + all.length) % all.length, Home: 0, End: all.length - 1 }[event.key];
+    if (next === undefined) return;
     event.preventDefault();
-    select(next.getAttribute('data-pane'), true);
+    turn(all[next]);
+    document.querySelector('.settings__tab[aria-selected="true"]').focus();
   }
 
-  function bind(node) {
-    if (node.getAttribute('data-bound')) return;
-    node.setAttribute('data-bound', 'true');
-    document.getElementById('settings-close').addEventListener('click', () => close());
-    const tabs = document.getElementById('settings-tabs');
-    tabs.addEventListener('click', (event) => {
-      const tab = event.target.closest('[role="tab"]');
-      if (tab) select(tab.getAttribute('data-pane'), true);
-    });
-    tabs.addEventListener('keydown', onTabKeys);
-    node.addEventListener('keydown', (event) => {
-      if (event.metaKey && event.key === '.') {
-        event.preventDefault();
-        close();
-      }
-    });
-    node.addEventListener('close', () => {
-      window.clearTimeout(stepTimer);
-      if (trigger && trigger.isConnected && typeof trigger.focus === 'function') trigger.focus();
-      trigger = null;
-    });
-    AD.dom.dismissOnBackdrop(node, () => close());
+  function turn(id) {
+    if (id === pane) return;
+    leave();
+    pane = id;
+    AD.sheet.say(null);
+    AD.sheet.redraw();
   }
 
-  /** Open Settings (the toolbar button, ⌘, or ","); `paneId` opens one pane and focuses its first control. */
-  function open(state, paneId) {
-    const node = dialog();
-    if (!node) return;
-    if (state) current = state;
-    const wanted = ALIASES[paneId] || paneId;
-    if (wanted && PANES.some((p) => p.id === wanted)) pane = wanted;
-    if (!node.open) {
-      bind(node);
-      trigger = document.activeElement;
-      tabsDrawn = null;
-      draw(true);
-      node.showModal();
-    } else {
-      draw(true);
-    }
-    const first = wanted && document.querySelector('#settings-body .switch, #settings-body button, #settings-body input, #settings-body select');
-    (first || document.getElementById(`settings-tab-${pane}`)).focus();
+  // What a pane has under way when it is left: a switch point not sent yet, a row held, the Main Mac's state.
+  function leave() {
+    if (point !== null) AD.dom.busy(null, sendPoint());
+    held = null;
+    leaveDeck();
   }
 
-  function close() {
-    const node = dialog();
-    if (node && node.open) node.close();
+  /** Open Settings, at one of its panes, or at the one it was left at. */
+  function open(id = pane) {
+    pane = panes().includes(id) ? id : 'general';
+    AD.sheet.open((ctx, said) => ({
+      view: 'settings', here: true, className: 'settings', label: S().title, onClose: leave,
+      bare: [
+        el('nav', 'settings__nav',
+          el('div', 'settings__nav-title', S().title, ctx.linked ? el('span', 'settings__nav-mac', ctx.me.name) : null),
+          el('div', { class: 'settings__tabs', role: 'tablist', 'aria-orientation': 'vertical', 'aria-label': S().title }, panes().map(tab))),
+        el('section', { class: 'settings__pane', key: pane, role: 'tabpanel', 'aria-label': S().tabs[pane] },
+          el('div', 'settings__head', el('h2', 'settings__title', S().tabs[pane]), button('', () => AD.sheet.close(), { kind: 'icon', icon: 'x', label: AD.copy.sheet.close })),
+          el('div', { class: 'settings__body', tabindex: '-1' }, el('div', 'form', said(), PANES[pane](ctx)))),
+      ],
+    }));
   }
 
-  function isOpen() {
-    const node = dialog();
-    return !!(node && node.open);
-  }
-
-  /** ⌘, — open Settings, or close it when it is already open. */
-  function toggle(state) {
-    if (isOpen()) close();
-    else open(state);
-  }
-
-  /** A new state: the open window follows the service's settings. */
-  function render(state) {
-    current = state;
-    if (isOpen()) draw(false);
-  }
-
-  AD.settings = { open, close, toggle, isOpen, render };
+  AD.app.command('settings', { run: open });
 })();

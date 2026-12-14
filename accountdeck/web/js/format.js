@@ -1,5 +1,5 @@
-/* Times in words: window.AD.clock(), AD.date(), AD.countdown(). Every clock time on the page comes from AD.clock, so all
- * of them follow this Mac's own choice between a 12-hour and a 24-hour clock.
+/* Times in words: window.AD.clock(), AD.hour(), AD.date(), AD.countdown(). Every clock time on the page comes from here, so
+ * all of them follow this Mac's own choice between a 12-hour and a 24-hour clock.
  * Only that choice is asked of Intl. The words are written here: Intl's would be in the Mac's language, in the middle of
  * an English sentence. */
 (() => {
@@ -30,6 +30,9 @@
     if (away <= DAY) return time(when);
     return away <= 7 * DAY ? `${DAYS[when.getDay()]} ${time(when)}` : AD.date(at);
   };
+
+  /** A full hour of the day, 0 to 23: "10 PM" or "22:00". */
+  AD.hour = (hour) => (TWELVE_HOURS ? `${hour % 12 || 12} ${hour < 12 ? 'AM' : 'PM'}` : `${two(hour)}:00`);
 
   /** The day of a point in time: "Dec 24", with the year when it isn't this one; with `weekday` "Tue Dec 24". */
   AD.date = (at, { weekday = false } = {}) => {

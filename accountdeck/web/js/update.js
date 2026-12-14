@@ -9,7 +9,7 @@
   'use strict';
   const AD = window.AD = window.AD || {};
   const { el, maskEmail: mask } = AD.dom;
-  const { callout, named } = AD.parts;
+  const { callout, named, aloud } = AD.parts;
   const t = (...args) => AD.t(...args);
 
   const VERSION = /^[0-9]+(?:\.[0-9]+){1,3}$/;
@@ -103,7 +103,7 @@
       AD.sheet.redraw();
     }
     const { text, hint } = status(AD.app.context);
-    AD.dom.announce([text, hint].filter(Boolean).join(' '));
+    aloud([text, hint].filter(Boolean).join(' '));
   }
 
   AD.app.command('update', { run: open });

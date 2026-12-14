@@ -7,8 +7,8 @@
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { el, icon, button, announce, maskEmail: mask } = AD.dom;
-  const { subject, steps, callout, waiting, quiet, account, named, off, offHere } = AD.parts;
+  const { el, icon, button, maskEmail: mask } = AD.dom;
+  const { subject, steps, callout, waiting, quiet, aloud, account, named, off, offHere } = AD.parts;
   const t = (...args) => AD.t(...args);
 
   const BY_HAND = new Set(['codex', 'claude']);             // saved with a button; the state has these in `login`
@@ -131,10 +131,10 @@
     flow.begun = false;
     if (!item) {
       flow.end = [{ good: true, text }];
-      announce(mask(text));
+      aloud(mask(text));
     } else if (email && item.email ? same(email, item.email) : right) {
       flow.results[item.id] = 'renewed';
-      announce(mask(t(W().renewed, { label: item.label })));
+      aloud(mask(t(W().renewed, { label: item.label })));
       advance(flow);
     } else {
       const other = flow.queue.find((one) => same(email, one.email));

@@ -78,21 +78,23 @@
       el('input', { class: 'field selectable', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': id, ...props }), hint ? el('span', { class: 'form__hint', id }, hint) : null);
   }
 
-  /** One line of a form: what it is, a line of explanation, the control on the right. `tag` stands beside the name; `key`
-   * says which row it is when its words can change. */
+  /** One line of a form: what it is, a line of explanation (a text, or nodes), the control on the right. `tag` stands beside
+   * the name; `key` says which row it is when its words can change. */
   function row(label, hint, control, { tag, key = label } = {}) {
     const id = hint ? hintId(key) : null;
     const first = [].concat(control).find((node) => node && node.nodeType);
-    const field = first && (first.matches('input, button') ? first : first.querySelector('input, button'));
+    const field = first && (first.matches('input, button') ? first : first.querySelector('input') || first.querySelector('button'));
     if (id && field && !field.hasAttribute('aria-describedby')) field.setAttribute('aria-describedby', id);
     return el('div', { class: 'form__row', key },
-      el('div', 'form__label', el('span', tag ? 'form__name' : null, tag ? [el('span', 'name', mask(label)), el('span', 'tag', tag)] : mask(label)), hint ? el('span', { class: 'form__hint', id }, mask(hint)) : null),
+      el('div', 'form__label', el('span', tag ? 'form__name' : null, tag ? [el('span', 'name', mask(label)), el('span', 'tag', tag)] : mask(label)), hint ? el('span', { class: 'form__hint', id }, typeof hint === 'string' ? mask(hint) : hint) : null),
       control);
   }
 
-  /** Lines that belong together, in one card: a title over it, a note under it, a button after it. */
-  function group(title, rows, { note, after, key } = {}) {
-    return el('div', { class: 'form__section', key }, title ? el('h3', 'section-label', title) : null, el('div', 'form__group', rows), note ? el('p', 'form__note', note) : null, after ? el('div', 'form__after', after) : null);
+  /** Lines that belong together, in one card: a title over it, a note under it, a button after it, and what is rarely needed
+   * (`rest`, see `more`). */
+  function group(title, rows, { note, after, rest, key } = {}) {
+    return el('div', { class: 'form__section', key }, title ? el('h3', 'section-label', title) : null, el('div', 'form__group', rows),
+      note ? el('p', 'form__note', note) : null, after ? el('div', 'form__after', after) : null, rest);
   }
 
   /** On or off. `change(on)`: its promise keeps the switch busy, and a refusal puts it back. */
@@ -106,10 +108,11 @@
       options.map(([id, words]) => el('label', { key: id }, el('input', { type: 'radio', name, value: id, checked: id === value, disabled }), el('span', null, words))));
   }
 
-  /** One of many: a pop-up button over [[value, words]]. */
-  function popup(label, options, value, change, { disabled } = {}) {
+  /** One of many: a pop-up button over [[value, words]]. `taken` is one that can't be chosen. */
+  function popup(label, options, value, change, { disabled, taken } = {}) {
     const now = options.find(([id]) => id === value);
-    return button(now ? now[1] : '', (event) => AD.menu.show(event.currentTarget, options.map(([id, words]) => ({ text: words, radio: true, checked: id === value, run: () => change(id) })), { label }),
+    const entries = options.map(([id, words]) => ({ text: words, radio: true, checked: id === value, disabled: id === taken, run: () => change(id) }));
+    return button(now ? now[1] : '', (event) => AD.menu.show(event.currentTarget, entries, { label }),
       { popup: true, haspopup: 'menu', disabled, label: `${label}: ${now ? now[1] : ''}`, key: label, dataset: { keep: `popup-${label}` } });
   }
 
@@ -124,6 +127,17 @@
       el('label', 'choice__pick', el('input', { type: 'radio', name, value: option.value, checked: option.value === value, disabled: option.disabled, on: { change: () => change(option.value) } }),
         el('span', 'choice__name', mask(option.name)), option.what ? el('span', 'choice__what', mask(option.what)) : null),
       option.value === value ? option.more : null)));
+  }
+
+  // ---- Saying it aloud ------------------------------------------------------------------------------
+
+  /** Have VoiceOver say what changed in the open sheet. The sheet is modal and hides the rest of the page from it, also the
+   * line AD.dom.announce writes to, so the sheet gets a line of its own; it has to be there before its words are. */
+  function aloud(text) {
+    const sheet = document.querySelector('dialog[open]');
+    if (!sheet) return AD.dom.announce(text);
+    const line = sheet.querySelector(':scope > [aria-live]') || sheet.appendChild(el('div', { class: 'visually-hidden', 'aria-live': 'polite' }));
+    return window.setTimeout(() => line.replaceChildren(el('p', null, text)), 100);
   }
 
   // ---- About accounts -------------------------------------------------------------------------------
@@ -158,7 +172,7 @@
 
   AD.parts = {
     subject, steps, callout, waiting, quiet, facts, more, sessions, swap,
-    field, row, group, toggle, segments, popup, check, choices,
+    field, row, group, toggle, segments, popup, check, choices, aloud,
     account, named, list, off, offHere,
   };
 })();
