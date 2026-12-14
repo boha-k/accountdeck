@@ -168,7 +168,7 @@ class SmallMoves(NoMoves):
 
     def tick(self, now, machine):
         """Rule 3: a login in Claude Code that this Mac gave away makes way for that of an account it has."""
-        live, path = self.service.mac.item(), self.engine.paths.claude_user_config
+        live, path = self.service.mac.live_login(), self.engine.paths.claude_user_config
         if live is None:
             return
         config, rows = read_json(path), [row for row in self.engine.store.accounts() if row["provider"] == "claude_cli"]
@@ -709,6 +709,26 @@ class SessionTests(RigTestCase):
             self.assertEqual((self.main.live(), account["emailAddress"]), (self.work.identity, beside_it))
         session.look()
         session.end()
+
+    def test_a_session_whose_login_is_gone(self):
+        """A move took the login out of Claude Code (SPEC §6.4 B3), or Claude Code cleared it itself, as it does with
+        one whose renewal was refused. Another account's login stays, unless the test says otherwise."""
+        session, other = self.main.session(), self.main.session()
+        before = self.main.item()
+        keychain.set(ITEM, "casey", credstore.encode({"mcpOAuth": {"a": "server"}}), keychain=self.main.keychain)
+        self.assertEqual((self.main.live_login(), self.main.session().renew()), (None, "signed out"))
+        self.assertEqual(session.renew(), "kept")                   # it goes on with what it remembers
+        session.look()
+        self.assertEqual(session.renew(), "signed out")
+        with self.assertRaisesRegex(AssertionError, "has no login to write back"):
+            session.write_back()
+        keychain.set(ITEM, "casey", credstore.encode(before), keychain=self.main.keychain)
+        self.assertEqual((self.main.session().renew(), self.main.live_login()), ("refused", None))      # used up by now
+        self.assertEqual(self.main.item()["claudeAiOauth"], {"accessToken": "", "refreshToken": ""})
+        self.main.store_login("claude_cli", self.main.record(self.home)["credentials"])
+        self.assertEqual((other.renew(), self.main.live()), ("refused", self.home.identity))
+        other.clear()
+        self.assertIsNone(self.main.live())
 
     def test_a_session_that_writes_back_a_login_that_was_given_away(self):
         """The first review's way to two copies: Main gave the account away, and a session there still remembers it."""

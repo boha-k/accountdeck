@@ -893,14 +893,13 @@ class Mac:
 
     # ---- the live logins ----
     def live_login(self, provider="claude_cli"):
-        """The login Claude Code (its keychain item, else its file) or Codex would start with now; None without one."""
-        if provider == "codex":
-            path = self.paths.codex_home / "auth.json"
-        else:
-            if (value := self.item()) is not None:
-                return value
-            path = self.paths.claude_cli_credentials
-        return read_json(path) if path.exists() else None
+        """The login Claude Code (its keychain item, else its file) or Codex would start with now; None without one,
+        also when what is stored has none in it: a move took it out (§6.4 B3), or Claude Code cleared it."""
+        path = self.paths.codex_home / "auth.json" if provider == "codex" else self.paths.claude_cli_credentials
+        stored = self.item() if provider == "claude_cli" else None
+        if stored is None and path.exists():
+            stored = read_json(path)
+        return stored if _refresh_token(stored) else None
 
     def live(self, provider="claude_cli"):
         """The identity of the live login's account, as the provider knows it; None without a login."""
@@ -951,6 +950,7 @@ class Session:
     ENTRYPOINTS = {"terminal": "cli", "npm": "cli", "sdk": "sdk-ts", "vscode": "claude-vscode"}
     CODEX = {"codex": "codex_tui", "codex-daemon": "codex_daemon", "codex-server": "codex_app_server_child",
              "codex-app": "codex_desktop"}
+    FINAL = ("refused", "on_hold", "ended", "used up")      # the provider's `invalid_grant`
 
     def __init__(self, mac, kind, *, registry):
         self.mac, self.kind, self.provider = mac, kind, "codex" if kind in self.CODEX else "claude_cli"
@@ -1000,15 +1000,21 @@ class Session:
 
     def renew(self):
         """It renews the login it remembers and saves the new one as Claude Code and Codex do, only over the login it
-        renewed. "saved"; "kept": something else is stored by now, so the new login is in its memory alone; "refused";
-        "busy": AccountDeck holds Claude Code's locks, so it goes on with what it has."""
+        renewed. "saved"; "kept": something else is stored by now, so the new login is in its memory alone; "refused":
+        it got none, and Claude Code clears a stored login that the provider refuses (`clear`); "busy": AccountDeck
+        holds Claude Code's locks, so it goes on with what it has; "signed out": it has no login."""
         self._awake()
+        if self.login is None:
+            return "signed out"
         if self._locked():
             return "busy"
         before = self.login
         try:
             self.login = self.mac.rig.authority.renewed(self.mac.name, before, by=str(self))
-        except NoLogin:
+        except NoLogin as error:
+            if error.step in self.FINAL and self.provider == "claude_cli" and (
+                    _refresh_token(self.mac.live_login()) == _refresh_token(before)):
+                self.clear()
             return "refused"
         (line, login), = self.mac.rig.authority.found(self.login)
         if self.copied:
@@ -1023,11 +1029,23 @@ class Session:
                           + (" and saved it" if saved else ", and nobody else has the new one"))
         return "saved" if saved else "kept"
 
+    def clear(self):
+        """Claude Code takes the stored login for dead and clears it: both tokens go, the rest of its item and
+        ~/.claude.json stay (docs/mac/PROVIDERS-MAC.md, "a blank stub"; CLIAccounts.mirror). `renew` does it to the
+        login that was refused. Nobody knows whether a real session looks first whose login is stored by then: a test
+        that calls this plays the one that doesn't."""
+        self._awake()
+        self.mac.store_login("claude_cli", {**(self.mac.item() or {}),
+                                            "claudeAiOauth": {"accessToken": "", "refreshToken": ""}})
+        self.mac.rig.note(f"{self.mac.name}: {self} cleared the stored login")
+
     def write_back(self, *, name=True):
         """It stores the login it remembers over whatever is there now. A real session writes the login alone
         (`name=False`), so ~/.claude.json goes on naming the account in use now; with `name` its own account's name
         goes there too. A rule about such a login has to hold both ways: try it with both."""
         self._awake()
+        if self.login is None:
+            raise AssertionError(f"{self} has no login to write back")
         self.mac.store_login(self.provider, copy.deepcopy(self.login), copy.deepcopy(self.account) if name else None)
         self.mac.rig.note(f"{self.mac.name}: {self} wrote its login back" + ("" if name else ", without its name"))
 
@@ -1052,8 +1070,10 @@ class Session:
         return self.provider == "claude_cli" and any(one and time.time() - one[0] / 1e9 < 60 for one in held)
 
 
-def _refresh_token(login):
-    return login["claudeAiOauth"]["refreshToken"] if "claudeAiOauth" in login else login["tokens"]["refresh_token"]
+def _refresh_token(stored):
+    """The refresh token in what Claude Code or Codex has stored; None when there is no login in it."""
+    fields = (stored or {}).get("claudeAiOauth") or (stored or {}).get("tokens") or {}
+    return fields.get("refreshToken") or fields.get("refresh_token") or None
 
 
 # ---- the link, until P3's Moves and P4's LinkService are there ----
