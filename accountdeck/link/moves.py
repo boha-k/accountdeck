@@ -2257,6 +2257,11 @@ class Moves:
             if not self._settled():
                 return                          # the keychain is locked: no note leaves, and nothing is deleted
             self._changed()
+        if not linked:
+            from . import copied                # here, not at the top: copied.py reads this module's names
+            self._try(copied.tick, self, machine)     # a copied Mac: F3 and F4; after Use Them Here, C5 (§6.11)
+            if self.service.keyring.copied(self.store):
+                return                          # nothing of the copied link goes before its owner has decided
         self._try(self._leftovers)
         if self._haunted is not None:
             self._try(self._lay_ghost)
@@ -2331,6 +2336,32 @@ class Moves:
         notice. It is built in link/restore.py, beside the moves (reports/P3.md, "For the lead" 19)."""
         from . import restore                   # here, not at the top: restore.py reads this module's names
         return restore.restore(self, standing)
+
+    # ---- a copied Mac (§6.11): built in link/copied.py (reports/P3.md, "For the lead" 21) ----
+    def freeze_copy(self, standing) -> None:
+        """F1 and F2, once, at the first start on a copied Mac; F3 and F4 run from `tick`."""
+        from . import copied
+        return copied.freeze_copy(self, standing)
+
+    def copy_plan(self) -> dict:
+        """The plan of Use Them Here (§8.3)."""
+        from . import copied
+        return copied.copy_plan(self)
+
+    def copy_use(self) -> None:
+        """Use Them Here, C1 to C4; C5 runs from `tick`."""
+        from . import copied
+        return copied.copy_use(self)
+
+    def copy_away(self) -> list:
+        """J1, for P7's join: [{"move", "provider", "identity", "fingerprint", "spent"}] of each `link-retired` written."""
+        from . import copied
+        return copied.copy_away(self)
+
+    def copy_gone(self) -> None:
+        """J3."""
+        from . import copied
+        return copied.copy_gone(self)
 
     # ---- deliver (§6.5) ----
     @contextmanager
