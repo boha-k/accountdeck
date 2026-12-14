@@ -233,7 +233,12 @@ class CodexSwitch(Operation):
                     if active.status == "unknown" or active.identity != self.claimed.entry["identity"]:
                         raise DeckError("The outgoing sign-in changed while the target was checked. Review it again.", "identity")
                     tx = FileTransaction(ctx.vault, engine.roots())
-                    tx.doc.update(provider="codex", purpose="switch")
+                    # The accounts it goes from and to, as Claude Desktop's record names them: the state says so of
+                    # one that is cut short (`recovery.from`, `to`). A record without them is read as before.
+                    outgoing = engine.store.find("codex", self.claimed.entry["identity"]) if (
+                        self.claimed.entry["identity"]) else None
+                    tx.doc.update(provider="codex", purpose="switch", target_id=self.account,
+                                  outgoing_id=outgoing and outgoing["id"])
                     ctx.codex.restore(profile, tx)
                 with self.step("verify", phase="verifying", message="Checking the selected Codex account…"):
                     if ctx.codex.active_identity().identity != self.target["identity"]:
