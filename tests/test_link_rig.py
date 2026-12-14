@@ -31,6 +31,7 @@ class SmallMoves(NoMoves):
 
     def __init__(self, service):
         self.service, self.store, self.engine, self.vault = service, service.store, service.engine, service.engine.vault
+        self.mac = Rig._open.mac_at(self.engine.paths.data_dir)        # the made-up Mac: the rig's, not the service's
         self.listed = {}                            # peer -> the ids its newest ctl offered
 
     def receive_key(self):
@@ -175,7 +176,7 @@ class SmallMoves(NoMoves):
         for who, epoch in kept.items():
             row, known = self.engine.store.find(*who), self.store.account(*who) or {"epoch": 0}
             if row and not is_frozen(row) and epoch > known["epoch"] and self.without != "its own goes by the epoch":
-                put_away(self.service.mac, row, epoch)
+                put_away(self.mac, row, epoch)
         self.store.remove_peer(mac)
 
     # ---- both ----
@@ -198,7 +199,7 @@ class SmallMoves(NoMoves):
 
     def tick(self, now, machine):
         """Rule 3: a login in Claude Code that this Mac gave away makes way for that of an account it has."""
-        live, path = self.service.mac.live_login(), self.engine.paths.claude_user_config
+        live, path = self.mac.live_login(), self.engine.paths.claude_user_config
         if live is None:
             return
         config, rows = read_json(path), [row for row in self.engine.store.accounts() if row["provider"] == "claude_cli"]
@@ -208,7 +209,7 @@ class SmallMoves(NoMoves):
             ghosts = [row for row in ghosts if row["identity"] == config["oauthAccount"]["accountUuid"]]
         if ghosts:
             held = self.vault.get(next(row["id"] for row in rows if not is_frozen(row)))
-            keychain.set(ITEM, "casey", credstore.encode(held["credentials"]), keychain=self.service.mac.keychain)
+            keychain.set(ITEM, "casey", credstore.encode(held["credentials"]), keychain=self.mac.keychain)
             core.atomic_write(path, json_bytes({**config, "oauthAccount": held["oauthAccount"]}))
 
     def recover(self):
@@ -225,7 +226,7 @@ class HastyMoves(SmallMoves):
     """They seal as a switch renews its target: the answer is waited for 5 s, and a new access token is enough."""
 
     def _seal(self, key):
-        self.service.mac.rig.pass_time(120)                 # a switch leaves one alone that was renewed just now
+        self.mac.rig.pass_time(120)                 # a switch leaves one alone that was renewed just now
         self.engine.cli.refresh(key, for_switch=True)
 
 
@@ -1165,7 +1166,7 @@ class LinkTests(RigTestCase):
             def tick(self, now, machine):
                 super().tick(now, machine)
                 link = self.service
-                asked.append((link.mac.name, link.role == "main" or link.deck_is_current(),
+                asked.append((self.mac.name, link.role == "main" or link.deck_is_current(),
                               *(link.there(peer["mac"]) for peer in self.store.peers())))
         rig, main, laptop = self.linked(moves=Asking)
         air = rig.mac("Air")
@@ -1407,7 +1408,7 @@ class LinkTests(RigTestCase):
         """SPEC §6.11: its database names that link until a join is through, and a join opens a carrier before that."""
         class Frozen(SmallMoves):
             def freeze_copy(self, standing):
-                mac = self.service.mac
+                mac = self.mac
                 for row in self.engine.store.accounts():
                     self.engine.store.update(row["id"], owner="moved", flags={"copied": "Laptop"})
                 keychain.delete(ITEM, "casey", keychain=mac.keychain)
