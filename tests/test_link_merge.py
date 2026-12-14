@@ -580,7 +580,6 @@ class PutBackTests(MergeTestCase):
                 self.assertEqual((self.told(laptop), laptop.asks()), ([("solo was signed in on Laptop", said)], set()))
                 rig.nothing_lost()
 
-    @unittest.expectedFailure   # Moves.retire waits for a row without a record (P3-merge.md, "What the plan needs")
     def test_one_adopted_here_without_a_sign_in_that_the_main_mac_has_now(self):
         """As above, but before the owner confirms again they sign in to Solo on the Main Mac. Rule 1 holds, and nothing
         here can be put away: the plan ends all the same, and the Laptop no longer asks for Solo. Today Moves.retire

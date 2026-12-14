@@ -620,7 +620,9 @@ class Moves:
         the move's, else next_epoch()."""
         provider, identity, key = row["provider"], row["identity"], row["id"]
         me, link = self.store.meta("mac"), self.store.account(provider, identity)
-        fp = _fingerprint(provider, self.vault.get(key))
+        # A row whose record is gone is retired as a dead one is: T3 keeps nothing of it (the merge plan's ask).
+        missing = kind == "retire" and not self.vault.path(key).exists()
+        fp = None if missing else _fingerprint(provider, self.vault.get(key))
         held = 0
         if link is None and self._in_item(provider, identity) is not None:
             # At 0 an older copy of this folder would count as today's (§3.4).
@@ -2936,7 +2938,8 @@ class Moves:
         Codex one is not kept: it may be the very sign-in the other Mac has (§6.11). `epoch`: the move's, else the
         account's own. On the Main Mac (§6.11) its own sign-in is kept, Codex's too, and a login that is live in Claude
         Code is a ghost from then on (§6.1) instead of being taken out; `receiver` is the Mac that has the account now,
-        `status` what T4 writes into the link row, and `claim` says that Mac's word alone tells it (§0A A10)."""
+        `status` what T4 writes into the link row, and `claim` says that Mac's word alone tells it (§0A A10). A row whose
+        record is gone goes as a dead one does; a login live in the app is saved again first, as always."""
         me, main = self.store.meta("mac"), self.store.role() == "main"
         row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
         if row is None or is_frozen(row) or link is not None and link["holder"] not in (None, me):

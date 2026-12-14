@@ -1799,6 +1799,31 @@ class RetireTests(TwoMacsTestCase):
         self.assertEqual([place.partition(":")[0] for place in rig.where(mine)["put away"]], ["Laptop"])
         rig.nothing_lost()
 
+    def test_one_whose_record_is_gone_goes_as_a_dead_one(self):
+        """The merge plan's ask (reports/P3-merge.md, "What the plan needs"): a row here without a record, of an account
+        that the Main Mac has with a working sign-in, is retired as a dead one is: T3 keeps nothing, T4 as usual. It used
+        to wait at every try for the record. A login live in the app is saved again first, and put away as usual."""
+        for provider in ("claude_cli", "codex"):
+            for live in (False, True):
+                with self.subTest(provider=provider, live=live):
+                    rig, main, laptop, work = self.two_macs(provider)
+                    mine = laptop.add(provider, WORK, live=live)
+                    laptop.tick()
+                    rig.run()
+                    moves = laptop.link.moves
+                    moves.vault.remove(laptop.account(mine)["id"])
+                    if not live:
+                        rig.may_lose(mine)
+                    answer = moves.retire(provider, mine.identity)
+                    self.assertIn("move", answer)
+                    link = laptop.link.store.account(provider, mine.identity)
+                    self.assertEqual((laptop.link.store.move(answer["move"])["state"], link["holder"],
+                                      link["status"], laptop.account(mine)["owner"]),
+                                     ("retired", None, "retired", "moved"))
+                    self.assertEqual(([place.partition(":")[0] for place in rig.where(mine)["put away"]],
+                                      rig.where(work)["on"], laptop.asks()), (["Laptop"] if live else [], ["Main"], set()))
+                    rig.nothing_lost()
+
     def test_it_waits_while_a_session_uses_it_or_nobody_else_has_one(self):
         """T1 and B2: a session on the live login, and a Main Mac whose own is dead, each keep it here."""
         rig, main, laptop, work, mine = self.own(live=True)
