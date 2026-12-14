@@ -95,6 +95,23 @@ WAY = "Cancelled: your terminals get another account now."
 DECLINED = {"capacity": FULL, "unusable": "This sign-in didn’t work on {mac}.",
             "unverified": "{mac} could not check this sign-in with Claude just now.",
             "busy": "{mac} is busy with another change. Try again in a minute.", None: "{mac} didn’t take this sign-in."}
+# A new sign-in that is the link's to place (§6.5): what its window says.
+DELIVERING = "{label}’s new sign-in goes to {main}."
+DELIVER_WAITS = ("{label}’s new sign-in is waiting for {main}. It stays sealed on this Mac and goes to {main} when "
+                 "it’s back. Don’t sign in again.")
+HOLDER_HAS_IT = "{label} is on {mac}. Ask for it back to use it here."
+HOLDER_SILENT = "{label} is on {mac}, which hasn’t answered yet. The new sign-in waits here, sealed."
+ELSEWHERE = "This account’s sign-in belongs to another computer, so it was not used here."
+WAITS_FOR_OWNER = "Accept {label} on {main} first."
+# What a "declined" delivery leads to (§6.2): the same record again, with a new id, after `_rest`'s pause; one that a
+# restore marked `rebuilt` also after these three, as nothing would ever send it where it is put away (§0A A19 N61).
+# `taken` deletes it, `held_elsewhere` puts it away, and any other keeps it here as an account this Mac holds
+# (`adopted`), whose own give back tries again (§7.4); one with `rebuilt` is put away instead (§0A A16).
+DELIVER_AGAIN = ("busy", "unreadable", "not_linked")
+REBUILT_AGAIN = ("unverified", "version", "capacity")
+FULL_THERE = "{main} has {count} accounts from this Mac to accept first."
+NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds the account, whoever is named (§6.5)
+BROUGHT = "brought"                             # the mark of a row a delivery made on the Main Mac (§3.1, §0A A23)
 
 
 class _Wait(DeckError):
@@ -129,6 +146,26 @@ def _whose(provider, record):
         return codex.identity_key(record)
     named = (record.get("oauthAccount") or {}).get("accountUuid", record["identity"])
     return record["identity"] if named == record["identity"] else None
+
+
+def _account_of(provider, record):
+    """The account a new sign-in names; whose it is, the provider says (R4b)."""
+    if provider == CODEX:
+        return codex.identity_key(record)
+    return record.get("identity") if isinstance(record, dict) else None
+
+
+def _waits(row):
+    """The row waits for the owner: a delivery made it, and nobody accepted it yet (§0A A21 point 1)."""
+    mark = (row or {}).get("flags", {}).get(BROUGHT)
+    return isinstance(mark, dict) and not mark.get("accepted")
+
+
+def _named(record, email):
+    """A terminal record with the e-mail this Mac believes, in both places that say it."""
+    account = record.get("oauthAccount")
+    return {**record, "email": email, **({"oauthAccount": {**account, "emailAddress": email}}
+                                         if isinstance(account, dict) else {})}
 
 
 class _Job:
@@ -265,7 +302,10 @@ class Moves:
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
+        self._delivering = threading.RLock()    # one decision about a new sign-in at a time (`_deliver_lock`)
+        self.places = True                      # a sign-in made here while linked is the link's (§6.5; placing_link)
         self.engine.accounts.gone = lambda fp: self.store.ghost_of(CODEX, fp) is not None
+        self.engine.accounts.link = service     # a Codex sign-in left in a folder is the link's to place (§6.5)
 
     # ---- small things ----
     def _name(self, mac):
@@ -274,6 +314,21 @@ class Moves:
             return self.service.name()
         peer = self.store.peer(mac) if mac else None
         return peer["name"] if peer else "The other Mac"
+
+    def _alert(self, window, **args):
+        """An alert through the service (§11). It never breaks a move: what fails is only logged."""
+        try:
+            self.service.alert(window, **args)
+        except Exception as exc:                # noqa: BLE001 - whatever the alert engine does, the move goes on
+            diagnostics.log("link.alert_failed", window=window, error=type(exc).__name__)
+
+    def _read_soon(self, key):
+        """The account's reading is due now (§0A A24 point 2): a dead Codex sign-in then stops here and says so."""
+        try:
+            if key is not None:
+                self.engine.scheduler.request(key, self.engine.clock())
+        except Exception as exc:                # noqa: BLE001 - a reading asked for never breaks a move
+            diagnostics.log("link.read_failed", error=type(exc).__name__)
 
     def _say(self, text, *, mac=None, provider=None):
         return text.format(me=self.service.name(), mac=self._name(mac), app=APPS.get(provider), main=self._name(
@@ -485,13 +540,14 @@ class Moves:
     def _no_answer(self):
         self._silent = self._now() + protocol.NO_ANSWER_PAUSE
 
-    def _rest(self, provider, identity, fp):
+    def _rest(self, provider, identity, fp, *, but=None):
         """How long this sign-in stays here before it leaves by itself again (§6.2): 10 minutes after a try that came to
-        nothing, then 20, 40, at most 60. A few answers let it try again at once, but only so often in a row."""
+        nothing, then 20, 40, at most 60. A few answers let it try again at once, but only so often in a row. `but`: the
+        move that is to try it, which doesn't count."""
         tries = []
         for move in reversed(self.store.moves()):
             if (move["side"], move["provider"], move["identity"]) != ("giver", provider, identity) or (
-                    move["kind"] == "retire"):
+                    move["kind"] == "retire" or move["id"] == but):
                 continue
             if move["state"] not in ("returned", "aborted") or move["fingerprint"] != fp:
                 break
@@ -739,7 +795,8 @@ class Moves:
         self._may_borrow(peer, provider, swap_for)
         if key is None:
             settings, now = self.engine.prefs.public(), self.engine.clock()
-            has = {row["id"] for row in self.rows.accounts() if self._has(peer, row["provider"], row["identity"])}
+            has = {row["id"] for row in self.rows.accounts() if self._has(peer, row["provider"], row["identity"])
+                   or self._waits_for_owner(row, peer)}
             key, why = cli_policy.lend_pick(provider, self.engine.snapshot()["accounts"], settings, now,
                                             held=self.codex_held(), has=has, no_answer=self.silent(provider))
             if key is None:
@@ -747,9 +804,19 @@ class Moves:
         row = self.rows.account(key)
         if row is None or row["provider"] != provider:
             raise _No(self._say(NO_ACCOUNT))
+        self._for_owner(row, peer)
         self._lendable(row)
         self._may_move(provider, row["identity"], peer=peer)
         return key
+
+    def _waits_for_owner(self, row, peer):
+        """§0A A18 point 1 b: an account that another Mac brought, until the owner accepts it on this Mac, is lent only
+        to the Mac that brought it."""
+        return _waits(row) and row["flags"][BROUGHT].get("mac") != peer
+
+    def _for_owner(self, row, peer):
+        if self._waits_for_owner(row, peer):
+            raise _No(WAITS_FOR_OWNER.format(label=row["label"], main=self.service.name()))
 
     def _may_borrow(self, peer, provider, swap_for, move=None):
         """What has to be so on the side of the Mac that asks: it is linked, and has room (§7.2)."""
@@ -795,6 +862,7 @@ class Moves:
         row = self.rows.account(key)
         if row is None:
             raise _No(self._say(NO_ACCOUNT))
+        self._for_owner(row, peer)
         provider, identity = row["provider"], row["identity"]
         live, fp = self._live(provider)
         if provider == CODEX:
@@ -993,11 +1061,15 @@ class Moves:
         for answer in list(self._heard.get(peer, {}).values()):
             move = self.store.move(answer["id"])
             if move is not None and (move["side"], move["state"], move["receiver"]) == ("giver", "sent", peer):
-                self._try(self._close, move, answer["outcome"], answer["reason"])
+                self._try(self._close, move, answer["outcome"], answer["reason"], answer["epoch"])
 
-    def _close(self, move, outcome, reason):
+    def _close(self, move, outcome, reason, epoch=None):
         """An answer changes the account only while its row is still frozen and at the move's epoch or a lower one: else
-        something newer was decided about it meanwhile, and only the move closes (§6.1)."""
+        something newer was decided about it meanwhile, and only the move closes (§6.1). `epoch`: the answer's, which
+        for a delivery is the one the Main Mac gave the account (§6.5)."""
+        if move["kind"] == "deliver":
+            self._close_delivery(move, outcome, reason, epoch)
+            return
         provider, identity = move["provider"], move["identity"]
         row = self.rows.find(provider, identity)
         key = row and row["id"]
@@ -1029,10 +1101,15 @@ class Moves:
 
     def _drop_sent(self, move):
         """What a closed give leaves to delete, once the ledger item knows how it ended. After "took" that is also every
-        finished switch's record with a login of the account. The `link-out` goes last: while it is there, a start does
-        this again."""
+        finished switch's record with a login of the account. A delivery that was made of a sign-in put away here takes
+        that `link-retired` with it when it ended so (`_goes_with`). The `link-out` goes last: while it is there, a start
+        does all this again (§0A A19 N59)."""
         if not self._settled():
             return
+        if move["kind"] == "deliver" and self._goes_with(move):
+            retired = (self._record(OUT + move["id"]) or {}).get("retired")
+            if retired:
+                self.vault.remove(RETIRED + retired)
         if move["state"] == "took":
             for name in self._ids("transaction-"):
                 doc = self._record("transaction-" + name)
@@ -1043,6 +1120,27 @@ class Moves:
                                         {before.get("accountUuid")}):
                     self.vault.remove("transaction-" + name)
         self.vault.remove(OUT + move["id"])
+
+    @staticmethod
+    def _goes_with(move):
+        """A put-away sign-in that a delivery was made of (§6.14 T6) goes when that delivery ended so (§0A A16): taken;
+        Claude Code's also when it was refused, as it is dead then; Codex's also when forgotten, as the Main Mac may
+        have taken that very sign-in. A Codex `unusable` keeps it: a look refused once, or a clock behind, says nothing
+        sure about the sign-in, and `foreign` answers the same (§0A A24 point 1, N66)."""
+        return move["state"] == "took" or move["state"] == "returned" and (move["reason"] == "taken" or (
+            move["reason"] == "unusable" and move["provider"] == CLAUDE)) or (
+            move["state"] == "forgotten" and move["provider"] == CODEX)
+
+    def after_forget(self):
+        """Linking again after the keys were lost (§6.11; §0A A19 N60): right after the transaction that ended the old
+        link, the `link-retired` of each Codex delivery that forget_link() closed `forgotten` goes, as at Forget This
+        Move: the Main Mac may have taken that very sign-in, and an Unlink would bring it back. The pairing code calls
+        it; the `link-out` is left to the start's closed moves, as the ledger item isn't written yet."""
+        for move in self.store.moves():
+            if move["kind"] == "deliver" and move["provider"] == CODEX and move["state"] == "forgotten":
+                retired = (self._record(OUT + move["id"]) or {}).get("retired")
+                if retired:
+                    self.vault.remove(RETIRED + retired)
 
     def _react(self, move, reason, key):
         """What a "declined" leads to when the sign-in is back in its place here (§6.2)."""
@@ -1055,6 +1153,8 @@ class Moves:
             self.store.set_account(provider, identity, back=None)       # the owner asks again when they still want it
         if reason == "unusable" and provider == CLAUDE:
             self._whose_fault(move, key)
+        elif reason == "unusable":
+            self._read_soon(key)                # its look says whether it is dead (§0A A24 point 2, N71)
 
     def _whose_fault(self, move, key):
         """Claude refused the sign-in on the other Mac. It is asked here once, with the copy that came back: refused here
@@ -1072,7 +1172,7 @@ class Moves:
         marks = self.store.peer(peer)["info"].get("unusable") or {}
         if provider not in marks:
             self.store.note_peer(peer, unusable={**marks, provider: self.engine.clock()})
-            self.service.alert("unusable", account=key, giver=self.service.name(), mac=self._name(peer),
+            self._alert("unusable", account=key, giver=self.service.name(), mac=self._name(peer),
                                label=self.rows.account(key)["label"], provider=provider)
         self._changed()
 
@@ -1109,15 +1209,16 @@ class Moves:
         move = self.store.move(name)
         if move is None:
             reason = self._refuses(peer, offer)
-            if reason == "removed":             # M3: its notes make no row (§0A A18 point 2); every start answers anew
+            if self.store.peer(peer)["removed"] is not None:    # M3: its notes make no row (§0A A18 point 2)
                 if name not in self._unwritten.setdefault(peer, {}):
-                    self._unwritten[peer][name] = offer["epoch"]
+                    self._unwritten[peer][name] = (offer["epoch"], reason)
                     self._changed()
                 return
             if reason is None:
                 try:
                     self._may_move(provider, identity, peer=peer, move=name)
-                    if not is_frozen(row := self.rows.find(provider, identity)) and row is not None:
+                    row = self.rows.find(provider, identity)
+                    if offer["kind"] != "deliver" and row is not None and not is_frozen(row):
                         raise _Wait(CHANGED)    # step 4 puts this Mac's own away first (§6.4)
                 except _Wait:
                     if self._now() - self._since.get(name, self._now()) < protocol.DECIDE_WITHIN:
@@ -1141,11 +1242,14 @@ class Moves:
     def _refuses(self, peer, offer):
         """The reason why this Mac won't take the move, whatever happens, or None (R1)."""
         provider, identity, known = offer["provider"], offer["identity"], self.store.peer(peer)
+        taken = offer["kind"] == "deliver" and offer["fingerprint"] is not None and self.store.taken(offer["fingerprint"])
         if known["removed"] is not None:
-            return "removed"
+            return "taken" if taken else "removed"     # else that sign-in would be usable on both (§6.9 M3)
         if self.store.meta("status") not in (None, "active") or self.store.role() != (
                 "linked" if offer["kind"] == "lend" else "main"):
             return "not_linked"
+        if offer["kind"] == "deliver":
+            return "taken" if taken else self._refuses_delivery(peer, offer)
         link, mark = self.store.account(provider, identity), self._in_item(provider, identity)
         if offer["epoch"] <= max(link["epoch"] if link else -1, -1 if mark is None else mark):
             return "stale_epoch"
@@ -1159,6 +1263,43 @@ class Moves:
             if len(here) + len(taking) >= room or row is not None and not is_frozen(row):
                 return "capacity"
         return None
+
+    def _refuses_delivery(self, peer, offer):
+        """R1 for a delivery (§6.5). Its epoch is not compared: it may have been made offline. While another Mac has the
+        account with a working sign-in it isn't taken, unless that Mac is silent: then it may be the only working one,
+        and the silent Mac puts its own away when it is heard again (§0A A9). A new account waits for the owner here,
+        and only so many of one Mac (§0A A18 point 1 i)."""
+        provider, identity, me = offer["provider"], offer["identity"], self.store.meta("mac")
+        if self.store.open_move(provider, identity) is not None or self.store.waiting(provider, identity):
+            return "busy"
+        link = self.store.account(provider, identity)
+        holder = link and link["holder"]
+        if holder not in (None, me, peer) and link["status"] not in NOBODYS and not self.service.dead(
+                protocol.account_ref(provider, identity)):
+            there = self.service.there(holder)
+            if there or there is None:
+                return "held_elsewhere" if there else "busy"
+        if self.rows.find(provider, identity) is None and self._brought_full(peer):
+            return "capacity"
+        return None
+
+    def _accept_new(self):
+        """The Main Mac's own setting `link_accept_new` (§0A A18 point 1 h), on by default."""
+        try:
+            return bool(self.engine.prefs.get("link_accept_new"))
+        except KeyError:                        # a build without the setting
+            return True
+
+    def _brought_full(self, peer):
+        """At most BROUGHT_MAX accounts that Mac brought wait for the owner; with `link_accept_new` off, at most that many
+        come from it in BROUGHT_WINDOW (§0A A18 point 1 i). What the owner removed no longer counts."""
+        now, ask, count = self.engine.clock(), self._accept_new(), 0
+        for row in self.rows.accounts():
+            mark = row["flags"].get(BROUGHT)
+            if isinstance(mark, dict) and mark.get("mac") == peer:
+                at = mark.get("at") if isinstance(mark.get("at"), (int, float)) else 0.0
+                count += _waits(row) if ask else now - at < protocol.BROUGHT_WINDOW
+        return count >= protocol.BROUGHT_MAX
 
     def _take(self, move):
         """R3 to R5, from wherever a crash or a lock left it."""
@@ -1187,7 +1328,7 @@ class Moves:
             self._decline(move, REFUSED[incoming["proof"]])
             if incoming["proof"] == "foreign":
                 row = self.rows.find(move["provider"], move["identity"])
-                self.service.alert("wrong_account", account=row and row["id"], mac=self._name(move["giver"]),
+                self._alert("wrong_account", account=row and row["id"], mac=self._name(move["giver"]),
                                    label=row["label"] if row else self._label(move["provider"], incoming["record"]))
             return
         self._place(move, incoming)
@@ -1252,8 +1393,9 @@ class Moves:
             if incoming["proof"] != "renewed":
                 return incoming
             found = self.cli.owner(record["credentials"])
-            if found == identity:
-                return {**incoming, "record": {**record, "verified": record["fingerprint"]}}
+            if found == identity:               # and the e-mail it named: the provider's word (§0A A21)
+                return {**incoming, "record": {**record, "verified": record["fingerprint"]},
+                        "email": self.cli.owner_email(record["credentials"])}
             foreign = found is not None
         else:
             try:
@@ -1279,45 +1421,51 @@ class Moves:
 
     def _place(self, move, incoming):
         """R5: first the sign-in is in its account's place while no build can use it, as the row is frozen; then one
-        commit makes it usable, names this Mac as its holder, and says `took`."""
+        commit makes it usable, names this Mac as its holder, and says `took`. A delivery to the Main Mac (§6.5) gives
+        the account the higher of its epoch and next_epoch(), and its answer says which; into a row that is usable here
+        it goes as a sign-in made on another Mac (`_save_delivered`)."""
         provider, identity, record = move["provider"], move["identity"], dict(incoming["record"])
-        known = self.rows.find(provider, identity) or {}
-        says = codex.Codex.identity(record) if provider == CODEX else {**record, "org": record.get("organizationUuid")}
-        key = self.rows.save_account(provider, identity, self._label(provider, record), owner="moved", **{
-            part: says.get(part) or known.get(part) or "" for part in ("email", "plan", "org")})
+        main, known = self.store.role() == "main", self.rows.find(provider, identity)
+        delivery = main and move["kind"] == "deliver"
+        if delivery and known is not None and not is_frozen(known):
+            self._save_delivered(move, incoming, known)
+            return
+        # A row a delivery makes waits for the owner, marked in the commit that makes it usable (§0A A18 point 1); the
+        # link-in says so before the row is made, so a take cut short in between still marks it.
+        brings = delivery and (known is None or bool(incoming.get("brings")))
+        follows = main and not brings and known is not None and self._brought_by_another(known, move["giver"])
+        if brings and known is None:
+            if self._brought_full(move["giver"]):
+                self._decline(move, "capacity")
+                return
+            incoming = {**incoming, "brings": True}
+            self.vault.put(IN + move["id"], incoming)
+        epoch = max(move["epoch"], self.store.next_epoch()) if delivery else move["epoch"]
+        key = self._row_for(move, incoming, known, main)
+        if main and provider == CLAUDE:
+            record = _named(record, self.rows.account(key)["email"])
         with self._account(key), self._record_lock(provider, key):
-            row = self.rows.account(key)
-            if not is_frozen(row):
-                raise _Wait(CHANGED)
-            for spare in (key, STASH[provider] + key):      # out of date: the row was frozen
-                self.vault.remove(spare)
-            flags, digest = dict(row["flags"]), None
-            if provider == CODEX:
-                for part in ("codex_live", "codex_users", "refresh_attempt", "refresh_failures", "error_since"):
-                    flags.pop(part, None)
-                self.vault.put(EPOCH + key, {"v": 1, "epoch": move["epoch"]})
-                self.vault.put_guarded(key, record, "live", codex.identity_key, codex.freshness)
-                fields = {"flags": {**flags, "restorable": True}, "credential_state": "fresh", "error": None,
-                          "error_code": None, "expires_at": codex.token_state(record, 0).exp}
-            else:
-                record.update(label=row["label"], excluded=bool(flags.get("excluded")), link_move=move["id"],
-                              link_epoch=move["epoch"], health=record.get("health") or "ok")
-                digest = self.vault.put(key, record)
-                fields = row_fields(flags, record)
-                if record["health"] == "needs_signin":
-                    fields.update(error=REAUTH, error_code="reauth_required")
+            fields, digest, record = self._fill(key, provider, record, epoch=epoch, move_id=move["id"])
             if _fingerprint(provider, self.vault.get(key)) != incoming["fingerprint"]:
                 raise DeckError("The sign-in that came from another Mac could not be stored.", "vault")
-            main_id = move["main_id"] if self.store.role() == "linked" else key
             with self._step():
                 self.store.update_account(key, owner="v2", **fields)
-                self.store.set_account(provider, identity, main_id=main_id, holder=move["receiver"], status="held",
-                                       epoch=move["epoch"], **NEW_HOLDING)
+                self.store.set_account(provider, identity, main_id=key if main else move["main_id"],
+                                       holder=move["receiver"], status="held", epoch=epoch, **NEW_HOLDING)
+                if epoch != move["epoch"]:
+                    self.store.note_move(move["id"], epoch=epoch)
+                if brings or follows:
+                    self._mark_brought(key, move["giver"], new=brings)
                 self.store.set_move(move["id"], "took")
             if digest is not None:
                 self.rows.record_generation(key, digest, source="link", health=record["health"])
         diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
                         acct=diagnostics.account_ref(key))
+        if brings:
+            try:
+                self.service.added(key)             # the history line: "{mac} added {e-mail}."
+            except Exception as exc:            # noqa: BLE001 - a history line never breaks a move
+                diagnostics.log("link.history_failed", error=type(exc).__name__)
         self._drop_taken(move)
         self._idle.pop((provider, identity), None)
         self.try_again(move["giver"], provider)                 # what works clears the mark (§7.2)
@@ -1325,11 +1473,120 @@ class Moves:
             who = "swap" if move["swap_for"] else self._asked.pop(provider, "owner")
             self._to_use[key] = {"until": self._now() + GO_IN_WITHIN, "who": who, "asked": False}
         elif (self._offers.get(move["id"]) or {}).get("idle"):
-            self.service.alert("went_back", account=key, label=self.rows.account(key)["label"], provider=provider,
+            self._alert("went_back", account=key, label=self.rows.account(key)["label"], provider=provider,
                                main=self.service.name(), mac=self._name(move["giver"]),
                                minutes=self.engine.prefs.get("link_return_minutes"))
         self._changed()
         self._use()
+
+    def _row_for(self, move, incoming, known, main):
+        """The id of the account's row, made frozen when there is none. The Main Mac doesn't take a note's word for whose
+        account it is: its own row says it, and a row a delivery makes has only the e-mail that the provider named (R4b;
+        §0A A21 point 2)."""
+        provider, identity, record = move["provider"], move["identity"], incoming["record"]
+        says = codex.Codex.identity(record) if provider == CODEX else {**record, "org": record.get("organizationUuid")}
+        about = {part: says.get(part) or (known or {}).get(part) or "" for part in ("email", "plan", "org")}
+        if main:
+            about["email"] = (known or {}).get("email") or incoming.get("email") or ""
+        if known is not None:
+            return self.rows.save_account(provider, identity, known["label"], owner="moved", **about)
+        label = about["email"].partition("@")[0] or APPS[provider] if main else self._label(provider, record)
+        return self.rows.save_account(provider, identity, label, owner="moved", **about)
+
+    @staticmethod
+    def _brought_by_another(row, mac):
+        """The row waits for the owner, and another Mac than `mac` brought it: a sign-in that `mac` puts into it makes
+        `mac` the one that brought it, with a new time (§0A A24 point 4, N72)."""
+        return _waits(row) and row["flags"][BROUGHT].get("mac") != mac
+
+    def _mark_brought(self, key, mac, *, new):
+        """Inside the transaction that makes the row usable: `flags.brought` = {mac, name, at, accepted}, `accepted` a
+        time or null (§3.1, §0A A18 point 1, A23). A new one is accepted as it arrives when `link_accept_new` is off;
+        one that follows another Mac keeps what it had (null: it waits)."""
+        flags, now = dict(self.rows.account(key)["flags"]), self.engine.clock()
+        accepted = (None if self._accept_new() else now) if new else (flags.get(BROUGHT) or {}).get("accepted")
+        flags[BROUGHT] = {"mac": mac, "name": self._name(mac), "at": now, "accepted": accepted}
+        self.store.update_account(key, flags=flags)
+
+    def _fill(self, key, provider, record, *, epoch, move_id=None, signed_in=False):
+        """The sign-in into the place of an account whose row is frozen, so that no build can use it yet: R5, Sign In
+        Again on the Main Mac, a delivery kept here. Its epoch goes beside it (§6.1); what was there is spare. The caller
+        has the row's locks. Returns (the row's new fields, the generation's digest or None, the record)."""
+        row = self.rows.account(key)
+        if not is_frozen(row):
+            raise _Wait(CHANGED)
+        for spare in (key, STASH[provider] + key):          # out of date: the row was frozen
+            self.vault.remove(spare)
+        flags, digest = dict(row["flags"]), None
+        if provider == CODEX:
+            for part in ("codex_live", "codex_users", "refresh_attempt", "refresh_failures", "error_since"):
+                flags.pop(part, None)
+            self.vault.put(EPOCH + key, {"v": 1, "epoch": epoch})
+            self.vault.put_guarded(key, record, "live", codex.identity_key, codex.freshness)
+            fields = {"flags": {**flags, "restorable": True}, "credential_state": "fresh", "error": None,
+                      "error_code": None, "expires_at": codex.token_state(record, 0).exp}
+        else:
+            record = {**record, "label": row["label"], "excluded": bool(flags.get("excluded")), "link_epoch": epoch,
+                      "health": record.get("health") or "ok"}
+            record.pop("link_move", None)
+            if move_id is not None:
+                record["link_move"] = move_id
+            if signed_in:                       # a sign-in that Claude Code has not held (CLIAccounts.save)
+                record.update(signed_in=record["fingerprint"], touched=False)
+            digest = self.vault.put(key, record)
+            fields = row_fields(flags, record)
+            if signed_in and fields["flags"].get("login_ends_at"):
+                fields["flags"]["signed_in_end"] = fields["flags"]["login_ends_at"]
+            if record["health"] == "needs_signin":
+                fields.update(error=REAUTH, error_code="reauth_required")
+        if _fingerprint(provider, self.vault.get(key)) != _fingerprint(provider, record):
+            raise DeckError("The sign-in could not be stored.", "vault")
+        return fields, digest, record
+
+    def _save_delivered(self, move, incoming, row):
+        """R5 on the Main Mac for an account whose row is usable here (§6.5): saved as a sign-in made on another Mac,
+        which may be the older one, so a stored one that is newer and works stays (`older`). A Codex one never replaces
+        a stored one that works (§0A A18 point 3 c): it is put away, and T7 brings it back once the stored one is dead.
+        "took" is said only when the vault has the one that came, or the stored one works."""
+        provider, identity, key, me = move["provider"], move["identity"], row["id"], self.store.meta("mac")
+        record = dict(incoming["record"])
+        with self._account(key), self._record_lock(provider, key):
+            row = self.rows.account(key)
+            if row is None or is_frozen(row):
+                raise _Wait(CHANGED)
+            works = provider == CLAUDE or row["credential_state"] != "reauth_required" and self._record(key) is not None
+            if provider == CLAUDE:
+                self.cli.save(_named(record, row["email"]), source="delivery")
+            elif works:
+                self._put_away(move["id"], provider, identity, record)
+            else:                               # a dead one is replaced by any other (§0A A14)
+                self.engine.accounts.save(CODEX, record, {**codex.Codex.identity(record), "email": row["email"]},
+                                          source="login", owner="v2")
+            if not works and _fingerprint(provider, self._record(key)) != incoming["fingerprint"]:
+                self._decline(move, "busy")     # nothing would work then: the other Mac keeps it
+                return
+            epoch = max(move["epoch"], self.store.next_epoch())
+            self.set_epoch(self.rows.account(key), epoch)
+            follows = self._brought_by_another(row, move["giver"])
+            with self._step():
+                self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
+                                       **NEW_HOLDING)
+                self.store.note_move(move["id"], epoch=epoch)
+                if follows:
+                    self._mark_brought(key, move["giver"], new=False)
+                self.store.set_move(move["id"], "took")
+        diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
+                        acct=diagnostics.account_ref(key))
+        self._drop_taken(move)
+        self.try_again(move["giver"], provider)
+        self._changed()
+
+    def _put_away(self, name, provider, identity, record, *, copied=None):
+        """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
+        about it from here. `copied`: the mark of a copied Mac."""
+        self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
+                                        "record": record, "at": self.engine.clock(), "seen": None, "copied": copied})
+        diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
     def _drop_taken(self, move):
         """The `link-in` goes once the step behind it is on the disk (§6.1), and a key that was used once is replaced."""
@@ -1368,7 +1625,7 @@ class Moves:
                 window = "took_one" if wish["who"] == "link" else "moved_here"
                 about = {} if window == "took_one" else {"minutes": self.engine.prefs.get("link_return_minutes")}
                 if wish["who"] != "swap":
-                    self.service.alert(window, account=key, me=self.service.name(), label=row["label"],
+                    self._alert(window, account=key, me=self.service.name(), label=row["label"],
                                        main=self._name(self.store.meta("main")), **about)
 
     def _resume(self):
@@ -1502,7 +1759,7 @@ class Moves:
         old, link = self.rows.find(CLAUDE, identity), self.store.account(CLAUDE, identity)
         holder = link and link["holder"]
         diagnostics.log("link.ghost", acct=diagnostics.account_ref(old["id"]) if old else None, replaced=row is not None)
-        self.service.alert("ghost", account=old and old["id"], label=old["label"] if old else "", provider=CLAUDE,
+        self._alert("ghost", account=old and old["id"], label=old["label"] if old else "", provider=CLAUDE,
                            mac=self.service.name(), uses=row and row["label"],
                            holder=self._name(holder) if holder not in (None, self.store.meta("mac")) else None)
         engine.bump()
@@ -1655,7 +1912,7 @@ class Moves:
                    and move["state"] in ("took", "declined")]
         listed = self._listed.get(peer)
         chosen = decided[-protocol.MOVES_MAX:] if listed is None else [move for move in decided if move["id"] in listed]
-        removed = [{"id": name, "outcome": "declined", "epoch": epoch, "reason": "removed"} for name, epoch in
+        removed = [{"id": name, "outcome": "declined", "epoch": epoch, "reason": reason} for name, (epoch, reason) in
                    self._unwritten.get(peer, {}).items() if listed is None or name in listed]
         return [{"id": move["id"], "outcome": move["state"], "epoch": move["epoch"],
                  "reason": move["reason"] if move["state"] == "declined" else None} for move in chosen] + removed
@@ -1753,6 +2010,7 @@ class Moves:
                 self._try(self._undo, move)     # only one that was cut short is still there
             elif move["state"] == "taking":
                 self._try(self._take, move)
+        self._try(self._deliveries)
         for peer in self.store.peers(removed=True):
             self._try(self._hear, peer["mac"])
             if peer["mac"] in self._listed:
@@ -1809,13 +2067,342 @@ class Moves:
         notice."""
         raise NotImplementedError("Moves.restore: P3")
 
-    # ---- the steps that follow: deliver (§6.5), put away and adopt (§6.14, §7.4), the ends of a link (§6.8, §6.9) ----
+    # ---- deliver (§6.5) ----
+    @contextmanager
+    def _deliver_lock(self, provider):
+        """What decides about a new sign-in: Claude Code's mutex first, as a window's poll holds it, then this one."""
+        with self.cli.mutex if provider == CLAUDE else nullcontext(), self._delivering:
+            yield
+
     def deliver(self, provider: str, record: dict, *, discard) -> dict:
-        """A new sign-in made on a Linked Mac (Add, Sign In Again), §6.5: {"kept": True} when this Mac holds the account
-        and the record here was replaced; else it goes to the Main Mac, D1-D4, and the answer is {"move": <id>}.
-        `discard()` is the caller's clean-up of the sign-in folder, called once the sign-in is stored. Runs on the
-        caller's thread, under `cli.mutex`."""
-        raise NotImplementedError("Moves.deliver: P3")
+        """A new sign-in made on this Mac (Add, Sign In Again), §6.5, wherever 2.3 would have saved it. `record` is what
+        it would have saved: a terminal record (claude_cli.profile) or Codex's auth.json. `discard()` is the caller's
+        clean-up of the sign-in folder (D3), called once the sign-in is stored and only then. Runs on the caller's
+        thread; a window's poll holds `cli.mutex`.
+
+        {"kept": <account id>} when it is now that account's record here, as Sign In Again saves one ({"kept": None}:
+        it was not new); else {"move": <id>, "message": <for the window>}: it waits sealed, for the Main Mac or, on the
+        Main Mac, for the Mac that has the account, or it was put away."""
+        fp, identity = _fingerprint(provider, record), _account_of(provider, record)
+        if fp is None or not identity:
+            raise DeckError("This sign-in is incomplete. Sign in again.", "login_needed")
+        with self._deliver_lock(provider):
+            row, known = self.rows.find(provider, identity), self._delivered(provider, identity, fp)
+            if self._has_login(row, fp) or self.store.ghost_of(provider, fp) is not None or (
+                    known is not None and known["closed"] is not None):
+                discard()                       # not new: it lies in a folder whose clean-up had failed
+                return {"kept": None}
+            if known is None and (self._holds(row) or row is None and self.store.role() == "main"):
+                key = self._sign_in_here(provider, record)
+                discard()
+                return {"kept": key}
+            if known is None:
+                known = self._begin_delivery(provider, identity, record, fp)
+            elif not self.vault.path(OUT + known["id"]).exists():
+                self._seal_delivery(known, record)          # D1 was cut short
+            discard()
+            answer = self._decide_delivery(known) if self.started else None
+        self._changed()
+        if answer is None or answer.get("move") and answer["message"] is None:
+            self.queue.add(lambda _tell: self._deliveries(), wait=True)
+            answer = {"move": known["id"], "message": self._delivering_text(provider, identity, record)}
+        return answer
+
+    def _has_login(self, row, fp):
+        """The account's usable row here has this very sign-in."""
+        return row is not None and not is_frozen(row) and _fingerprint(row["provider"], self._record(row["id"])) == fp
+
+    def _holds(self, row):
+        """§6.1: this Mac holds the account: its row is usable and no move of it is open."""
+        return row is not None and not is_frozen(row) and self.store.open_move(row["provider"], row["identity"]) is None
+
+    def _delivered(self, provider, identity, fp):
+        """The newest delivery of this very sign-in from here, open or closed, or None."""
+        found = [move for move in self.store.moves() if (move["side"], move["kind"], move["provider"], move["identity"],
+                                                         move["fingerprint"]) == ("giver", "deliver", provider, identity, fp)]
+        return found[-1] if found else None
+
+    def _sign_in_here(self, provider, record, *, epoch=None, later=False):
+        """A new sign-in saved as 2.3 saves it: over the account's usable row (Sign In Again), or as a new account.
+        `epoch`: the link's epoch it is saved at, beside it (§6.1). `later`: it waited sealed, so it is saved as one
+        made on another Mac is, and never replaces a newer version of the same sign-in (`older`; §0A A24 point 3)."""
+        if provider == CLAUDE:
+            record = {part: value for part, value in record.items() if part != "touched"}
+            if epoch is not None:
+                record["link_epoch"] = epoch
+            return self.cli.save(record, source="delivery" if later else "enrollment")
+        key = self.engine.accounts.save(CODEX, record, codex.Codex.identity(record), source="login", owner="v2")
+        if epoch is not None:
+            self.vault.put(EPOCH + key, {"v": 1, "epoch": epoch})
+        return key
+
+    def _begin_delivery(self, provider, identity, record, fp):
+        """D1, then D2. A newer sign-in takes the place of a delivery of the account that still waits."""
+        me = self.store.meta("mac")
+        for older in self.store.waiting(provider, identity):
+            if older["kind"] == "deliver":
+                self._end_delivery(older)
+        link, name = self.store.account(provider, identity), os.urandom(16).hex()
+        self.store.add_move(name, kind="deliver", provider=provider, identity=identity, giver=me,
+                            receiver=me if self.store.role() == "main" else self.store.meta("main"),
+                            epoch=self.store.next_epoch(), side="giver", state="freezing",
+                            main_id=link and link["main_id"], fingerprint=fp)
+        move = self.store.move(name)
+        self._seal_delivery(move, record)
+        diagnostics.log("link.delivery", move=protocol.short_ref("mv", name), provider=provider)
+        return move
+
+    def _seal_delivery(self, move, record, *, rebuilt=False, retired=None):
+        """D2: the sign-in kept as `link-out-<move>`, which no build reads as one, and never used or renewed here while
+        it waits. `retired`: the `link-retired` it was made from (§6.14 T6, §0A A19 N65)."""
+        if move["provider"] == CLAUDE:
+            record = {**record, "touched": False}
+        self.vault.put(OUT + move["id"], {
+            "v": 1, "move": move["id"], "record": record, "rebuilt": bool(rebuilt),
+            **({"retired": retired} if retired else {}), **{part: move[part] for part in (
+                "kind", "provider", "identity", "main_id", "receiver", "epoch", "fingerprint", "spent", "swap_for")}})
+
+    def _end_delivery(self, move):
+        """A delivery that is never sent: its sign-in has its place by now, or a newer one took that."""
+        self.store.set_move(move["id"], "aborted")
+        self.vault.remove(OUT + move["id"])
+
+    def _deliveries(self):
+        """Each delivery in `freezing` is decided anew (§6.5): at each pass, so also after a move closed and at a start."""
+        for move in self.store.moves(open_only=True):
+            if (move["side"], move["kind"], move["state"]) == ("giver", "deliver", "freezing"):
+                with self._deliver_lock(move["provider"]):
+                    if (move := self.store.move(move["id"]))["state"] == "freezing":
+                        self._try(self._decide_delivery, move)
+
+    def _decide_delivery(self, move):
+        """What becomes of a delivery in `freezing`. The caller has `_deliver_lock`. Answers as `deliver` does, with the
+        message None while it only waits."""
+        provider, identity, name = move["provider"], move["identity"], move["id"]
+        waits = {"move": name, "message": None}
+        out = self._record(OUT + name)
+        if out is None:
+            if not self._windows(provider):     # D1 was cut short, and its sign-in folder is gone too
+                self.store.set_move(name, "aborted")
+                self._changed()
+            return waits
+        if self.store.open_move(provider, identity) is not None:
+            return waits                        # it waits beside that move (§0A A10)
+        row = self.rows.find(provider, identity)
+        if move["receiver"] == move["giver"]:
+            return self._to_itself(move, out, row)
+        if self._holds(row):                    # a "declined" brought the account back, or its move was undone
+            return self._keep_delivery(move, out)
+        self._send_delivery(move)
+        return waits
+
+    def _windows(self, provider):
+        """A sign-in window or folder of this app is still there, which may hold the sign-in of a delivery (D1)."""
+        if provider == CLAUDE:
+            return bool(self.cli.enrollment) or self.vault.path("cli-enrollment").exists()
+        return bool((self.engine.login or {}).get("_flow")) or any(
+            self.engine.providers[CODEX].workspace.glob("login-*"))
+
+    def _send_delivery(self, move):
+        """D4: no other move of the account is open, fewer than MOVES_MAX are on their way to the Main Mac, and a try
+        that came to nothing has had its pause (§6.2). One transaction: `sent`, `ledger` + 1; then the ledger item, then
+        the note."""
+        provider, identity, main = move["provider"], move["identity"], move["receiver"]
+        try:
+            self._may_move(provider, identity, peer=main, move=move["id"])
+        except _Wait:
+            return
+        on_the_way = [one for one in self.store.moves(open_only=True, peer=main)
+                      if (one["side"], one["state"]) == ("giver", "sent")]
+        if len(on_the_way) >= protocol.MOVES_MAX or self._rest(provider, identity, move["fingerprint"], but=move["id"]):
+            return
+        with self._step():
+            self.store.set_move(move["id"], "sent")
+        diagnostics.log("link.sent", kind="deliver", move=protocol.short_ref("mv", move["id"]))
+        self._changed()
+
+    def _keep_delivery(self, move, out):
+        """This Mac holds the account by now: the new sign-in replaces the record here, as Sign In Again does. One that
+        came with a folder put back by hand is never saved here: it is put away (§0A A16)."""
+        provider, identity, key = move["provider"], move["identity"], None
+        if out.get("rebuilt"):
+            self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
+        else:
+            key = self._sign_in_here(provider, out["record"], later=True)
+        self._end_delivery(move)
+        self._changed()
+        return {"kept": key}
+
+    def _to_itself(self, move, out, row):
+        """The Main Mac's own sign-in of an account it doesn't hold (§6.5, §0A A11). The Mac that has the account is
+        there: it is put away. Nobody has it, that Mac is silent, or it says that its own sign-in is dead: it is taken,
+        as Sign In Again. While the Main Mac can't tell yet, it waits."""
+        provider, identity, me = move["provider"], move["identity"], move["giver"]
+        if row is None or self._holds(row):
+            # The record first, then one transaction that names this move as how the account came to be held here, so
+            # the ledger item knows the Add was decided and a start deletes a `link-out` left of it (§0A A24 point 3).
+            epoch = self.store.next_epoch()
+            key = self._sign_in_here(provider, out["record"], epoch=epoch, later=True)
+            with self._step():
+                self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
+                                       **NEW_HOLDING)
+                self.store.note_move(move["id"], epoch=epoch)
+                self.store.set_move(move["id"], "aborted")
+            self.vault.remove(OUT + move["id"])
+            self._changed()
+            return {"kept": key}
+        link = self.store.account(provider, identity)
+        if link is None:                        # frozen before this link, by 2.3: not the link's to give back
+            return {"move": move["id"], "message": ELSEWHERE}
+        holder = link["holder"]
+        if holder not in (None, me) and link["status"] not in NOBODYS and not self.service.dead(
+                protocol.account_ref(provider, identity)):
+            there, words = self.service.there(holder), {"label": row["label"], "mac": self._name(holder)}
+            if there is None:
+                return {"move": move["id"], "message": HOLDER_SILENT.format(**words)}
+            if there:
+                self._put_away(move["id"], provider, identity, out["record"])
+                self._end_delivery(move)
+                self._changed()
+                return {"move": move["id"], "message": HOLDER_HAS_IT.format(**words)}
+        return {"kept": self._sign_in_again(move, out["record"])}
+
+    def _sign_in_again(self, move, record):
+        """Sign In Again on the Main Mac (§6.5): the record first, with its epoch, while the row is still frozen; then one
+        transaction: owner "v2", held here at next_epoch(), the delivery to itself `aborted`; then the ledger item."""
+        provider, identity, me = move["provider"], move["identity"], move["giver"]
+        key, epoch = self.rows.find(provider, identity)["id"], self.store.next_epoch()
+        with self._record_lock(provider, key):
+            fields, digest, saved = self._fill(key, provider, record, epoch=epoch, signed_in=True)
+            with self._step():
+                self.store.update_account(key, owner="v2", **fields)
+                self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
+                                       **NEW_HOLDING)
+                self.store.note_move(move["id"], epoch=epoch)       # the item names it (§0A A24 point 3)
+                self.store.set_move(move["id"], "aborted")
+            if digest is not None:
+                self.rows.record_generation(key, digest, source="enrollment", health=saved["health"])
+        self.vault.remove(OUT + move["id"])
+        diagnostics.log("link.signed_in", acct=diagnostics.account_ref(key))
+        self._changed()
+        return key
+
+    def _delivering_text(self, provider, identity, record):
+        row = self.rows.find(provider, identity)
+        label = row["label"] if row else self._label(provider, record)
+        main = self._name(self.store.meta("main"))
+        return (DELIVERING if self.service.reachable() else DELIVER_WAITS).format(label=label, main=main)
+
+    # ---- D5: the answer to a delivery (§6.2) ----
+    def _close_delivery(self, move, outcome, reason, epoch):
+        """Only `taken` deletes the sign-in. One made of a sign-in that was put away here (T6) goes back there after any
+        "declined", and that one goes too when the answer says so (`_drop_sent`)."""
+        provider, identity, name = move["provider"], move["identity"], move["id"]
+        out = self._record(OUT + name)
+        rebuilt = bool((out or {}).get("rebuilt"))
+        label = self._label_of(provider, identity, out)
+        if outcome == "took" or reason == "taken" or out is None or out.get("retired"):
+            with self._step():
+                if outcome == "took" and self.store.account(provider, identity) is not None:
+                    self.store.set_account(provider, identity, holder=move["receiver"], status="held",
+                                           epoch=max(epoch or 0, move["epoch"]), **NEW_HOLDING)
+                self.store.set_move(name, "took" if outcome == "took" else "returned", reason=reason)
+        elif reason in DELIVER_AGAIN or rebuilt and reason in REBUILT_AGAIN:
+            self._deliver_again(move, out, reason)
+        elif reason == "held_elsewhere" or rebuilt:
+            self._put_away(name, provider, identity, out["record"], copied=True if rebuilt and provider == CODEX else None)
+            with self._step():
+                self.store.set_move(name, "returned", reason=reason)
+            if reason == "held_elsewhere":
+                self._alert("put_away", label=label, mac=self._holder_name(provider, identity), provider=provider)
+        else:
+            self._adopt_delivery(move, out, reason)
+        move = self.store.move(name)
+        diagnostics.log("link.closed", kind="deliver", move=protocol.short_ref("mv", name), state=move["state"],
+                        reason=reason)
+        self._drop_sent(move)
+        self._changed()
+        if outcome == "took":
+            self._alert("delivered", label=label, main=self._name(move["receiver"]), provider=provider)
+            self.try_again(move["receiver"], provider)              # what works clears the mark (§7.2)
+        elif reason == "unusable" and provider == CLAUDE and not rebuilt and out is not None and not out.get("retired"):
+            self._unusable_there(move, label)       # for Codex the answer is about the sign-in alone (§0A A18)
+        elif reason == "unusable" and out is not None and not out.get("retired"):
+            row = self.rows.find(provider, identity)
+            self._read_soon(row and row["id"])  # its look says whether it is dead (§0A A24 point 2, N71)
+        elif reason == "capacity" and not rebuilt and out is not None:
+            self.engine.notice(FULL_THERE.format(main=self._name(move["receiver"]), count=protocol.BROUGHT_MAX),
+                               "warning")
+
+    def _label_of(self, provider, identity, out):
+        row = self.rows.find(provider, identity)
+        return row["label"] if row else self._label(provider, (out or {}).get("record") or {})
+
+    def _holder_name(self, provider, identity):
+        """The name of the Mac that has the account, as the last deck says."""
+        deck, ref = self.service.deck or {}, protocol.account_ref(provider, identity)
+        holder = next(((one.get("link") or {}).get("holder") for one in deck.get("accounts") or ()
+                       if (one.get("link") or {}).get("ref") == ref), None)
+        return next((mac["name"] for mac in deck.get("macs") or () if mac["mac"] == holder), "Another Mac")
+
+    def _deliver_again(self, move, out, reason):
+        """The same record again (§6.2), as a new move, so never the same id with another key (§0A A12): in `freezing`
+        beside the one that closes, and D4 sends it after `_rest`'s pause. The new `link-out` is there before the old
+        one goes. A newer sign-in of the account that waits already takes its place."""
+        provider, identity = move["provider"], move["identity"]
+        waiting = [one for one in self.store.waiting(provider, identity) if one["kind"] == "deliver"]
+        again = next((one for one in waiting if one["fingerprint"] == move["fingerprint"]), None)
+        if not waiting:
+            name = os.urandom(16).hex()
+            self.store.add_move(name, kind="deliver", provider=provider, identity=identity, giver=move["giver"],
+                                receiver=move["receiver"], epoch=self.store.next_epoch(), side="giver",
+                                state="freezing", main_id=move["main_id"], fingerprint=move["fingerprint"])
+            again = self.store.move(name)
+        if again is not None and not self.vault.path(OUT + again["id"]).exists():
+            self._seal_delivery(again, out["record"], rebuilt=out.get("rebuilt"))
+        with self._step():
+            self.store.set_move(move["id"], "returned", reason=reason)
+
+    def _adopt_delivery(self, move, out, reason):
+        """A declined delivery that this Mac keeps as an account it holds (`adopted`, §6.2), as `adopt` keeps a login
+        (§7.4): the record first, while the row is frozen (a new one is made so); then one transaction: owner "v2", the
+        link row `adopted` here at next_epoch(), the move `returned`. If this Mac holds the account by now, it goes in as
+        Sign In Again puts one."""
+        provider, identity, name = move["provider"], move["identity"], move["id"]
+        record, row = out["record"], self.rows.find(provider, identity)
+        if self._holds(row):
+            with self._deliver_lock(provider):
+                self._sign_in_here(provider, record, later=True)
+            with self._step():
+                self.store.set_move(name, "returned", reason=reason)
+            return
+        if row is None:
+            says = codex.Codex.identity(record) if provider == CODEX else {**record, "org": record.get("organizationUuid")}
+            key = self.rows.save_account(provider, identity, self._label(provider, record), owner="moved",
+                                         **{part: says.get(part) or "" for part in ("email", "plan", "org")})
+        else:
+            key = row["id"]
+        epoch = self.store.next_epoch()
+        with self._account(key), self._record_lock(provider, key):
+            fields, digest, saved = self._fill(key, provider, record, epoch=epoch, signed_in=True)
+            with self._step():
+                self.store.update_account(key, owner="v2", **fields)
+                self.store.set_account(provider, identity, main_id=move["main_id"], holder=move["giver"],
+                                       status="adopted", epoch=epoch, **NEW_HOLDING)
+                self.store.set_move(name, "returned", reason=reason)
+            if digest is not None:
+                self.rows.record_generation(key, digest, source="enrollment", health=saved["health"])
+
+    def _unusable_there(self, move, label):
+        """The Main Mac refused a sign-in made here: sign-ins of this app don't work there, and none goes by itself
+        until the owner says Try Again (§6.2, §7.2)."""
+        provider, main = move["provider"], move["receiver"]
+        marks = (self.store.peer(main) or {"info": {}})["info"].get("unusable") or {}
+        if provider not in marks:
+            self.store.note_peer(main, unusable={**marks, provider: self.engine.clock()})
+            row = self.rows.find(provider, move["identity"])
+            self._alert("unusable", account=row and row["id"], giver=self.service.name(), mac=self._name(main),
+                               label=label, provider=provider)
 
     def retire(self, provider: str, identity: str) -> dict:
         """Puts a Linked Mac's own sign-in away without sending it, for RETIRED_DAYS (§6.14): {"move": <id>}, a move of

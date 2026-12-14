@@ -138,6 +138,8 @@ CODE_TRIES = 5                   # wrong codes before the invite is burned
 MAX_LINKED = 8                   # Linked Macs per Main Mac
 MAX_OTKS = 4                     # one-time receive keys a Mac keeps
 MOVES_MAX = 16                   # moves of one Mac on their way to another; each id is a row kept for DECIDED_DAYS
+BROUGHT_MAX = 16                 # accounts one Linked Mac brought that may wait for the owner (§0A A18 point 1 i)...
+BROUGHT_WINDOW = 86400.0         # ... or, with link_accept_new off, that may come from it in this time
 ADOPTED_ROWS_MAX = 32            # accounts a Linked Mac's own sign-ins may add on the Main Mac (§7.4)
 SEQ_BLOCK = 1_000_000            # note sequence numbers reserved at a time (§4.3)
 # No honest Mac says more, so a note that does is dropped (§4.3), and one hostile note can't use up this Mac's numbers:

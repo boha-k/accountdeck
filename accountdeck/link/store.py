@@ -447,15 +447,17 @@ class LinkStore:
                          None if state in protocol.OPEN_STATES else now))
             return True
 
-    def note_move(self, move_id, *, fingerprint=None, spent=None, otk=None):
+    def note_move(self, move_id, *, fingerprint=None, spent=None, otk=None, epoch=None):
         """Writes what becomes known of an open move on its way: the sign-in that sealing fresh made (§6.3), the key it
-        is sealed to, and in `spent` (one or a list) what was used up, beside what is there already. Nothing else
-        changes, not even `updated`, which says how long the move has been in its state. Returns the move."""
+        is sealed to, in `spent` (one or a list) what was used up, beside what is there already, and the epoch that the
+        Main Mac gives a delivery it takes, which its answer tells (§6.5), or its own Add once decided, which the ledger
+        item then names (§0A A24 point 3). Nothing else changes, not even `updated`, which says how long the move has
+        been in its state. Returns the move."""
         with self.transaction():
             move = self.move(move_id)
             if move is None or move["closed"] is not None:
                 raise ValueError("No such open move")
-            fields = {"fingerprint": fingerprint, "otk": otk,
+            fields = {"fingerprint": fingerprint, "otk": otk, "epoch": epoch,
                       "spent": list(dict.fromkeys([*move["spent"], *_spent(spent)])) if spent else None}
             fields = {name: value for name, value in fields.items() if value is not None}
             if fields:

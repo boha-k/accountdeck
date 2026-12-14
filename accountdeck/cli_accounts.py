@@ -9,7 +9,7 @@ import uuid
 
 from . import diagnostics, intel
 from .cli_locks import credential_locks
-from .core import DeckError, OwnerLock, is_frozen
+from .core import DeckError, OwnerLock, is_frozen, placing_link
 from .link.protocol import MOVE_RETRIES, MOVE_TIMEOUT, PROVEN_FOR
 from .providers.claude_cli import expires, fingerprint, login_end, object_file, oauth, plan_of, profile
 from .platform.facts_mac import remove_work_directory
@@ -148,6 +148,7 @@ class CLIAccounts:
         # unanswered question may be asked again. `.claude.json` names the account separately from
         # the token and can lag it, so the provider is asked once per new token.
         self.owners, self.owner_retry = {}, {}
+        self.emails = {}             # fingerprint -> the e-mail Claude named with the accountUuid (`owner_email`)
         self._deferred = None        # (fingerprint, reason) of the capture deferral last logged
         # The token endpoint's silence (`_refresh`): no renewal is sent before `until`; `count` silences in a row.
         self.quiet = {"until": 0.0, "count": 0}
@@ -273,17 +274,25 @@ class CLIAccounts:
         if self.clock() < self.owner_retry.get(fp, 0):
             return None
         try:
-            found = self.adapter.resolve_account(credentials, timeout=5).get("accountUuid")
+            named = self.adapter.resolve_account(credentials, timeout=5)
         except DeckError:
-            found = None
+            named = {}
+        found = named.get("accountUuid")
         if not isinstance(found, str) or not found:
             self.owner_retry[fp] = self.clock() + 60
             return None
         if len(self.owners) >= 64:
             self.owners.clear()
+            self.emails.clear()
         self.owners[fp] = found
+        self.emails[fp] = named.get("emailAddress") or None
         self.owner_retry.pop(fp, None)
         return found
+
+    def owner_email(self, credentials):
+        """The e-mail Claude named when `owner` asked about this token, or None: whose account it is by the provider's
+        word, not by a record's (SPEC §0A A21)."""
+        return self.emails.get(fingerprint(credentials))
 
     def confirm(self, key, saved, *, active):
         """False when the login filed under this account belongs to another one. An inactive account
@@ -410,6 +419,13 @@ class CLIAccounts:
         current = self.vault.get(key)
         if current.get("fingerprint") == fp and current.get("verified") != fp:
             current["verified"] = fp
+            email = self.emails.get(fp)
+            if email and not current.get("email"):     # one another Mac brought learns it from Claude (SPEC §0A A21)
+                account = current.get("oauthAccount")
+                current["email"] = email
+                if isinstance(account, dict):
+                    current["oauthAccount"] = {**account, "emailAddress": email}
+                self.store.update(key, email=email)
             self.vault.put(key, current, generation=False)
 
     def _drop_foreign(self, key, fp):
@@ -1333,24 +1349,30 @@ class CLIAccounts:
             # clean-up fails and this runs again, the account may have a newer login by then.
             if found and found["fingerprint"] == session.get("saved"):
                 self.phase = {"phase": "saved", "email": found["email"], "message": f"Saved {found['email']}."}
-            elif found and self.moving(found["identity"]):
-                self.phase = {"phase": "waiting_exit", "email": found["email"], "message": ON_THE_MOVE}
-                self.engine.bump()
-                return
             elif found:
                 duplicate = self.store.find("claude_cli", found["identity"]) is not None
                 # Asked while its access token is fresh: expired and never confirmed, it could never go in.
                 if self.owner(found["credentials"]) == found["identity"]:
                     found["verified"] = found["fingerprint"]
-                key = self.save(found, source="enrollment")
-                session.update(saved=found["fingerprint"], identity=found["identity"])
-                self.vault.put("cli-enrollment", {**self.vault.get("cli-enrollment"), "saved": found["fingerprint"],
-                                                  "identity": found["identity"]}, generation=False)
-                message = "Already saved — its login was refreshed" if duplicate else f"Saved {found['email']}."
-                for alert in self.store.alerts():     # a sign-in answers what asked for it: read on, it is a false alarm
-                    if alert["kind"] == "credential_expired" and alert["account"] == key:
-                        self.store.update_alert(alert["id"], dismissed=True)
-                self.engine.scheduler.request(key, self.clock())
+
+                def stored():               # once it is stored (saved, or sealed for the link): then only clean up
+                    session.update(saved=found["fingerprint"], identity=found["identity"])
+                    self.vault.put("cli-enrollment", {**self.vault.get("cli-enrollment"), "saved": found["fingerprint"],
+                                                      "identity": found["identity"]}, generation=False)
+                link = placing_link(getattr(self.engine, "link", None))
+                if link is None:
+                    answer = {"kept": self.save(found, source="enrollment")}
+                    stored()
+                else:                       # here, to the Main Mac, or put away: the link decides (SPEC §6.5)
+                    answer = link.deliver("claude_cli", found, discard=stored)
+                key = answer.get("kept")
+                message = answer.get("message") or (
+                    "Already saved — its login was refreshed" if duplicate else f"Saved {found['email']}.")
+                if key:
+                    for alert in self.store.alerts():     # a sign-in answers what asked for it: a false alarm
+                        if alert["kind"] == "credential_expired" and alert["account"] == key:
+                            self.store.update_alert(alert["id"], dismissed=True)
+                    self.engine.scheduler.request(key, self.clock())
                 self.phase = {"phase": "saved", "email": found["email"], "message": message}
             elif not session["cancel"]:
                 self.phase = {"phase": "failed", "message": "The terminal closed before a complete login was saved. Try adding the account again."}

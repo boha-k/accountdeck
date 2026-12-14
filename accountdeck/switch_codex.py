@@ -12,7 +12,7 @@ import uuid
 
 from .cli_accounts import ON_THE_MOVE
 from .rules import plan_current, plan_target
-from .core import DeckError, FileTransaction, is_frozen
+from .core import DeckError, FileTransaction, is_frozen, placing_link
 from .diagnostics import Manifest, log
 from .operations import Operation
 from .platform import facts_mac
@@ -307,11 +307,10 @@ def dispatch(engine, name, body):
             flow = (engine.login or {}).get("_flow")
             if flow is None:
                 raise DeckError("No Codex sign-in is waiting.", "invalid")
-            if name == "finish-login":
-                flow.save()
+            said = flow.save() if name == "finish-login" else None
             flow.close()
             engine.login = None
-            return "Codex account saved." if name == "finish-login" else "Sign-in cancelled."
+            return said or ("Codex account saved." if name == "finish-login" else "Sign-in cancelled.")
         return submit(ctx, claimed, QuickOp(name, login_action, provider="codex", message="Updating the Codex sign-in…",
                                            step=("login", "Codex sign-in")))
     if name in ("switch", "capture"):
@@ -379,15 +378,24 @@ class Enrollment:
             raise
 
     def save(self):
+        """Stores the sign-in made in the helper's home, once. Its helper ends first, so the file read here is final.
+        On a linked Mac the link places it (SPEC §6.5); what its window says then is returned, else None."""
         if self.saved is not None:
-            return
+            return None
+        if self.rpc is not None:
+            self.rpc.close()
         profile = self.adapter.current()
         info = self.adapter.identity(profile)
+        link = placing_link(getattr(self.ctx.engine, "link", None))
+        if link is not None:
+            answer = link.deliver("codex", profile, discard=lambda: setattr(self, "saved", info["identity"]))
+            return answer.get("message")
         row = self.ctx.engine.store.find("codex", info["identity"])
         if row is not None and moving(self.ctx.engine, row["id"]):
             raise DeckError(ON_THE_MOVE, "busy")
         self.ctx.accounts.save("codex", profile, info, source="login", owner="v2")
         self.saved = info["identity"]
+        return None
 
     def close(self):
         if self.closed:

@@ -397,6 +397,15 @@ def is_frozen(row, store=None):
     return bool(row) and row.get("owner") in FROZEN_OWNERS
 
 
+def placing_link(link):
+    """`link`, an engine's LinkService or None, when a sign-in made on this Mac is the link's to place (SPEC §6.5): on a
+    Mac that is linked, Main or Linked, whose moves are set up to place it (Moves.__init__ says so; a stand-in of the
+    tests that has none of their state doesn't). None otherwise: the sign-in is saved as 2.3 did."""
+    if not getattr(getattr(link, "moves", None), "places", False):
+        return None
+    return link if link.store.role() != "standalone" else None
+
+
 class FrozenAccountError(DeckError):
     """Refuses to use or save the sign-in of an account another computer owns (code `read_only`)."""
 
