@@ -1,248 +1,266 @@
-/* AccountDeck 2 — what the page knows about Claude Code (terminal) accounts, without any DOM:
- * which ones are listed, which is in use, which are blocked or frozen, sort orders, the limits a row
- * shows, the limit that binds, logins about to end, usage credits, the Fable 5.1 board and auto-switch's
- * next pick. */
+/* AccountDeck 2 — what the card, the rows and the detail share about one account: its name, which opens the detail, the
+ * words beside its limits, the chip of its limit resets, its one button and its ⋯ menu.
+ * A button that opens somebody else's sheet runs a command by its name (AD.app.run). */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
+  const { el, icon, button, maskEmail } = AD.dom;
+  const { t } = AD;
 
-  const FABLE = /^Fable/i;
-  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-  const order = (a) => (isNum(a.sort_order) ? a.sort_order : 0);
-  const signatures = new WeakMap();
-
-  /** The terminal accounts of a state. */
-  function terminals(state) {
-    return ((state && state.accounts) || []).filter((a) => a.provider === 'claude_cli');
-  }
-
-  /** The terminal provider block, or null when this build has none. */
-  function provider(state) {
-    return (state && state.providers && state.providers.claude_cli) || null;
-  }
-
-  /** Auto-switch's block ({enabled, threshold, next_up, hold, last, previews, …}); {} when absent. */
-  function autoswitch(state) {
-    const block = provider(state);
-    return (block && block.autoswitch) || {};
-  }
-
-  /** "used" or "left": what the numbers and bars show. */
-  function display(state) {
-    return state && state.settings && state.settings.usage_display === 'left' ? 'left' : 'used';
-  }
-
-  function active(state) {
-    return terminals(state).find((a) => a.active) || null;
-  }
-
-  /** Accounts the Mac lists but cannot use: moved away, or still signed in on the PC. */
-  function frozen(account) {
-    return account.owner === 'moved' || account.owner === 'on_pc';
-  }
-
-  function ownerLabel(account) {
-    return account.owner === 'moved' ? 'Moved to Mac' : 'Still on the PC';
-  }
-
-  function needsSignin(account) {
-    const kind = (account.headline || {}).kind;
-    return account.state === 'needs_signin' || account.health === 'needs_signin' || kind === 'signin';
-  }
-
-  /** Claude put it on hold: never switched to, and signing in again does not help. */
-  function onHold(account) {
-    return account.health === 'on_hold';
-  }
-
-  /** Out of quota, signed out, on hold or frozen: nothing to do with it until it is back. */
-  function blocked(account) {
-    const kind = (account.headline || {}).kind;
-    return frozen(account) || needsSignin(account) || onHold(account) || account.state === 'limited' || kind === 'out';
-  }
-
-  // ---- Fable 5.1 ----------------------------------------------------------------------------------
-
-  /** The Fable 5.1 weekly limit: a model window whose model starts with "Fable" (never matched by label). */
-  function isFable(win) {
-    return !!win && win.kind === 'model' && FABLE.test(String(win.model || ''));
-  }
-
-  function fableWindow(account) {
-    return ((account && account.windows) || []).find(isFable) || null;
-  }
-
-  /** The Fable 5.1 room of every usable terminal account at nowMs: [{id, label, account, win, d}],
-   * most room first (unknown readings last, saved order on ties). */
-  function fableBoard(accounts, nowMs) {
-    const rows = [];
-    for (const account of accounts || []) {
-      if (account.provider !== 'claude_cli' || blocked(account)) continue;
-      const win = fableWindow(account);
-      if (!win) continue;
-      rows.push({ id: account.id, label: account.label, account, win, d: AD.model.deriveWindow(win, account, nowMs) });
-    }
-    const room = (r) => (r.d.left === null ? -1 : r.d.left);
-    rows.sort((a, b) => room(b) - room(a) || order(a.account) - order(b.account));
-    return rows;
-  }
-
-  /** The leader's id, or null on a tie or without readings. */
-  function fableLeader(rows) {
-    const [first, second] = rows;
-    if (!first || first.d.left === null) return null;
-    if (second && second.d.left !== null && Math.round(second.d.left) === Math.round(first.d.left)) return null;
-    return first.id;
-  }
-
-  // ---- Limits -------------------------------------------------------------------------------------
-
-  /** The 5-hour window, or null: Claude has reported none since 2026-10-31. */
-  function sessionWindow(account) {
-    return ((account && account.windows) || []).find((w) => w.kind === 'session' && !w.model) || null;
-  }
-
-  /** Whether the accounts table shows a 5-hour column: some account whose row shows limits (not frozen,
-   * not signed out) reports a 5-hour window. */
-  function showsSession(accounts) {
-    return (accounts || []).some((a) => !frozen(a) && !needsSignin(a) && !!sessionWindow(a));
-  }
-
-  /** The limits a row shows: 5-hour (when reported), weekly, Fable 5.1 weekly (a placeholder when the
-   * account has no Fable reading, so the columns line up), then any other model limit that binds and any
-   * other meter that holds the terminals (`gates`: a new kind of limit, under the server's own label), both
-   * marked extra. With `session` (the table shows a 5-hour column), a missing 5-hour window gets a placeholder
-   * too, which says the account has none. */
-  function limits(account, session) {
-    const windows = account.windows || [];
-    if (account.provider !== 'claude_cli') return windows;          // Codex and Claude Desktop: as the service gives them
-    const main = windows.filter((w) => !w.model);
-    if (session && !sessionWindow(account)) {
-      main.unshift({ id: 'session-missing', kind: 'session', label: '5-hour', placeholder: true });
-    }
-    const fable = fableWindow(account)
-      || { id: 'fable-missing', kind: 'model', model: 'Fable', label: AD.format.STRINGS.overview.fableFallback, placeholder: true };
-    const others = windows.filter((w) => w.model && w.binding && !isFable(w))
-      .concat((account.other_windows || []).filter((w) => w.gates)).map((w) => Object.assign({ extra: true }, w));
-    return main.concat([fable], others);
-  }
-
-  // ---- Logins and money -------------------------------------------------------------------------
-
-  const LOGIN_SOON = 7 * 86400;        // alerts.LOGIN_SOON: a login's end is shown from a week before it
-  const LOGIN_LAST = 86400;            // ... and stands out on its last day
-
-  /** A terminal login whose end matters at nowMs, by alerts.signin_due's rule: {state: 'soon' | 'ended', ends,
-   * last} (last: under a day to go), else null. Not for an account left out, on hold or owned elsewhere (the
-   * user's choice, or signing in again does not help), nor one that needs sign-in (it says so already). */
-  function loginDue(account, nowMs) {
-    if (!account || account.provider !== 'claude_cli' || account.saved === false || account.excluded || onHold(account)
-        || frozen(account) || needsSignin(account) || !isNum(account.login_ends_at)) return null;
-    const left = account.login_ends_at - nowMs / 1000;
-    if (left > LOGIN_SOON) return null;
-    return { state: left <= 0 ? 'ended' : 'soon', ends: account.login_ends_at, last: left <= LOGIN_LAST };
-  }
-
-  /** The service's sign-ins due ([{id, label, ends_at, state}], most urgent first); [] when none. */
-  function signinDue(state) {
-    const block = provider(state);
-    return (block && Array.isArray(block.signin_due) ? block.signin_due : []).filter((row) => row && row.id);
-  }
-
-  /** A Claude account's "Usage credits" row (usage._claude_credits), or null. */
-  function usageCredit(account) {
-    if (!account || (account.provider !== 'claude_cli' && account.provider !== 'claude')) return null;
-    return (account.credits || []).find((c) => c && c.label === 'Usage credits') || null;
-  }
-
-  /** The column labels of the accounts table, from the accounts that have each limit: always 5-hour, weekly
-   * and Fable 5.1 weekly (the overview's total relies on that order); the table drops the first unless
-   * showsSession(). */
-  function columns(accounts) {
-    const labels = ['5-hour', 'Weekly', AD.format.STRINGS.overview.fableFallback];
-    const kinds = ['session', 'weekly'];
-    for (const account of accounts) {
-      for (const [index, kind] of kinds.entries()) {
-        const win = (account.windows || []).find((w) => w.kind === kind && !w.model);
-        if (win && win.label) labels[index] = win.label;
-      }
-      const fable = fableWindow(account);
-      if (fable && fable.label) labels[2] = fable.label;
-    }
-    return labels;
-  }
-
-  /** The limit that holds the account back at nowMs: the one the service marks binding, else the one
-   * with the least left. {win, d} or null without a reading. */
-  function binding(account, nowMs) {
-    const shown = (account.windows || []).map((win) => ({ win, d: AD.model.deriveWindow(win, account, nowMs) }))
-      .filter((item) => item.d.used !== null);
-    if (!shown.length) return null;
-    return shown.find((item) => item.d.binding) || shown.reduce((low, item) => (item.d.left < low.d.left ? item : low));
-  }
-
-  // ---- Order --------------------------------------------------------------------------------------
-
-  /** Percent left in one window at nowMs: 100 for a window not started yet, null when unknown. */
-  function leftOf(win, account, nowMs) {
-    if (!win) return null;
-    const d = AD.model.deriveWindow(win, account, nowMs);
-    return d.state === 'not_started' ? 100 : d.left;
-  }
-
-  const SORTS = ['room', 'fable', 'weekly', 'session', 'reset', 'manual'];
-
-  /** Terminal rows in `mode` (one of SORTS): usable accounts first, unknown readings after known
-   * ones, saved order on ties. "Most room left" ranks by the tightest of 5-hour, weekly and Fable 5.1. */
-  function sorted(list, mode, nowMs) {
-    const win = (a, kind) => (a.windows || []).find((w) => w.kind === kind);
-    const key = {
-      room: (a) => {
-        const values = [win(a, 'session'), win(a, 'weekly'), fableWindow(a)].map((w) => leftOf(w, a, nowMs)).filter((v) => v !== null);
-        return values.length ? Math.min(...values) : null;
-      },
-      fable: (a) => leftOf(fableWindow(a), a, nowMs),
-      weekly: (a) => leftOf(win(a, 'weekly'), a, nowMs),
-      session: (a) => leftOf(win(a, 'session'), a, nowMs),
-      reset: (a) => { const w = win(a, 'weekly'); return w && isNum(w.reset) ? -w.reset : null; },
-    }[mode];
-    if (!key) return list.slice().sort((a, b) => blocked(a) - blocked(b) || order(a) - order(b));
-    const rank = (a) => { const v = key(a); return v === null ? -Infinity : v; };
-    return list.slice().sort((a, b) => blocked(a) - blocked(b) || rank(b) - rank(a) || order(a) - order(b));
-  }
-
-  // ---- Auto-switch --------------------------------------------------------------------------------
-
-  /** The id of the account auto-switch would move the terminals to next, or null. */
-  function nextUp(state) {
-    const auto = autoswitch(state);
-    if (!auto.enabled) return null;
-    const row = (auto.next_up || []).find((r) => !r.skip);
-    return row ? row.id : null;
-  }
-
-  /** The service's "most room right now" terminal pick (auto-switch off), or null. */
-  function bestPick(state) {
-    const best = state && state.now_band && state.now_band.best && state.now_band.best.claude_cli;
-    if (!best || !best.account || best.state !== 'ok') return null;
-    const account = terminals(state).find((a) => a.id === best.account);
-    if (!account || account.active || account.excluded || blocked(account)) return null;
-    return { account, headroom: isNum(best.headroom) ? best.headroom : null };
-  }
-
-  /** A stable text signature of an account object (cached: a state's objects never change). */
-  function signature(account) {
-    let sig = signatures.get(account);
-    if (sig === undefined) {
-      sig = JSON.stringify(account);
-      signatures.set(account, sig);
-    }
-    return sig;
-  }
-
-  AD.accounts = {
-    terminals, provider, autoswitch, display, active, frozen, ownerLabel, needsSignin, onHold, blocked,
-    isFable, fableWindow, fableBoard, fableLeader, sessionWindow, showsSession, limits, loginDue, signinDue, usageCredit,
-    columns, binding, SORTS, sorted, nextUp, bestPick, signature,
+  // WORDS FOR THE COPY DECK: what copy.js has no text for yet, by the section they belong in. Used by the files of the
+  // cards, the list and Needs you. They move to copy.js; then this object goes.
+  const WORDS = {
+    hero: { locked: 'locked by Claude' },
+    row: {
+      soon: 'in {countdown}', today: 'today', locked: 'locked', lockedBy: 'Locked by Claude', off: 'not available', amount: 'left',
+      noLimitHelpCodex: 'OpenAI gives this account no 5-hour limit. Only its weekly limit applies.',
+      importing: 'Open Claude Desktop once on this Mac to finish importing this account.',
+      incomplete: 'Its sign-in is incomplete', missing: 'Its saved sign-in is missing',
+      onPC: 'Still on the PC', moved: 'Moved to Mac',
+      resetsOn: '{resets} on {label}',
+      terminals: 'terminals', terminalsOn: '{mac}’s terminals', appOn: '{app} on {mac}',
+    },
+    detail: {
+      times: '{title} ×{n}', refills: 'Refills {what}.', never: 'It doesn’t expire.',
+      spent: '{used} of {limit} this month', spentOpen: '{used} this month', extraOn: 'On',
+      extraHelp: 'Past a limit, Claude keeps working at API prices and charges this account.',
+    },
+    card: { onHold: '{label} · on hold' },
+    // The tab's title, the browser's notifications, and VoiceOver.
+    tab: { out: '{n} out', incident: 'Incident', more: '{message} (+{n} more)' },
+    heard: {
+      soon: '{label}’s {window} limit resets in {countdown}', resetting: '{label}’s {window} limit is resetting',
+      refilled: '{label}’s {window} limit refilled',
+    },
+    needs: {
+      at: 'at {clock}', and: '{names} and {last}', more: '{names} and {n} more',
+      allOutOne: 'That’s in {countdown}. {resets} has a limit reset.',
+      stoppedOneWait: '{name} needs you to type continue once a limit refills.',
+      importOne: '1 account came from your PC', importOneDetail: '1 needs a look before it can be used.',
+      removedTitle: 'This Mac was removed from the link',
+      copiedTitle: 'This AccountDeck was copied from {mac}',
+      copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
+      useHere: 'Use Them Here…',
+      claimedTitle: '{mac} says it has {names}',
+      claimedOne: '{main} put its own sign-in for it away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and it comes back.',
+      claimedMany: '{main} put its own sign-ins for them away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and they come back.',
+    },
   };
+
+  const NEAR = 6 * 3600;                       // a reset this near is a countdown, a later one a clock time
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const LENT = new Set(['other', 'moving', 'unknown']);  // places (accounts[].place) that leave this Mac without the sign-in
+
+  // ---- Words ------------------------------------------------------------------------------------------
+
+  const label = (account) => maskEmail(account.label);
+
+  /** When something comes, in a few words: "in 40m" when it is near, else "Thu 09:00". Empty when it isn't known or over. */
+  function when(at, ctx) {
+    const left = at === null || at === undefined ? 0 : ctx.until(at);
+    return left <= 0 ? '' : left <= NEAR ? t(WORDS.row.soon, { countdown: AD.countdown(left) }) : AD.clock(at);
+  }
+
+  /** The day something ends: "Tue", and "today" on the day itself. */
+  function day(at, ctx) {
+    const then = new Date(at * 1000);
+    return then.toDateString() === new Date(ctx.now).toDateString() ? WORDS.row.today : DAYS[then.getDay()];
+  }
+
+  /** What stands beside a limit's number: when it resets, or why there is none. `place`: 'row' has room for two or three
+   * words, the 'card' and the 'detail' for a few more. */
+  function timing(limit, ctx, place) {
+    const [H, R, D] = [AD.copy.hero, AD.copy.row, AD.copy.detail];
+    const inRow = place === 'row';
+    const said = {
+      not_started: () => (inRow ? R.notStarted : H.notStarted),
+      resetting: () => R.resetting,
+      expected: () => R.refillExpected,
+      refilled: () => t(inRow ? R.refilled : H.refilled, { clock: AD.clock(limit.at) }),
+      unknown: () => (place === 'card' ? H.noReading : R.noReading),
+      locked: () => (inRow ? WORDS.row.locked : WORDS.hero.locked),
+      none: () => R.noLimit,
+      off: () => WORDS.row.off,
+    }[limit.state];
+    if (said) return said();
+    const soon = when(limit.reset, ctx);
+    if (!soon) return '';
+    if (inRow) return soon;
+    if (place === 'card') return t(limit.state === 'out' ? H.back : H.resets, { when: soon });
+    const clock = AD.clock(limit.reset);
+    return t(D.resetWhen, { when: soon === clock ? clock : `${clock} (${soon})` });
+  }
+
+  /** What a limit's bar is called and reads out: "5-hour limit", "62% left, resets in 40m". */
+  function spoken(limit, ctx, place) {
+    const unit = ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left;
+    const number = limit.left === null ? '' : `${AD.model.shown(limit.left, ctx)}% ${unit}`;
+    return { label: t(AD.copy.windows.gauge, { window: limit.name }), text: [number, timing(limit, ctx, place)].filter(Boolean).join(', ') };
+  }
+
+  /** What a switch changes, for VoiceOver: "terminals", "Mac Studio’s terminals", "Codex on Mac Studio". */
+  function target(account, ctx) {
+    const W = WORDS.row;
+    const app = AD.copy.app[account.provider];
+    if (account.provider === 'claude_cli') return ctx.linked ? t(W.terminalsOn, { mac: ctx.mac.name }) : W.terminals;
+    return ctx.linked ? t(W.appOn, { app, mac: ctx.mac.name }) : app;
+  }
+
+  // ---- Where it can be done ---------------------------------------------------------------------------
+
+  /** A Linked Mac's own view of an app whose accounts are the Main Mac's: what the deck's owner does isn't done here. */
+  const borrowed = (account, ctx) => ctx.own && AD.model.SHARED.has(account.provider);
+
+  /** Off, and why, for what is made in an app on the Mac you look at: "Do this on Mac Studio.". Null when it can be done. */
+  const onlyThere = (provider, ctx) => (ctx.away && !AD.model.SHARED.has(provider) ? t(AD.copy.picker.doThere, { mac: ctx.mac.name }) : null);
+
+  /** Why this Mac has no Switch for an account, when neither its place, its sign-in nor a hold says it already:
+   * {text, signIn: signing in again mends it}, or null. */
+  function obstacle(account, ctx) {
+    const W = WORDS.row;
+    if (account.active || account.saved === false || account.switchable || account.health === 'on_hold' || AD.model.signedOut(account, ctx)) return null;
+    if (borrowed(account, ctx)) return account.lend_block ? { text: account.lend_block } : null;
+    if (account.owner === 'on_pc') return { text: W.onPC };
+    if (LENT.has(account.place)) return null;                         // place_text says it
+    if (account.owner === 'moved') return { text: W.moved };
+    if (importing(account, ctx)) return { text: W.importing };
+    return { text: account.provider === 'antigravity' ? W.missing : W.incomplete, signIn: true };
+  }
+
+  // Claude Desktop turns the PC's sign-ins into its own when it is opened; until then there is nothing to do with one.
+  function importing(account, ctx) {
+    const waiting = ((ctx.state.move_import || {}).deferred || {}).count || 0;
+    return waiting > 0 && account.provider === 'claude' && account.imported_from === 'pc' && account.saved !== false && !account.switchable && !account.active;
+  }
+
+  // ---- The detail: one account's at a time --------------------------------------------------------------
+
+  let opened = null;                           // {id, view}: the account whose detail is open, and where
+
+  // Another app, another Mac: its detail is closed there.
+  const viewOf = (ctx) => `${ctx.mac.ref} ${ctx.app}`;
+  const isOpen = (account, ctx) => !!opened && opened.id === account.id && opened.view === viewOf(ctx);
+
+  function toggle(account, ctx) {
+    opened = isOpen(account, ctx) ? null : { id: account.id, view: viewOf(ctx) };
+    AD.app.draw();
+  }
+
+  /** The account's name: a click opens and closes its detail. The same button on the card and in a row, so it keeps the
+   * focus when the account moves from one to the other. */
+  function nameButton(account, ctx, className) {
+    const open = isOpen(account, ctx);
+    const name = label(account);
+    return el('button', {
+      type: 'button', class: className, 'aria-expanded': String(open), 'aria-controls': open ? 'detail' : null,
+      'aria-label': `${name}, ${t(AD.copy.row.details, { label: name })}`, dataset: { keep: `name ${account.id}` },
+      // Safari gives a clicked button no focus; the arrow keys go on from here.
+      on: { click: (event) => { event.currentTarget.focus(); toggle(account, ctx); } },
+    }, el('span', { class: 'name', title: name }, name), icon('chevron', { small: true, className: 'name__chevron' }));
+  }
+
+  // ---- What can be done with it --------------------------------------------------------------------------
+
+  /** Its limit resets: {count, usable: one can be used now, doubt: one may have been used and the count isn't sure}. */
+  function resetsOf(account, ctx) {
+    const { available = 0, can_use: able = false, doubt = null } = account.resets || {};
+    return { count: borrowed(account, ctx) || AD.model.signedOut(account, ctx) ? 0 : available || 0, usable: able && !doubt, doubt };
+  }
+
+  /** ↻ 2: the limit resets it holds. Opens the sheet to use one; when none can be used, the detail, which says why. */
+  function chip(account, ctx) {
+    const R = AD.copy.row;
+    const { count, usable, doubt } = resetsOf(account, ctx);
+    if (!count || doubt) return null;
+    const resets = t(count === 1 ? R.resets : R.resetsMany, { n: count });
+    const { provider, id } = account;
+    return el('button', {
+      type: 'button', class: 'chip num', title: resets, 'aria-label': t(WORDS.row.resetsOn, { resets, label: label(account) }), disabled: ctx.off,
+      on: { click: () => (usable ? AD.app.run('use-reset', { provider, ids: [id] }) : toggle(account, ctx)) },
+    }, icon('reset', { small: true }), String(count));
+  }
+
+  const switchTo = (account, ctx) => AD.app.run(AD.model.way(account, ctx), { provider: account.provider, id: account.id });
+  const signIn = (account) => AD.app.run('renew', { provider: account.provider, ids: [account.id] });
+  const save = (account) => AD.app.run('save', { provider: account.provider, id: account.id });
+
+  // Switching here needs the Main Mac's sign-in.
+  const cut = (account, ctx) => ctx.off || (borrowed(account, ctx) && ctx.linkDown);
+
+  /** A row's one button, the next sensible step: Save, Sign In… or Switch; null when there is none. */
+  function act(account, ctx) {
+    const R = AD.copy.row;
+    const name = label(account);
+    if (ctx.readOnly) return null;
+    if (account.saved === false) return button(R.save, () => save(account), { disabled: ctx.off });
+    const signedOut = AD.model.signedOut(account, ctx);
+    if (signedOut || (obstacle(account, ctx) || {}).signIn) {
+      if (borrowed(account, ctx)) return null;                        // renewed where the deck is kept: the picker marks that Mac
+      const there = onlyThere(account.provider, ctx);
+      return button(R.signIn, () => signIn(account), { disabled: ctx.off || !!there, title: there, label: t(R.signInSay, { label: name }) });
+    }
+    if (!AD.model.way(account, ctx)) return null;
+    return button(R.switch, () => switchTo(account, ctx), { disabled: cut(account, ctx), label: t(R.switchSay, { what: target(account, ctx), label: name }) });
+  }
+
+  const copyEmail = (account) => navigator.clipboard.writeText(account.email)
+    .then(() => AD.toast(t(AD.copy.toast.copied, { what: maskEmail(account.email) }), 'good'));
+
+  /** What the menu and the detail both offer, as menu lines: Rename…, Leave Out of Auto-Switch, Remove…; null for what this
+   * account doesn't have. */
+  function deckActions(account, ctx) {
+    const M = AD.copy.menu;
+    const { provider, id } = account;
+    return {
+      rename: { text: M.rename, disabled: ctx.off, run: () => AD.app.run('rename', { provider, id }) },
+      leaveOut: provider !== 'claude_cli' ? null
+        : { text: account.excluded ? M.letUse : M.leaveOut, disabled: ctx.off, run: () => ctx.action('cli-exclude', { id, excluded: !account.excluded }) },
+      remove: {
+        text: account.active ? M.removeInUse : account.place === 'other' ? M.removeLent : M.remove, destructive: true,
+        disabled: ctx.off || !!account.active || LENT.has(account.place), run: () => AD.app.run('remove', { provider, id }),
+      },
+    };
+  }
+
+  /** What the link adds to an account, E4's menu lines: [what is done with it here, what is about the deck it is in]. A '-'
+   * in the list stands between the two. */
+  function linkEntries(account, ctx) {
+    const all = AD.macs ? AD.macs.entries(account, ctx) : [];
+    const cut = all.includes('-') ? all.indexOf('-') : all.length;
+    return [all.slice(0, cut), all.slice(cut + 1)];
+  }
+
+  function menu(anchor, account, ctx) {
+    const M = AD.copy.menu;
+    const { provider, id } = account;
+    const details = { text: isOpen(account, ctx) ? M.hideDetails : M.showDetails, run: () => toggle(account, ctx) };
+    const email = account.email ? { text: M.copyEmail, run: () => copyEmail(account) } : null;
+    const [here, deck] = linkEntries(account, ctx);
+    const change = AD.model.way(account, ctx) ? { text: M.switch, disabled: cut(account, ctx), run: () => switchTo(account, ctx) } : null;
+    const groups = [[details]];
+    if (account.saved === false) {
+      groups.push([{ text: AD.copy.row.save, disabled: ctx.off, run: () => save(account) }], [email]);
+    } else if (borrowed(account, ctx) || importing(account, ctx)) {
+      groups.push([change, ...here], [email, ...deck]);
+    } else {
+      const { rename, leaveOut, remove } = deckActions(account, ctx);
+      const { count, usable } = resetsOf(account, ctx);
+      const there = onlyThere(provider, ctx);
+      groups.push([
+        change, ...here, leaveOut,
+        count ? { text: M.useReset, disabled: ctx.off || !usable, run: () => AD.app.run('use-reset', { provider, ids: [id] }) } : null,
+        LENT.has(account.place) ? null : { text: M.signIn, disabled: ctx.off || !!there, hint: there, run: () => signIn(account) },
+      ], [rename, email, ...deck], [remove]);
+    }
+    const lines = groups.map((group) => group.filter(Boolean)).filter((group) => group.length);
+    AD.menu.show(anchor, lines.flatMap((group, i) => (i ? ['-', ...group] : group)), { label: t(AD.copy.row.moreFor, { label: label(account) }) });
+  }
+
+  /** ⋯: everything that can be done with an account. */
+  function more(account, ctx) {
+    return button('', (event) => menu(event.currentTarget, account, ctx),
+      { kind: 'icon', icon: 'ellipsis', haspopup: 'menu', label: t(AD.copy.row.moreFor, { label: label(account) }) });
+  }
+
+  AD.accounts = { WORDS, label, when, day, timing, spoken, borrowed, onlyThere, obstacle, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
 })();

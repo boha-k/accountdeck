@@ -1816,3 +1816,15 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   .hero__foot { border-top: 1px solid CanvasText; }
   .meter__fill { background: CanvasText; forced-color-adjust: none; }
 }
+
+/* ---------- E2: the view ---------- */
+
+/* Needs you above the first-run page is as wide as the page, and set as everywhere else. */
+.welcome > .needs { width: 100%; text-align: left; }
+
+/* A button that is a link (Status Page) is still a button. */
+a.btn:hover { text-decoration: none; }
+
+/* The focus ring of a name stays clear of the line under it. */
+.row__name { margin-inline: -5px; padding-inline: 5px; }
+.row__name:focus-visible { outline-offset: -2px; }

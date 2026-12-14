@@ -1,239 +1,137 @@
-/* AccountDeck 2 — "Activity & troubleshooting", one disclosure at the bottom of the accounts: the
- * last switch explained (once asked for), AccountDeck's own health, recent activity, the shared setup
- * and Diagnostics. Rebuilt only when its data changed; its open state survives through data-keep. */
+/* AccountDeck 2 — one account's detail, on demand: under its row, or as a card under the blue one for the account in use.
+ * Every limit with its bar (under the blue card only those it doesn't show), the facts, the limit resets, and what can be
+ * done with the account. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { STRINGS, fill } = AD.format;
-  const D = STRINGS.details;
-  const H = STRINGS.health;
+  const { el, icon, button, meter, maskEmail } = AD.dom;
+  const { t } = AD;
 
-  const EVENTS_SHOWN = 20;
-  const TIME_KEYS = new Set(['at', 'started', 'finished']);
-  const LEVEL_ICONS = { fail: 'warning', warn: 'info', ok: 'check-circle' };
-  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-  const el = (...args) => AD.dom.el(...args);
-  const mask = (text) => AD.dom.maskEmail(text);
+  const DAY = 86400;
 
-  let last = null;
-  let drawn = null;
-  let manifest = null;                // {op, data, error} once showManifest ran
-
-  function words(key) {
-    const text = String(key).replace(/[_-]+/g, ' ');
-    return text ? text[0].toUpperCase() + text.slice(1) : text;
+  function bar(limit, ctx) {
+    const value = limit.left === null ? null : AD.model.shown(limit.left, ctx);
+    return el('div', { class: 'limit', key: limit.id },
+      el('div', 'limit__line',
+        el('strong', 'num', value === null ? limit.name : t(AD.copy.hero.other, { window: limit.name, value })),
+        el('span', 'num', AD.accounts.timing(limit, ctx, 'detail'))),
+      meter(value || 0, { tone: AD.model.tone(limit.left), ...AD.accounts.spoken(limit, ctx, 'detail') }),
+      limit.elsewhere ? el('p', 'tone-muted', AD.copy.detail.locked) : null);
   }
 
-  function value(key, item, nowMs) {
-    if (item === null || item === undefined) return el('span', { class: 'is-quiet', text: D.notRecorded });
-    if (typeof item === 'boolean') return D[item ? 'yes' : 'no'];
-    if (typeof item === 'number' && TIME_KEYS.has(key)) return AD.model.clock(item, nowMs);
-    if (Array.isArray(item)) {
-      if (!item.length) return el('span', { class: 'is-quiet', text: '—' });
-      if (item.every((entry) => entry === null || typeof entry !== 'object')) return item.map((entry) => mask(entry)).join(', ');
-      return el('ol', 'manifest-list', item.map((entry) => el('li', null, value(key, entry, nowMs))));
-    }
-    if (typeof item === 'object') return fields(item, nowMs);
-    return mask(item);
+  function bars(account, ctx, onCard) {
+    const { every, columns, binding } = AD.model.limits(account, ctx);
+    const rows = AD.model.signedOut(account, ctx) ? [] : every.filter((limit) => !onCard || ![...columns, binding].some((one) => one && one.id === limit.id));
+    const temporary = account.temporary_limit ? el('p', 'tone-muted', AD.copy.detail.temporary) : null;
+    return rows.length || temporary ? el('div', 'detail__limits', rows.map((limit) => bar(limit, ctx)), temporary) : null;
   }
 
-  function fields(object, nowMs) {
-    return el('dl', 'manifest', Object.keys(object).map((key) => el('div', 'manifest-row',
-      el('dt', { text: words(key) }), el('dd', null, value(key, object[key], nowMs)))));
+  // ---- Facts --------------------------------------------------------------------------------------------
+
+  // "Jan 12 (in 29 days)", counted as days of the calendar. A Claude Desktop sign-in only says how many days it has left.
+  function signedInUntil(account, ctx) {
+    const given = (account.credential || {}).session_expires_in_days;
+    const at = account.login_ends_at || (typeof given === 'number' ? ctx.now / 1000 + given * DAY : null);
+    const left = at === null ? 0 : ctx.until(at);
+    const midnight = (time) => new Date(time).setHours(0, 0, 0, 0) / 1000;
+    const days = Math.round((midnight(at * 1000) - midnight(ctx.now)) / DAY);
+    return left > 0 ? t(AD.copy.detail.until, { date: AD.date(at), countdown: AD.age(days > 1 ? days * DAY : left) }) : null;
   }
 
-  function activity(state, nowMs) {
-    const events = (state.events || []).slice(0, EVENTS_SHOWN);
-    if (!events.length) return el('p', { class: 'is-quiet', text: D.noActivity });
-    return el('ol', 'events', events.map((event) => el('li', 'event',
-      el('time', { text: AD.model.clock(event.at, nowMs) }), el('span', { text: mask(event.message) }))));
+  // The Mac that has the sign-in now: the Main Mac, unless another one uses or holds the account. Nothing while that isn't
+  // known, as during a move.
+  function keptOn(account, ctx) {
+    if (!ctx.linked || !AD.model.SHARED.has(account.provider)) return null;
+    const user = AD.accounts.borrowed(account, ctx) && account.active ? ctx.mac.name : account.in_use_on;
+    if (user && user !== ctx.main) return t(AD.copy.detail.movedHere, { mac: user });
+    const holder = ctx.macs.find((mac) => (mac.holds || []).some((held) => held.account === account.id && held.provider === account.provider));
+    return holder ? holder.name : { main: ctx.main, here: ctx.mac.name }[account.place] || null;
   }
 
-  function setup(state) {
-    const info = state.setup || {};
-    const groups = (info.groups || []).map((group) => {
-      let status = D.notConfigured;
-      if (group.error) status = D.review;
-      else if ((group.servers || []).length) status = group.servers.join(', ');
-      else if (group.present) status = D.preserved;
-      return el('div', 'manifest-row', el('dt', { text: group.label }), el('dd', { text: status }));
-    });
-    return [info.message ? el('p', { text: info.message }) : null, groups.length ? el('dl', 'manifest', groups) : null,
-      info.note ? el('p', { class: 'is-quiet', text: info.note }) : null];
-  }
-
-  // ---- Health ---------------------------------------------------------------------------------------
-
-  /** What keeps AccountDeck from doing its job, [{id, text, action}]: its doctor's failing checks (state.health),
-   * then what the service reports of itself (state.service) when no check says it already: a watchdog that
-   * stopped restarting it, a database that fails its check. [] when all is well, or nothing is known yet. */
-  function problems(state) {
-    const list = [];
-    const checks = state && state.health && Array.isArray(state.health.checks) ? state.health.checks : [];
-    for (const check of checks) {
-      if (check && check.level === 'fail') list.push({ id: String(check.id), text: check.text, action: check.action || null });
-    }
-    const service = (state && state.service) || {};
-    if (service.watchdog && service.watchdog.state === 'braked') list.push({ id: 'watchdog', text: H.braked, action: H.brakedAction });
-    const checked = service.db && service.db.quick_check;
-    if (checked && checked.result === 'damaged' && !list.some((p) => p.id === 'db')) {
-      list.push({ id: 'db', text: H.damaged, action: H.damagedAction });
-    }
-    return list;
-  }
-
-  function healthItem(level, text, action) {
-    return el('li', { class: 'health-item', dataset: { level } }, AD.dom.svgIcon(LEVEL_ICONS[level] || 'info'),
-      el('div', 'health-words', el('p', { text: mask(text) }), action ? el('p', { class: 'is-quiet', text: mask(action) }) : null));
-  }
-
-  /** The service itself: the watchdog, the database's last check and its backups, a restore at this start. */
-  function serviceLine(state) {
-    const service = state.service;
-    if (!service || !service.watchdog) return null;
-    const watchdog = service.watchdog;
-    const db = service.db || {};
-    const words = [fill(H.watchdog, { state: H.watchdogStates[watchdog.state] || watchdog.state })];
-    if (watchdog.restarts_last_hour) {
-      words.push(watchdog.restarts_last_hour === 1 ? H.restartsOne : fill(H.restarts, { n: watchdog.restarts_last_hour }));
-    }
-    const parts = [words.join(' · ')];
-    if (db.quick_check && isNum(db.quick_check.at)) {
-      parts.push(' · ', el('span', { dataset: { ago: db.quick_check.at, agoTemplate: H.dbChecked },
-        text: fill(H.dbChecked, { age: AD.format.ago(db.quick_check.at, AD.app.clockNow()) }) }));
-    }
-    if (isNum(db.backups)) parts.push(` · ${db.backups ? (db.backups === 1 ? H.backupsOne : fill(H.backups, { n: db.backups })) : H.noBackup}`);
-    return el('p', { class: 'is-quiet health-service' }, parts);
-  }
-
-  /** The health part: one quiet line when all is well; otherwise what fails and what is worth a look, each with
-   * what to do. Every check stays one click away; a limit watch that is not running is said here only. */
-  function healthPart(state, nowMs) {
-    const block = state.health;
-    const failing = problems(state);
-    const checks = block && Array.isArray(block.checks) ? block.checks.filter(Boolean) : [];
-    const notes = checks.filter((check) => check.level === 'warn');
-    let tone = 'ok';
-    let status = H.ok;
-    if (!block) {
-      tone = 'quiet';
-      status = H.waiting;
-    } else if (failing.length) {
-      tone = 'fail';
-      status = H.bad;
-    } else if (notes.length) {
-      tone = 'warn';
-      status = notes.length === 1 ? H.okNote : fill(H.okNotes, { n: notes.length });
-    }
-    const line = el('p', { class: 'health-line', dataset: { tone } }, AD.dom.svgIcon(LEVEL_ICONS[tone] || 'clock'), el('span', { text: status }),
-      block && isNum(block.at) ? el('span', { class: 'is-quiet', dataset: { ago: block.at, agoTemplate: ` · ${H.checked}` },
-        text: ` · ${fill(H.checked, { age: AD.format.ago(block.at, nowMs) })}` }) : null);
-    const items = failing.map((p) => healthItem('fail', p.text, p.action)).concat(notes.map((c) => healthItem('warn', c.text, c.action)));
-    const restored = state.service && state.service.db && state.service.db.restored_from;
-    const watch = ((state.providers || {}).claude_cli || {}).watch;
-    return el('section', { class: 'details-part', id: 'details-health', tabindex: -1 },
-      el('h3', { class: 'details-heading', text: H.title }), line,
-      items.length ? el('ul', 'health-list', items) : null,
-      isNum(restored) ? el('p', { class: 'is-quiet', text: fill(H.restored, { clock: AD.model.clock(restored, nowMs) }) }) : null,
-      watch && watch.running === false ? el('p', { class: 'is-quiet', text: STRINGS.watch.off }) : null,
-      serviceLine(state),
-      checks.length ? el('details', { class: 'health-all', 'data-keep': 'health-all' }, el('summary', { text: fill(H.all, { n: checks.length }) }),
-        el('ul', 'health-list', checks.map((check) => healthItem(check.level, check.text, check.level === 'ok' ? null : check.action)))) : null);
-  }
-
-  function explain(nowMs) {
-    if (!manifest) return null;
-    let body;
-    if (manifest.error) body = el('p', { class: 'modal-error', role: 'alert', text: manifest.error });
-    else if (!manifest.data) body = el('p', { class: 'is-quiet', text: D.loading });
-    else body = fields(manifest.data, nowMs);
-    return el('section', { class: 'details-part', id: 'details-explain', tabindex: -1 },
-      el('h3', { class: 'details-heading', text: D.explain }), body);
-  }
-
-  /** Show the diagnostics log in a wide sheet. */
-  async function diagnostics() {
-    try {
-      const data = await AD.api.get('/api/diagnostics');
-      AD.dom.openModal({ title: D.diagnostics, view: 'diagnostics', size: 'wide',
-        body: [el('p', { class: 'modal-hint', text: D.footer }), el('pre', { tabindex: 0, text: (data.lines || []).join('\n') })],
-        actions: [AD.dom.button(STRINGS.button.done, () => AD.dom.closeModal(), { kind: 'primary', attrs: { 'data-autofocus': '' } })] });
-    } catch (err) {
-      AD.dom.toast(err.message, { level: 'critical' });
-    }
-  }
-
-  function build(state, nowMs) {
-    return el('details', { class: 'details-panel', 'data-keep': 'details-panel' },
-      el('summary', { text: D.title }),
-      el('div', 'details-body',
-        explain(nowMs),
-        healthPart(state, nowMs),
-        el('section', 'details-part', el('h3', { class: 'details-heading', text: D.activity }), activity(state, nowMs)),
-        el('section', 'details-part', el('h3', { class: 'details-heading', text: D.setup }), setup(state)),
-        el('div', 'details-actions', AD.dom.button(D.diagnosticsButton, diagnostics, { small: true }))));
-  }
-
-  function draw(force) {
-    const root = document.getElementById('details');
-    if (!root || !last) return;
-    const watch = ((last.providers || {}).claude_cli || {}).watch;
-    const service = last.service || {};
-    const watchdog = service.watchdog || {};
-    const db = service.db || {};
-    // Not the tick's age, which changes at every poll: what the part shows of the service.
-    const sig = JSON.stringify([last.events, last.setup, manifest, AD.dom.hideEmails(), last.health, watch && watch.running,
-      [watchdog.state, watchdog.restarts_last_hour, db.quick_check, db.backups, db.restored_from]]);
-    if (!force && sig === drawn) return;
-    drawn = sig;
-    const next = build(last, AD.app.clockNow());
-    if (root.firstElementChild) AD.dom.swap(root.firstElementChild, next);
-    else root.appendChild(next);
-  }
-
-  /** A new state: activity and setup follow it. */
-  function render(state) {
-    if (!state) return;
-    last = state;
-    draw(false);
-  }
-
-  /** Explain a switch: load its manifest, open the panel and bring the explanation into view. */
-  async function showManifest(op) {
-    manifest = { op, data: null, error: null };
-    draw(true);
-    const reveal = () => {
-      const panel = document.querySelector('#details .details-panel');
-      if (panel) panel.open = true;
-      const part = document.getElementById('details-explain');
-      if (part) {
-        part.scrollIntoView({ block: 'start', behavior: AD.theme.reducedMotion() ? 'auto' : 'smooth' });
-        part.focus({ preventScroll: true });
-      }
+  // Real money, at API prices: what Claude charged past the limits this month.
+  function extraUsage(account) {
+    const D = AD.accounts.WORDS.detail;
+    const credit = (account.credits || []).find((one) => one.label === 'Usage credits' && one.enabled);
+    if (!credit) return null;
+    const money = (amount) => {
+      const value = amount / 10 ** (credit.exponent === undefined || credit.exponent === null ? 2 : credit.exponent);
+      return value.toLocaleString('en-US', { style: 'currency', currency: credit.currency || 'USD', minimumFractionDigits: Number.isInteger(value) ? 0 : 2 });
     };
-    reveal();
-    try {
-      // Without an operation id the service answers with the latest manifest.
-      const data = await AD.api.get(op ? `/api/manifest?op=${encodeURIComponent(op)}` : '/api/manifest');
-      manifest = { op, data: data || {}, error: null };
-    } catch (err) {
-      manifest = { op, data: null, error: err.message };
-    }
-    draw(true);
-    reveal();
+    const text = !credit.used ? D.extraOn : credit.limit ? t(D.spent, { used: money(credit.used), limit: money(credit.limit) }) : t(D.spentOpen, { used: money(credit.used) });
+    return el('span', { title: D.extraHelp }, text);
   }
 
-  /** Open the panel at AccountDeck's health (from the health banner). */
-  function showHealth() {
-    draw(true);
-    const panel = document.querySelector('#details .details-panel');
-    if (panel) panel.open = true;
-    const part = document.getElementById('details-health');
-    if (part) {
-      part.scrollIntoView({ block: 'start', behavior: AD.theme.reducedMotion() ? 'auto' : 'smooth' });
-      part.focus({ preventScroll: true });
-    }
+  // How old its numbers are, and why they are not newer.
+  function checked(account, ctx) {
+    const D = AD.copy.detail;
+    const now = ctx.now / 1000;
+    const at = account.provider === 'antigravity' ? (account.usage || {}).at : account.last_good_at;
+    const why = [
+      account.live_expired ? D.whyMessage : null,
+      account.paused_until > now ? t(D.whyPaused, { clock: AD.clock(account.paused_until) }) : null,
+      account.error && account.error.message ? t(D.whyError, { error: maskEmail(account.error.message) }) : null,
+    ].filter(Boolean);
+    return [at ? `${AD.age(now - at)} ago` : AD.copy.hero.noReading, why.map((text) => el('p', 'tone-muted', text))];
   }
 
-  AD.details = { render, showManifest, showHealth, diagnostics, problems };
+  function facts(account, ctx) {
+    const D = AD.copy.detail;
+    const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : null;
+    const rows = [
+      [D.email, account.email ? el('span', 'selectable', maskEmail(account.email)) : null],
+      [D.plan, plan],
+      [D.signedIn, signedInUntil(account, ctx)],
+      [D.where, keptOn(account, ctx)],
+      [D.extra, extraUsage(account)],
+      [D.checked, checked(account, ctx)],
+    ];
+    return el('dl', 'facts', rows.filter(([, value]) => value).map(([name, value]) => [el('dt', null, name), el('dd', null, value)]));
+  }
+
+  // ---- Limit resets ---------------------------------------------------------------------------------------
+
+  function resetItem(reset, account, ctx) {
+    const [D, W] = [AD.copy.detail, AD.accounts.WORDS.detail];
+    const { provider, id } = account;
+    const { usable } = AD.accounts.resetsOf(account, ctx);
+    const what = [
+      reset.restores ? t(W.refills, { what: reset.restores }) : null,
+      reset.expires ? t(D.useBy, { date: AD.date(reset.expires) }) : W.never,
+      reset.usable ? null : reset.reason,
+    ].filter(Boolean).join(' ');
+    return el('div', { class: 'reset-item', key: reset.key }, icon('reset'),
+      el('div', null, el('div', 'reset-item__name', reset.count > 1 ? t(W.times, { title: reset.title, n: reset.count }) : reset.title), el('div', 'reset-item__what', what)),
+      button(D.use, () => AD.app.run('use-reset', { provider, ids: [id], key: reset.key }), { disabled: ctx.off || !usable || !reset.usable }));
+  }
+
+  function resets(account, ctx) {
+    const { count, doubt } = AD.accounts.resetsOf(account, ctx);
+    if (!count && !doubt) return null;
+    const rows = account.reset_credits || [];
+    const { blocked, note } = account.resets;
+    // A reason that stands beside every one of them is not said twice.
+    const said = doubt ? t(AD.copy.detail.resetDoubt, { clock: AD.clock(doubt.since) }) : [blocked, note].find((text) => text && !rows.some((row) => row.reason === text));
+    return el('div', 'detail__resets', said ? el('p', doubt ? 'tone-warn' : 'tone-muted', said) : null, rows.map((row) => resetItem(row, account, ctx)));
+  }
+
+  // ---- What can be done ---------------------------------------------------------------------------------------
+
+  function actions(account, ctx) {
+    const asButton = ({ text, run, disabled, destructive }) => button(text, run, { disabled, kind: destructive ? 'destructive' : '' });
+    if (account.saved === false) return [button(AD.copy.row.save, () => AD.accounts.save(account), { disabled: ctx.off })];
+    if (AD.accounts.borrowed(account, ctx)) return AD.accounts.linkEntries(account, ctx)[1].map(asButton);
+    if (AD.accounts.importing(account, ctx)) return [];
+    const { rename, leaveOut, remove } = AD.accounts.deckActions(account, ctx);
+    return [rename, leaveOut, remove].filter(Boolean).map(asButton);
+  }
+
+  /** The detail of one account, when it is the open one; else null. `onCard`: it stands under the blue card, as a card. */
+  function draw(account, ctx, onCard = false) {
+    if (!AD.accounts.isOpen(account, ctx)) return null;
+    const below = actions(account, ctx);
+    return el(onCard ? 'div' : 'li', { class: ['detail', onCard && 'panel detail--card'], id: 'detail', key: `detail ${account.id}` },
+      bars(account, ctx, onCard), facts(account, ctx), resets(account, ctx), below.length ? el('div', 'detail__actions', below) : null);
+  }
+
+  AD.details = { draw };
 })();

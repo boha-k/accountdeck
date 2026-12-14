@@ -1,241 +1,231 @@
-/* AccountDeck 2 — tab title, favicon and alert delivery in the page.
- * Title and favicon come from AD.model (titleSignal, faviconSvg) at every render and clock tick,
- * computed over the terminal accounts this page shows (the incident signal still covers every
- * provider).
- * Alerts are the state's `alerts` list; this page delivers each new one at most once, with the same
- * policy as notify.py's page sink: alerts already listed when the page opened are not news, nothing
- * older than 5 minutes is delivered, `alerts_enabled: false` drops them and quiet hours all but critical
- * ones, toasts come at most once a minute (alerts arriving meanwhile are merged: "… (+2 more)") and wait
- * while the tab is hidden. A browser Notification additionally needs the user's opt-in click, the permission, an
- * enabled kind and a page the user is not looking at. */
+/* AccountDeck 2 — what you notice without looking at the page: the tab's title and icon, the browser's notifications, the
+ * server's passing notices, and what VoiceOver hears about resets and refills.
+ * The tab and the notifications are about the Mac you sit at, whichever one you look at. AccountDeck's own window has no
+ * tab, and there the menu bar app shows the notifications. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { STRINGS, fill } = AD.format;
+  const { maskEmail } = AD.dom;
+  const { t } = AD;
 
+  const TERMINALS = 'claude_cli';
+  const IN_TAB = !navigator.userAgent.includes('AccountDeck2App');       // how platform/dashboard_window.py names its window
+
+  // ---- What the terminals have ahead ---------------------------------------------------------------------------
+
+  const SOON = 15 * 60;
+  const TOUCHED = 5;                           // the refill of a limit used less than this is no news
+  const HOUR = 3600;
+
+  /** The limits of these accounts that reset within 15 minutes and give something back, the next one first. None of an
+   * account that is locked or on hold: no reset brings it back. */
+  function resetsSoon(accounts, ctx) {
+    const rows = accounts.flatMap((account) => {
+      const { columns, others, binding } = AD.model.limits(account, ctx);
+      if (!binding || binding.state === 'locked' || account.health === 'on_hold') return [];
+      const out = binding.left <= AD.model.OUT;
+      return [...columns, ...others]
+        .filter((limit) => /^(live|out)$/.test(limit.state) && limit.reset !== null && (out || limit.left <= 100 - TOUCHED))
+        .map((limit) => ({ account, limit, left: ctx.until(limit.reset) }));
+    });
+    return rows.filter(({ left }) => left > 0 && left <= SOON).sort((a, b) => a.left - b.left);
+  }
+
+  // ---- The tab ---------------------------------------------------------------------------------------------------
+
+  // The ring's colours in tokens.css, by tone; a picture in a tab can't read them from there, and follows the system.
+  const COLORS = {
+    light: { text: '#16181d', plenty: '#1463d2', warn: '#b86a00', bad: '#c4271f', unknown: '#8a90a0' },
+    dark: { text: '#f4f5f7', plenty: '#6fb3ff', warn: '#f5a524', bad: '#ff847c', unknown: '#8a90a0' },
+  };
+
+  /** The context of the Mac you sit at. */
+  const home = (ctx) => ({ ...ctx, state: ctx.mine, loading: !ctx.mine.ready });
+
+  /** The one thing worth a look from another tab: the next reset within 15 minutes, else how many accounts are out, else an
+   * incident; null when there is none. */
+  function signal(ctx) {
+    const W = AD.accounts.WORDS.tab;
+    const own = home(ctx);
+    const accounts = AD.model.accounts(TERMINALS, own.state);
+    const [next] = resetsSoon(accounts, own);
+    // A hidden tab is drawn once a minute, so its title never promises seconds.
+    if (next) return document.hidden && next.left < 300 ? `${Math.ceil(next.left / 60)}m` : AD.countdown(next.left);
+    const out = accounts.filter((account) => { const { binding } = AD.model.limits(account, own); return binding && binding.left <= AD.model.OUT; }).length;
+    if (out) return t(W.out, { n: out });
+    return Object.values(own.state.providers || {}).some((app) => app && app.status && /^(outage|degraded)$/.test(app.status.level)) ? W.incident : null;
+  }
+
+  const title = (ctx) => `${signal(ctx)} · ${AD.copy.app.name}`;
+
+  // A ring in the colour of the limit that binds the account in use, with its number; grey without a reading of the last
+  // hour; a dot when a reset is near.
+  function picture(ctx) {
+    const own = home(ctx);
+    const accounts = AD.model.accounts(TERMINALS, own.state);
+    const account = accounts.find((one) => one.active) || (own.state.accounts || []).find((one) => one.active) || null;
+    const { binding } = account ? AD.model.limits(account, own) : {};
+    const old = !account || ctx.connection !== 'ok' || !!account.error || ctx.now / 1000 - (account.last_good_at || 0) > HOUR;
+    const tone = !binding || old ? 'unknown' : AD.model.tone(binding.left) || 'plenty';
+    const number = binding ? String(AD.model.shown(binding.left, ctx)) : '';
+    const rules = (colors) => `.ring{stroke:${colors[tone]}}.number{fill:${colors.text}}.dot{fill:${colors.plenty}}`;
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
+      + `<style>${rules(COLORS.light)}@media (prefers-color-scheme:dark){${rules(COLORS.dark)}}</style>`
+      + '<circle class="ring" cx="16" cy="16" r="13" fill="none" stroke-width="4"/>'
+      + (number ? `<text class="number" x="16" y="16" dominant-baseline="central" text-anchor="middle" font-family="-apple-system,system-ui,sans-serif" font-size="${number.length > 2 ? 10 : 13}" font-weight="700">${number}</text>` : '')
+      + (resetsSoon(accounts, own).length ? '<circle class="dot" cx="26" cy="6" r="5"/>' : '')
+      + '</svg>';
+  }
+
+  let shown = null;
+
+  function icon(ctx) {
+    if (!ctx.mine) return;
+    const svg = picture(ctx);
+    if (svg === shown) return;
+    shown = svg;
+    document.getElementById('favicon').setAttribute('href', `data:image/svg+xml,${encodeURIComponent(svg)}`);
+  }
+
+  // ---- The browser's notifications ---------------------------------------------------------------------------------
+
+  // The owner's choice for this browser. Off until it is turned on in Settings; then these kinds, as the Mac's own.
   const KEY = 'ad2.notify';
-  // Kinds a browser notification carries unless the user changes them.
-  // `service` is AccountDeck about itself (a restart, a restored database), never about one account.
-  const DEFAULT_KINDS = Object.freeze({
-    reset_confirmed: true, limit_reached: true, credential_expired: true, switch_result: true, service: true,
+  const KINDS = Object.freeze({
+    reset_confirmed: true, limit_reached: true, credential_expired: true, switch_result: true, service: true, link: true,
     low: false, use_it: false, reset_soon: false, suggest_switch: false,
   });
-  const TOAST_GAP_MS = 60000;
-  const NOTIFY_GAP_MS = 20000;
-  const EXPIRE_S = 300;
-  const LEVELS = ['info', 'good', 'warning', 'critical'];
+  const GAP_MS = 20000;                        // between two of them; what comes meanwhile goes into the next
+  const EXPIRE = 300;                          // an alert still waiting after this many seconds is old news
+  // Others can see a notification: of an address it says only the part before the @.
+  const EMAIL = /([\w.%+'-]+)@[\w-]+(?:\.[\w-]+)+/g;
 
-  let prefs = loadPrefs();
-  let favicon = null;
-  const views = new WeakMap();                 // state → the same state with only terminal accounts
-  let seen = null;                             // alert ids already handled (null until the first state)
-  const queue = { toast: [], notify: [] };
-  const lastAt = { toast: -Infinity, notify: -Infinity };
+  let choice = stored();
+  let listed = null;                           // the alerts in the last state; null until the first, whose alerts are no news
+  let waiting = [];
+  let last = -Infinity;
 
-  // ---- Preferences (client-side only, localStorage["ad2.notify"]) --------------------------------
-
-  function loadPrefs() {
-    const result = { enabled: false, kinds: Object.assign({}, DEFAULT_KINDS) };
+  function stored() {
+    const known = { enabled: false, kinds: { ...KINDS } };
     try {
-      const stored = JSON.parse(window.localStorage.getItem(KEY) || 'null');
-      if (stored && typeof stored === 'object') {
-        result.enabled = stored.enabled === true;
-        for (const kind of Object.keys(DEFAULT_KINDS)) {
-          if (stored.kinds && typeof stored.kinds[kind] === 'boolean') result.kinds[kind] = stored.kinds[kind];
-        }
-      }
+      const { enabled, kinds = {} } = JSON.parse(window.localStorage.getItem(KEY)) || {};
+      for (const kind of Object.keys(KINDS)) if (typeof kinds[kind] === 'boolean') known.kinds[kind] = kinds[kind];
+      known.enabled = enabled === true;
     } catch (err) {
-      // Unreadable or blocked storage: the defaults apply.
+      // Unreadable or blocked storage: the defaults.
     }
-    return result;
+    return known;
   }
 
-  function permission() {
-    return 'Notification' in window ? window.Notification.permission : 'unsupported';
-  }
+  const permission = () => ('Notification' in window ? window.Notification.permission : 'unsupported');
 
-  /** {enabled, kinds: {kind: bool}, permission: 'default' | 'granted' | 'denied' | 'unsupported'}. */
-  function preferences() {
-    return { enabled: prefs.enabled, kinds: Object.assign({}, prefs.kinds), permission: permission() };
-  }
+  /** {enabled, kinds: {kind: on}, permission: 'default' | 'granted' | 'denied' | 'unsupported'}, for Settings. */
+  const preferences = () => ({ enabled: choice.enabled, kinds: { ...choice.kinds }, permission: permission() });
 
-  /** Change the browser-notification opt-in or kinds ({enabled?, kinds?: {kind: bool}}) for this browser. */
-  function setPreferences(patch) {
-    if (patch && typeof patch.enabled === 'boolean') prefs.enabled = patch.enabled;
-    if (patch && patch.kinds) {
-      for (const kind of Object.keys(DEFAULT_KINDS)) {
-        if (typeof patch.kinds[kind] === 'boolean') prefs.kinds[kind] = patch.kinds[kind];
-      }
-    }
+  /** Change them for this browser: {enabled, kinds: {kind: on}}, or a part of it. */
+  function setPreferences({ enabled = choice.enabled, kinds = {} }) {
+    choice = { enabled, kinds: { ...choice.kinds, ...kinds } };
     try {
-      window.localStorage.setItem(KEY, JSON.stringify(prefs));
+      window.localStorage.setItem(KEY, JSON.stringify(choice));
     } catch (err) {
       // Storage can be blocked; the choice then lasts for this page only.
     }
     return preferences();
   }
 
-  /** Ask for notification permission. Must run inside the user's click (browsers ignore it otherwise). */
+  /** Ask the browser, and turn them on when it allows them. Call it from the click itself: browsers ignore it otherwise.
+   * Answers the permission; the row in Settings says what it means. */
   async function requestPermission() {
-    if (!('Notification' in window)) {
-      AD.dom.toast(STRINGS.alerts.unsupported, { level: 'warning', sticky: false });
-      return 'unsupported';
-    }
-    let result = window.Notification.permission;
-    if (result === 'default') {
-      try {
-        result = await window.Notification.requestPermission();
-      } catch (err) {
-        result = window.Notification.permission;
-      }
-    }
-    if (result === 'granted') {
-      setPreferences({ enabled: true });
-      AD.dom.toast(STRINGS.alerts.enabled, { level: 'good' });
-    } else {
-      setPreferences({ enabled: false });
-      AD.dom.toast(STRINGS.alerts.blocked, { level: 'warning', sticky: false });
-    }
-    return result;
+    if (permission() === 'default') await window.Notification.requestPermission();
+    setPreferences({ enabled: permission() === 'granted' });
+    return permission();
   }
 
-  // ---- Title and favicon ------------------------------------------------------------------------
-
-  function terminalView(state) {
-    let view = views.get(state);
-    if (!view) {
-      view = Object.assign({}, state, { accounts: AD.accounts.terminals(state) });
-      views.set(state, view);
-    }
-    return view;
+  function quiet(hours, now) {
+    const [start, end] = hours || [0, 0];
+    const hour = new Date(now).getHours();
+    return start <= end ? hour >= start && hour < end : hour >= start || hour < end;
   }
 
-  function updateTitle(state, nowMs) {
-    const signal = AD.model.titleSignal(terminalView(state), nowMs);
-    let title = signal.title;
-    // A hidden tab ticks once a minute, so its title never promises seconds.
-    if (signal.kind === 'reset' && document.hidden && signal.secs < 300) {
-      title = `${Math.max(1, Math.ceil(signal.secs / 60))}m · ${STRINGS.app}`;
-    }
-    if (document.title !== title) document.title = title;
+  function show(alerts) {
+    const [newest, ...more] = [...alerts].sort((a, b) => b.at - a.at);
+    const plain = (text) => String(text || '').replace(EMAIL, '$1');
+    const body = more.length ? t(AD.accounts.WORDS.tab.more, { message: newest.message, n: more.length }) : newest.message;
+    const note = new window.Notification(plain(newest.title), { body: plain(body), tag: [newest.kind, newest.account, newest.window].join('|'), icon: '/icon.svg' });
+    note.onclick = () => {
+      window.focus();
+      const { away, me } = AD.app.context;
+      if (away) AD.app.look(me.ref);
+      note.close();
+    };
   }
 
-  function updateFavicon(state, nowMs) {
-    const svg = AD.model.faviconSvg(terminalView(state), nowMs);
-    if (svg === favicon) return;
-    favicon = svg;
-    const link = document.getElementById('favicon');
-    if (link) link.setAttribute('href', `data:image/svg+xml,${encodeURIComponent(svg)}`);
-  }
-
-  // ---- Delivery -------------------------------------------------------------------------------------
-
-  function inQuietHours(hours, hour) {
-    if (!Array.isArray(hours) || hours.length !== 2) return false;
-    const [start, end] = hours;
-    if (start === end) return false;
-    return start < end ? hour >= start && hour < end : hour >= start || hour < end;
-  }
-
-  function current(alert, byId, now) {
-    const live = byId.get(alert.id);
-    return !!live && !live.dismissed && !(typeof live.snoozed_until === 'number' && live.snoozed_until > now)
-      && now - live.at <= EXPIRE_S;
-  }
-
-  function collect(state) {
-    const alerts = Array.isArray(state.alerts) ? state.alerts : [];
-    if (!seen) {
-      seen = new Set(alerts.map((a) => a.id));
-      return;
-    }
-    const present = new Set();
-    for (const alert of alerts) {
-      present.add(alert.id);
-      if (seen.has(alert.id)) continue;
-      seen.add(alert.id);
-      queue.toast.push(alert);
-      if (prefs.kinds[alert.kind]) queue.notify.push(alert);
-    }
-    for (const id of Array.from(seen)) {
-      if (!present.has(id)) seen.delete(id);
-    }
-  }
-
-  /** One message for everything waiting: the newest alert's text, "(+n more)" for the rest. */
-  function merge(alerts) {
-    const sorted = alerts.slice().sort((a, b) => b.at - a.at);
-    const newest = sorted[0];
-    const message = sorted.length > 1 ? fill(STRINGS.alerts.more, { message: newest.message, n: sorted.length - 1 }) : newest.message;
-    const level = sorted.reduce((top, a) => (LEVELS.indexOf(a.level) > LEVELS.indexOf(top) ? a.level : top), 'info');
-    return { title: newest.title, message, level, tag: [newest.kind, newest.account, newest.window].join('|') };
-  }
-
-  function notify(item) {
-    try {
-      const note = new window.Notification(AD.dom.maskEmail(item.title), {
-        body: AD.dom.maskEmail(item.message), tag: item.tag, icon: '/icon.svg',
-      });
-      note.onclick = () => {
-        window.focus();
-        note.close();
-      };
-    } catch (err) {
-      console.error('AccountDeck 2: the notification could not be shown.', err);
-    }
-  }
-
-  function deliver(state, nowMs) {
-    const now = nowMs / 1000;
-    const settings = state.settings || {};
-    const byId = new Map((Array.isArray(state.alerts) ? state.alerts : []).map((a) => [a.id, a]));
-    queue.toast = queue.toast.filter((a) => current(a, byId, now));
-    queue.notify = queue.notify.filter((a) => current(a, byId, now));
-    if (settings.alerts_enabled === false) {
-      queue.toast = [];
-      queue.notify = [];
-      return;
-    }
-    if (inQuietHours(settings.quiet_hours, new Date(nowMs).getHours())) {
-      // A critical alert is let through, as notify.py does: money being spent, a stuck service, the terminals stopped.
-      queue.toast = queue.toast.filter((a) => a.level === 'critical');
-      queue.notify = queue.notify.filter((a) => a.level === 'critical');
-    }
-    const wall = Date.now();
+  function notify(ctx) {
+    if (!ctx.mine) return;
+    const alerts = ctx.mine.alerts || [];
+    const { alerts_enabled: wanted, quiet_hours: hours } = ctx.mine.settings || {};
+    const now = ctx.now / 1000;
+    const news = listed ? alerts.filter((alert) => !listed.has(alert.id)) : [];
+    listed = new Set(alerts.map((alert) => alert.id));
+    const worth = (alert) => listed.has(alert.id) && !alert.dismissed && !(alert.snoozed_until > now) && now - alert.at <= EXPIRE
+      && choice.kinds[alert.kind] && (alert.level === 'critical' || !quiet(hours, ctx.now));
     const looking = !document.hidden && document.hasFocus();
-    if (queue.notify.length) {
-      if (looking || !prefs.enabled || permission() !== 'granted') {
-        queue.notify = [];
-      } else if (wall - lastAt.notify >= NOTIFY_GAP_MS) {
-        notify(merge(queue.notify));
-        queue.notify = [];
-        lastAt.notify = wall;
+    waiting = wanted === false || looking || !choice.enabled || permission() !== 'granted' ? [] : [...waiting, ...news].filter(worth);
+    if (!waiting.length || ctx.now - last < GAP_MS) return;
+    last = ctx.now;
+    const due = waiting;
+    waiting = [];
+    show(due);
+  }
+
+  // ---- The server's passing notices ------------------------------------------------------------------------------------
+
+  // What just happened on the Mac you look at and stands nowhere on the page. Those that stay are under Needs you.
+  const TONES = { info: 'info', good: 'good', warning: 'warn', critical: 'bad' };
+  let passed = null;                           // {mac, ids}: those already there when the page came are no news
+
+  function notices(ctx) {
+    if (!ctx.state) return;
+    const passing = (ctx.state.notices || []).filter((notice) => !notice.sticky);
+    const before = passed && passed.mac === ctx.mac.ref ? passed.ids : null;
+    passed = { mac: ctx.mac.ref, ids: new Set(passing.map((notice) => notice.id)) };
+    if (before) passing.filter((notice) => !before.has(notice.id)).forEach((notice) => AD.toast(maskEmail(notice.message), TONES[notice.level]));
+  }
+
+  // ---- VoiceOver ---------------------------------------------------------------------------------------------------------
+
+  const AGAIN_MS = 60000;                      // the same thing is said at most once a minute
+  let heard = null;                            // {mac, stages: limit → soon, resetting, refilled or null}
+  const saidAt = new Map();
+
+  // The Claude Code accounts of the Mac you look at: a reset within 15 minutes, one that is happening, and a refill.
+  function say(ctx) {
+    if (!ctx.state || ctx.device) return;
+    const accounts = AD.model.accounts(TERMINALS, ctx.state);
+    const soon = new Map(resetsSoon(accounts, ctx).map(({ account, limit, left }) => [`${account.id} ${limit.id}`, left]));
+    const stages = new Map();
+    for (const account of accounts) {
+      const { columns, others } = AD.model.limits(account, ctx);
+      for (const limit of [...columns, ...others]) {
+        const id = `${account.id} ${limit.id}`;
+        const stage = /^(resetting|refilled)$/.test(limit.state) ? limit.state : soon.has(id) ? 'soon' : null;
+        stages.set(id, stage);
+        const before = heard && heard.mac === ctx.mac.ref ? heard.stages.get(id) : undefined;
+        if (!stage || before === undefined || before === stage || ctx.now - (saidAt.get(`${id} ${stage}`) || -Infinity) < AGAIN_MS) continue;
+        saidAt.set(`${id} ${stage}`, ctx.now);
+        AD.dom.announce(t(AD.accounts.WORDS.heard[stage], { label: AD.accounts.label(account), window: limit.name, countdown: AD.countdown(soon.get(id)) }));
       }
     }
-    if (queue.toast.length && !document.hidden && wall - lastAt.toast >= TOAST_GAP_MS) {
-      const item = merge(queue.toast);
-      AD.dom.toast(AD.dom.maskEmail(item.message), { level: item.level, sticky: false, title: AD.dom.maskEmail(item.title) });
-      queue.toast = [];
-      lastAt.toast = wall;
-    }
+    heard = { mac: ctx.mac.ref, stages };
   }
 
-  /** A new state: title, favicon, then any alerts it brings. */
-  function render(state, nowMs) {
-    if (!state) return;
-    updateTitle(state, nowMs);
-    updateFavicon(state, nowMs);
-    collect(state);
-    deliver(state, nowMs);
+  if (IN_TAB) {
+    AD.app.view('title', { name: 'the tab’s title', when: (ctx) => ctx.connection === 'ok' && !!signal(ctx), draw: title });
+    AD.app.watch('the tab’s icon', icon);
+    AD.app.watch('the browser’s notifications', notify);
   }
+  AD.app.watch('passing notices', notices);
+  AD.app.watch('resets and refills, for VoiceOver', say);
 
-  /** A clock tick: title and favicon follow the time; waiting alerts go out once their gap has passed. */
-  function tick(state, nowMs) {
-    if (!state) return;
-    updateTitle(state, nowMs);
-    updateFavicon(state, nowMs);
-    deliver(state, nowMs);
-  }
-
-  AD.alerts = { render, requestPermission, tick, preferences, setPreferences };
+  AD.alerts = { preferences, setPreferences, requestPermission };
 })();
