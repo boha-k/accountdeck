@@ -10,7 +10,8 @@
     app: {
       name: 'AccountDeck 2',
       windowTitle: 'AccountDeck 2 — {mac}',
-      claude_cli: 'Claude Code', codex: 'Codex', claude: 'Claude Desktop', antigravity: 'Antigravity'
+      claude_cli: 'Claude Code', codex: 'Codex', claude: 'Claude Desktop', antigravity: 'Antigravity',
+      bothClaude: 'Claude'
     },
 
     toolbar: {
@@ -117,33 +118,48 @@
 
     needs: {
       region: 'Needs you',
+      keychainTitle: 'AccountDeck is waiting for the keychain',
+      keychainDetail: 'Unlock it, or choose Allow when macOS asks.',
       signedOutTitle: '{label} is signed out',
       signedOutDetail: 'Terminals skip it until you sign in again.',
       signedOutApp: '{app} can’t use it until you sign in again.',
+      signedOutMany: '{n} {app} accounts are signed out',
+      signedOutManyDetail: '{names}. Terminals skip them until you sign in again.',
+      signedOutManyApp: '{names}. {app} can’t use them until you sign in again.',
       signInAgain: 'Sign In Again…',
+      endsTitle: '{label}’s sign-in ends {when}',
+      endsDetail: 'Renew it now. It takes about a minute.',
+      renewOne: 'Renew…',
       batchTitle: '{n} sign-ins end this week',
       batchDetail: '{names}. Renew them in one go, about a minute each.',
       renew: 'Renew {n}…',
+      switch: 'Switch…',
+      finish: 'Finish…',
       waitingTitle: 'Switching Claude Desktop to {label} when Claude is idle',
       waitingDetail: 'Waiting for “{session}” (working).',
       cancel: 'Cancel',
       switchNow: 'Switch Now…',
+      reconfirmTitle: 'Confirm the switch to {label} again',
       allOutTitle: 'Terminals wait until {label} is back {when}',
       allOutDetail: 'That’s in {countdown}. {resets} hold limit resets.',
       useReset: 'Use a Limit Reset…',
       reportTitle: 'Switched Claude Desktop to {label}',
       reportDetail: 'Claude reopened as {label} at {clock}. Its 2 sessions were idle.',
+      switchedTitle: 'Switched {app} to {label}',
       undo: 'Undo',
       dismiss: 'Dismiss',
       runwayTitle: 'Terminals may run out before a weekly reset',
       runwayDetail: 'At today’s pace the room lasts until about {when}. The first weekly reset is {reset}.',
-      outageTitle: 'Claude is having an incident',
+      // {app} is "Claude" (app.bothClaude) when one incident is about both Claude apps; in degradedTitle too.
+      outageTitle: '{app} is having an incident',
       outageDetail: 'Readings may be late. Switching still works.',
       statusPage: 'Status Page',
       staleTitle: 'Usage readings are {age} old',
       staleDetail: 'AccountDeck can’t reach Anthropic right now. It keeps trying; switching still works.',
       stoppedTitle: '{n} terminal sessions stopped at a limit',
       stoppedDetail: '{names} need you to type continue.',
+      stoppedOne: 'A terminal session stopped at a limit',
+      stoppedOneDetail: '{name} needs you to type continue.',
       stoppedWait: '{names} need you to type continue once a limit refills.',
       hide: 'Hide',
       linkDownTitle: 'Can’t reach {main}',
@@ -151,6 +167,7 @@
       tryAgain: 'Try Again',
       versionTitle: 'Update AccountDeck on {mac}',
       versionDetail: '{mac} runs {old} and {other} runs {new}. {other} shows here again after the update.',
+      versionDetailMain: '{mac} runs {old} and {other} runs {new}. They can’t talk until {mac} is updated.',
       update: 'Update…',
       deliveryTitle: '{label}’s new sign-in is waiting for {main}',
       deliveryDetail: 'It stays sealed on {me} and goes to {main} when it’s back. Don’t sign in again.',
@@ -191,6 +208,11 @@
       forget: 'Forget This Move…',
       restoredTitle: 'AccountDeck’s data on {mac} was restored from a copy',
       restoredDetail: 'It still held {label}, which is on {other}. That old sign-in was put away.',
+      restoredSeveral: 'It still held {names}. Those old sign-ins were put away.',
+      recallTitle: '{main} asked for {label} back',
+      recallDetail: 'It goes back when no session here uses it.',
+      keepingTitle: '{label} is almost out',
+      keepingDetail: '{why} Claude Code here keeps using {label} up to 99%.',
       quietTitle: '{mac} hasn’t been heard from in {n} days',
       quietDetail: 'It holds {names}. If {mac} is lost, remove it in Settings › Macs.',
       keysTitle: '{mac}’s link keys are missing',
@@ -199,6 +221,8 @@
       relayLostTitle: 'The relay doesn’t know this link any more',
       relayLostDetail: 'Every account stays where it is until the relay is set up again.',
       relayLostThere: 'Every account stays where it is. Set the relay up again on {main}.',
+      relayDeleted: 'This link was deleted at the relay. Stop linking, then set it up again. Every account stays where it is.',
+      relayDeletedThere: 'This link was deleted at the relay. Every account stays where it is until linking is set up again on {main}.',
       relayAgain: 'Set Up Again…',
       unusableTitle: '{app} sign-ins from {main} didn’t work on {mac}',
       unusableDetail: 'Nothing was lost. {label} is still on {main}.',
@@ -208,9 +232,12 @@
       removedTitle: '{main} removed this Mac from the link',
       removedDetail: 'This Mac works on its own again. What it held stays here.',
       slowedTitle: 'Updates from {main} are slower until {clock}',
+      slowedOthers: 'Updates to your other Macs are slower until {clock}',
       slowedDetail: 'The relay is near its daily limit. Actions still go through.',
       mergeTitle: 'Review linking {mac}',
-      mergeDetail: 'Nothing changes on either Mac until one of you confirms.',
+      mergeDetail: 'Nothing changes on either Mac until you confirm.',
+      mergeTitleThere: 'Review linking on {mac}',
+      mergeDetailThere: 'Nothing changes on either Mac until you confirm it there.',
       review: 'Review…',
       degradedTitle: '{app} is running slowly',
       degradedDetail: 'Readings may be late; the last good ones are kept.',
@@ -226,7 +253,9 @@
       importTitle: '{n} accounts came from your PC',
       importDetail: '{m} need a look before they can be used.',
       useItTitle: '{label}’s weekly limit resets in {countdown} with {left}% unused',
-      useItDetail: 'Switch to it now to use that room before it resets.'
+      useItDetail: 'Switch to it now to use that room before it resets.',
+      suggestTitle: '{label} has more room',
+      suggestDetail: '{left}% left. {from} is running low.'
     },
 
     list: {
@@ -539,7 +568,10 @@
       heard: 'Last heard from at {clock}, {age} ago',
       tryAgain: 'Try Again',
       signIn: 'Sign In Again to {label}…',
+      signInMany: 'Sign In Again to {n} Accounts…',
       renew: 'Renew {n} Sign-Ins…',
+      renewOne: 'Renew {label}’s Sign-In…',
+      recover: 'Recover…',
       cancel: 'Cancel Switch to {label} ({app})',
       useReset: 'Use a Limit Reset…',
       line: '{app}: {label} · {value}% {unit} ({limit})',
@@ -627,16 +659,16 @@
     }
   };
 
-  // A Mac's name ("MacBook Pro"), unless it is long, and a day with its number ("Wed 16:00", "Dec 24") stay in one
-  // piece at the end of a line.
+  // A Mac's name ("MacBook Pro"), unless it is long, and a time or a day with its number ("Wed 4:00 PM", "Dec 24") stay
+  // in one piece at the end of a line.
   const MACS = new Set(['mac', 'me', 'main', 'other']);
-  const DAY = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?=\d|[A-Z][a-z]{2}\b)/g;
+  const TIME = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|\d?\d:\d\d) (?=\d|[A-Z][a-z]{2}\b|[AP]M\b)/g;
 
   /** Fill the {placeholders} of `text` from `values`; one without a value stays as it is. */
   AD.t = (text, values) => String(text).replace(/\{(\w+)\}/g, (whole, name) => {
     if (!values || values[name] === undefined) return whole;
     const value = String(values[name]);
-    return MACS.has(name) && value.length <= 16 ? value.replace(/ /g, '\u00a0') : value.replace(DAY, '$1\u00a0');
+    return MACS.has(name) && value.length <= 16 ? value.replace(/ /g, '\u00a0') : value.replace(TIME, '$1\u00a0');
   });
 
   /** How old something is, for "{age} ago": "1 min", "42 min", "3 h", "2 days". */
