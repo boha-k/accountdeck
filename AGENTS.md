@@ -104,7 +104,9 @@ installed works; name it with `ACCOUNTDECK_PYTHON`.
   No shell runs text taken out of these scripts (`bash -c`, `eval`, `source`, a pipe into `bash`). The one
   exception is `tools/upgrade/lock_check.py`, and only as it is: it checks that its excerpt of `install.sh` holds
   function definitions only, gives what it starts a `HOME` of its own, and runs only inside `upgrade_test.sh`'s
-  hermetic wrapper (`tests/test_install_lock_check.py`).
+  hermetic wrapper (`tests/test_install_lock_check.py`). `install.sh` and `uninstall.sh` also stop by themselves
+  when only a part of them runs: the first statement of their `main` ends the script unless `LABEL` holds the
+  name the top of the file sets (`tests/test_install_guard.py`).
 - Never deploy the relay or point a test at a real one. Tests use `link/fake_relay.py` on a loopback port (safe
   mode refuses every other host) or the in-memory hub.
 - Never print tokens, cookies or secret-bearing URLs. Runtime credentials live only in the data folder.

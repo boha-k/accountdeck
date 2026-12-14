@@ -77,7 +77,7 @@ folder; its `agy` is a stand-in too.
   with `--prefix DIR` or `--dry-run` while developing. `install.sh --prefix DIR` installs below `DIR` and
   never opens the app (it implies `--no-launch`), which is what makes it safe for testing. No shell runs text
   taken out of these scripts; `tools/upgrade/lock_check.py` is the one exception, and AGENTS.md says why it is
-  safe.
+  safe. `install.sh` and `uninstall.sh` also stop by themselves when only a part of them runs.
 - **Never link a real Mac or use a real relay while developing.** Tests use `link/fake_relay.py` on a loopback
   port (safe mode refuses every other host) or an in-memory carrier, and temporary keychains instead of the
   `AccountDeck2 link` items in your login keychain. No test or script deploys the relay: each owner deploys

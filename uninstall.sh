@@ -28,6 +28,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'AccountDeck 2 was not removed: %s\n' "$*" >&2; exit 1; }
 
 main() {
+    [ "${LABEL:-}" = local.accountdeck2 ] || { printf '%s\n' 'uninstall.sh: only a part of this file is running, so it stops here. Nothing was changed.' >&2; exit 2; }
     local delete_data=0 prefix="" manage=true base
     while [ $# -gt 0 ]; do
         case "$1" in

@@ -847,6 +847,7 @@ installed_version() {
 }
 
 main() {
+    [ "${LABEL:-}" = local.accountdeck2 ] || { printf '%s\n' 'install.sh: only a part of this file is running, so it stops here. Nothing was changed.' >&2; exit 2; }
     local launch=1 at_login=0 prefix="" manage=true dry_run=0 skip_tests=0
     while [ $# -gt 0 ]; do
         case "$1" in
