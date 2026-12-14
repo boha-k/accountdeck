@@ -159,6 +159,7 @@
     swap: ({ args }) => [say(NOTE.swapped[0], args), say(NOTE.swapped[1], args)],
     restored: ({ args }) => {
       const [label, ...more] = args.labels || [];
+      if (!label && args.text) return split(args.text);                // "those old sign-ins" says nothing without them
       return [say(N.restoredTitle, args), (!more.length && say(N.restoredDetail, { label, other: args.other })) || tell(N.restoredSeveral, { names: together(args.labels) })];
     },
     removed: ({ args }) => [args.main ? t(N.removedTitle, args) : N.removedHere, N.removedDetail],
