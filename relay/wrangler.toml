@@ -1,0 +1,18 @@
+# The relay of AccountDeck's Linked Macs. README.md says how to deploy it and set its one secret, SETUP_TOKEN_SHA256.
+name = "accountdeck-relay"
+main = "worker.js"
+compatibility_date = "2026-12-08"       # the newest date it was tested with
+workers_dev = true
+preview_urls = false                    # no address for a version that is not the live one
+
+# Cloudflare keeps no log of the requests. `wrangler tail` still shows them live.
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "Relay"
+
+[exports.Relay]
+type = "durable-object"
+storage = "sqlite"
