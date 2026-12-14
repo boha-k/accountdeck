@@ -1183,7 +1183,7 @@ class PairingTests(LinkTestCase):
                                                 "Work": ("pro", "unmerged", 5)})
         self.assertIsNone(self.pro.deck.find("codex", "Back"))
         for mac, copy, rows in ((self.main, copies[0], {"Work": "old", "Back": "old"}),
-                                (self.pro, copies[1], {"Work": "old", "Mine": "old"})):
+                                (self.pro, copies[1], {"Work": "old", "Mine": "old", "Back": "signin"})):
             standing = mac.put_back(copy)       # from the old link: no number in it is one of the new link's
             self.assertEqual((standing.keys, standing.data), ("ok", "restored"))
             self.assertEqual({mac.deck.account(key)["label"]: what for key, what in standing.rows.items()}, rows)
@@ -1506,6 +1506,7 @@ class KeyringTests(LinkTestCase):
         out = OutMark(self.PRO, 1, MOVE)
         self.assertEqual(go(main, MOVE, "sent"), (out, None))
         self.assertEqual(go(main, MOVE, "took", holder=self.PRO, status="lent", epoch=1), (out, None))
+        self.assertEqual(keyring._from_database(main.store, None).out, {ref: out})  # the same when the item was lost
         main.store._write("DELETE FROM link_moves")                                 # pruned, or a rebuilt database
         self.assertEqual(says(main), (out, None))                                   # the move is still known by its id
         main.store.set_account("codex", "acct-1", epoch=2)
@@ -1551,6 +1552,9 @@ class KeyringTests(LinkTestCase):
                          (OutMark(None, 6, MOVE), HeldMark(None, 6, OTHER, "lent")))
         main.store.set_account("codex", "back", status="adopted", epoch=7)           # signed in here since: not that move
         self.assertEqual(main.keyring.record(main.store).held[account_ref("codex", "back")], HeldMark(None, 7, None, "adopted"))
+        main.store.set_move(MOVE, "took")
+        main.store.set_account("codex", "lent", holder=self.AIR, epoch=8)           # and that one went on, by another move
+        self.assertEqual(main.keyring.record(main.store).out[account_ref("codex", "lent")], OutMark(self.AIR, 8, None))
 
         pro = self.linked(self.pro, role="linked")
         self.assertEqual(begin(pro, MOVE, "lend", 1, giver=self.PRO, receiver=own), (None, None))
@@ -1561,12 +1565,13 @@ class KeyringTests(LinkTestCase):
         self.assertEqual(begin(pro, OTHER, "return", 2), (None, held))
         pro.deck.update(row, owner="moved")
         self.assertEqual(go(pro, OTHER, "sent"), (OutMark(self.PRO, 2, OTHER), None))
-        self.assertEqual(go(pro, OTHER, "took", holder=self.PRO, status="lent", epoch=2), (None, None))
+        given = (OutMark(self.PRO, 2, None), None)                                  # it stays named, with nothing to offer
+        self.assertEqual(go(pro, OTHER, "took", holder=self.PRO, status="lent", epoch=2), given)
         pro.deck.update(row, owner="v2")                                            # signed in by hand; its row follows
         self.assertEqual(says(pro), (None, HeldMark(None, 2, None, "unmerged")))
         pro.deck.update(row, owner="moved")
         third = "e6" * 16                       # a delivery: the new sign-in was never an account here
-        self.assertEqual(begin(pro, third, "deliver", 3), (None, None))
+        self.assertEqual(begin(pro, third, "deliver", 3), given)
         self.assertEqual(go(pro, third, "sent"), (OutMark(self.PRO, 3, third), None))
 
         # Until it is sent, a sign-in is still here, whatever its rows say by then: a crash undoes the move.
@@ -1637,8 +1642,9 @@ class KeyringTests(LinkTestCase):
         pro.deck.update(given, owner="moved")
         pro.keyring.record(pro.store)
         pro.deck.update(given, owner="v2")                                           # usable again in an older copy
+        other = pro.deck.save_account("codex", "other", "Other", "other@example.test")  # so is one the item doesn't name
         pro.store.set_meta(ledger=2)
-        self.assertEqual(self.ring(pro).check(pro.store).rows, {given: "away", kept: "here"})
+        self.assertEqual(self.ring(pro).check(pro.store).rows, {given: "away", kept: "here", other: "away"})
 
     def test_every_order_of_making_and_ending_a_link_is_told_apart(self):
         mac = self.linked(self.main)
@@ -1695,25 +1701,29 @@ class KeyringTests(LinkTestCase):
     def test_what_the_item_says_once_a_link_is_over(self):
         """Who has what, with no Mac named (§3.4): so an older copy never brings back what is elsewhere."""
         mac, own = self.linked(self.pro, role="linked"), self.IDENTITY.mac
-        self.save(mac, "adopted", "declined", "sent", "given", "removed", "by hand")
+        self.save(mac, "adopted", "declined", "sent", "given", "removed", "by hand", "delivered")
         for name, holder, status, epoch in (("adopted", own, "adopted", 1), ("declined", own, "held", 2),
                                             ("sent", own, "held", 3), ("given", self.PRO, "lent", 4),
                                             ("removed", own, "unmerged", 0)):
             mac.store.set_account("codex", name, holder=holder, status=status, epoch=epoch)
-        for move, name, epoch in ((MOVE, "declined", 5), (OTHER, "sent", 6)):
+        for move, name, epoch in ((MOVE, "declined", 5), (OTHER, "sent", 6), ("e6" * 16, "delivered", 2)):
             mac.store.add_move(move, kind="return", provider="codex", identity=name, giver=own, receiver=self.PRO, epoch=epoch,
                                side="giver", state="freezing")
             mac.store.set_move(move, "sent")
         ledger = mac.keyring.record(mac.store)
-        ledger.out["0123456789abcdef"] = OutMark(self.PRO, 3, None)     # this data folder doesn't know the account
+        ledger.out["0123456789abcdef"] = OutMark(self.PRO, 3, None)     # this data folder doesn't know the accounts
+        ledger.held["fedcba9876543210"] = HeldMark(self.PRO, 3, MOVE, "held")
+        del ledger.out[account_ref("codex", "delivered")]               # and the item hasn't heard of these two
         mac.keyring._store_ledger(ledger)
-        mac.store.set_move(MOVE, "returned", reason="capacity")         # and the item hasn't heard of it
+        mac.store.set_move(MOVE, "returned", reason="capacity")
         mac.deck.remove(mac.deck.find("codex", "removed")["id"])
         mac.keyring.forget(mac.store)
         ledger = mac.keyring.load_ledger()
         self.assertEqual(ledger.held, {account_ref("codex", "adopted"): HeldMark(None, 1, None, "adopted"),
-                                       account_ref("codex", "declined"): HeldMark(None, 2, None, "held")})
+                                       account_ref("codex", "declined"): HeldMark(None, 2, None, "held"),
+                                       "fedcba9876543210": HeldMark(None, 3, None, "held")})
         self.assertEqual(ledger.out, {account_ref("codex", "sent"): OutMark(None, 6, None),
+                                      account_ref("codex", "delivered"): OutMark(None, 2, None),
                                       account_ref("codex", "given"): OutMark(None, 4, None),
                                       account_ref("codex", "removed"): OutMark(None, 1, None),      # 0: no link took it
                                       "0123456789abcdef": OutMark(None, 3, None)})
@@ -1907,19 +1917,60 @@ class RestoreTests(LinkTestCase):
         self.assertEqual(self.rows(self.main, self.main.keyring.check(self.main.store)),
                          {"Work": "here", "Back": "here", "Lost": "signin"})
 
-    def test_the_same_copy_put_back_twice(self):
-        """MacBook Pro has given Work back. In the copy Work is still there, and the copy's link row says so too, also after
-        the account was put right: the item must not take that for true."""
+    def test_a_linked_mac_remembers_what_it_gave_back(self):
+        """MacBook Pro has given Work back. One copy of its folder is from before Work, Mine and New came, in the other one
+        Work is still there, and that copy's link row says so too. They are put back in turn, and once more after the link's
+        end. Whatever the wrong copy doesn't know is here again with the right one."""
         self.save(self.main, "Work")
+        self.save(self.pro, "PC", owner="on_pc")
+        first, store = self.pro.copied(), self.pro.store
+        self.pro.deck.remove(self.pro.deck.find("codex", "PC")["id"])
         self.link()
+        store.set_account("codex", "Mine", holder=None, status="signin", epoch=store.next_epoch())      # an earlier link's
+        before = self.pro.copied()
+        self.save(self.pro, "Mine", "New")
+        store.set_account("codex", "Mine", holder=store.meta("mac"), status="adopted", epoch=store.next_epoch())
+        self.main.store.raise_epoch_floor(store.epoch_floor())
         self.moved("Work", self.main, self.pro)
-        copy = self.pro.copied()
+        during = self.pro.copied()
         self.moved("Work", self.pro, self.main)
-        for _ in range(2):
-            standing = self.found(self.pro, copy, "ok", Work="away")
-            self.pro.deck.update(self.pro.deck.find("codex", "Work")["id"], owner="moved")
+        work, main = account_ref("codex", "Work"), self.main.store.meta("mac")
+        self.found(self.pro, first, "ok")       # the item doesn't know PC: its sign-in may be on its way from there
+        for copy in (before, during, during, before):
+            right = {} if copy is before else {"Work": "away", "Mine": "here", "New": "here"}
+            standing = self.found(self.pro, copy, "ok", **right)
+            self.assertEqual(standing.ledger.out, {work: OutMark(main, 4, None)})
+            self.assertEqual(standing.lost, [] if right else [account_ref("codex", name) for name in ("Mine", "New")])
+            if right:
+                self.pro.deck.update(self.pro.deck.find("codex", "Work")["id"], owner="moved")
+                self.pro.store.set_account("codex", "Work", holder=main, epoch=4)
             self.pro.store.set_meta(ledger=standing.ledger.ledger)
             self.pro.raise_ledger()
+        self.part()
+        self.found(self.pro, during, "none", Work="signin", Mine="here")
+
+    def test_an_account_removed_between_two_links_is_not_forgotten(self):
+        """MacBook Pro kept Work, and the Main Mac signed in to it again. Removed there once the link is over, it has no row
+        when the two are linked again, and an old copy still has the sign-in that MacBook Pro has."""
+        self.save(self.main, "Work")
+        self.link()
+        copy = self.main.copied()
+        self.moved("Work", self.main, self.pro)
+        self.part("Work")
+        self.main.pairing.setup(RELAY, SETUP)
+        self.main.raise_ledger()
+        self.assertEqual(self.links(self.main), {"Work": ("main", "held", 2)})
+        last = self.main.copied()
+        self.main.store.set_meta(status="leaving")
+        self.main.connect(None)
+        self.main.keyring.forget(self.main.store)
+        self.main.deck.remove(self.main.deck.find("codex", "Work")["id"])
+        self.link()
+        self.main.raise_ledger()
+        self.assertEqual(self.found(self.main, copy, "ok", Work="old").ledger.held,
+                         {account_ref("codex", "Work"): HeldMark(None, 2, None, "held")})
+        self.found(self.main, last, "ok", Work="here")
+
 
     def test_what_is_away_stays_known_after_a_copy_that_is_too_old(self):
         """The first copy is from before Work was added, the second one has it. MacBook Pro has it all the time."""

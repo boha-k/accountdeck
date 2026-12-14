@@ -22,7 +22,8 @@ that 50 accounts and 8 Linked Macs stay small. A peer is named by its place in `
 It is the database's rows, said again (`record`): one function of those rows, not a second bookkeeping, so catching up
 after a crash is the same call as the step itself. `out`: the sign-ins this Mac gave away and has not got back; with no
 peer, nobody is known to hold it (it ends at Sign In Again). `held`: those it holds that belong to the link; on a Linked
-Mac, every usable Claude Code and Codex row.
+Mac, every usable Claude Code and Codex row. What it says of an account stays until a link row says something else: an
+account that was removed, or that an older copy doesn't know, may be back with the next copy.
 
 It outlives the link (§0A A9). A data folder from before the link's end, put back later, would otherwise bring back what
 another Mac still has. So the end of a link rewrites it, without `main` and peers (`forget`), and nothing ever deletes
@@ -109,7 +110,8 @@ class PeerMark:
 @dataclass(frozen=True)
 class OutMark:
     """A sign-in this Mac doesn't have: `to` whom it went (None: nobody is known to hold it), at which epoch (0: no link
-    took it, as with an account that is still on a PC), by which move."""
+    took it, as with an account that is still on a PC), by which move (None on a Linked Mac once the Main Mac took it:
+    then a copy put back has nothing to offer again)."""
     to: str | None
     epoch: int
     move: str | None
@@ -156,7 +158,8 @@ class Standing:
           link may still have the copy's sign-in. The row is "v2"; its record and stash go, so it asks for a sign-in.
           "signin": nobody is known to hold it. Its record and stash go and it asks for a sign-in; frozen while there is
           a link, but "v2" when `keys` is "none", because without a link nothing would ever unfreeze it.
-    lost  refs the item says are held here, with no row left for them: this Mac does not hold them any more.
+    lost  refs the item says are held here, with no row left for them: this Mac does not hold them now. The item goes on
+          naming them, as a newer copy may have them.
     removed  peers the old database still has and the item does not: they were removed since, and stay removed.
     """
     keys: str
@@ -388,13 +391,21 @@ def _accounts(store):
             if row["provider"] in protocol.LINK_PROVIDERS}
 
 
+def _link_rows(store, known):
+    """{account_ref: link row}, without those older than what the item says is here: they came with a copy of the folder
+    from before that, so the item knows better (`_remembered`)."""
+    rows = {account_ref(row["provider"], row["identity"]): row for row in store.accounts()}
+    return {ref: row for ref, row in rows.items() if ref not in known.held or row["epoch"] >= known.held[ref].epoch}
+
+
 def _remembered(known, rows, accounts):
-    """The item's own `out` marks that no link row (`rows`) speaks for: accounts of an earlier link, and those whose
-    rows an older copy of the folder didn't have. They stay until the account gets a link row: once forgotten, the next
-    copy put back would bring back a sign-in that another Mac has. One that no link took (epoch 0) goes when the account
-    is usable here."""
-    return {ref: mark for ref, mark in known.out.items()
-            if ref not in rows and (mark.epoch or ref not in accounts or is_frozen(accounts[ref]))}
+    """(out, held): the item's own marks that no link row (`rows`) speaks for, of accounts of an earlier link and those
+    whose rows an older copy of the folder didn't have. They stay until the account gets a link row: once forgotten, the
+    next copy put back would bring back a sign-in that another Mac has. A sign-in that no link took away (epoch 0) is
+    forgotten when the account is usable here."""
+    return ({ref: mark for ref, mark in known.out.items()
+             if ref not in rows and (mark.epoch or ref not in accounts or is_frozen(accounts[ref]))},
+            {ref: mark for ref, mark in known.held.items() if ref not in rows})
 
 
 def _ended(store, known: LedgerDoc | None) -> LedgerDoc:
@@ -403,34 +414,40 @@ def _ended(store, known: LedgerDoc | None) -> LedgerDoc:
     who had it: Stop Linking has made the frozen accounts "v2" again by now. One that was removed here has a link row
     and no account: an old copy must not bring it back."""
     mac, known = store.meta("mac"), known or LedgerDoc(store.meta("mac"))
-    moves, rows, accounts = store.moves(), store.accounts(), _accounts(store)
-    sent = {account_ref(move["provider"], move["identity"]): move["epoch"] for move in moves if move["state"] == "sent"}
-    out, held = {}, {}
-    for row in rows:
-        ref = account_ref(row["provider"], row["identity"])
-        if row["holder"] == mac and ref in accounts and ref not in sent:
+    moves, rows, accounts = store.moves(), _link_rows(store, known), _accounts(store)
+    out, held = {account_ref(move["provider"], move["identity"]): OutMark(None, move["epoch"], None)
+                 for move in moves if move["state"] == "sent"}, {}
+    for ref, row in rows.items():
+        if ref in out:
+            continue
+        if row["holder"] == mac and ref in accounts:
             held[ref] = HeldMark(None, row["epoch"], None, row["status"])
         else:
-            out[ref] = OutMark(None, max(1, sent.get(ref, row["epoch"])), None)     # 0 would mean: no link took it
-    out.update({ref: replace(mark, to=None) for ref, mark in _remembered(known, {**out, **held}, accounts).items()})
+            out[ref] = OutMark(None, max(1, row["epoch"]), None)        # 0 would mean: no link took it
+    also_out, also_held = _remembered(known, {**out, **held}, accounts)
+    out.update({ref: replace(mark, to=None) for ref, mark in also_out.items()})
+    for ref, mark in also_held.items():
+        if mark.epoch:                          # one that never moved can't be on another Mac either
+            held[ref] = replace(mark, origin=None, move=None)
     return LedgerDoc(mac, None, max(known.ledger, store.ledger()) + 1, max(known.seq_block, store.seq_block()),
                      _floor(store, known, rows, moves), {}, out, held)
 
 
 def _floor(store, known, rows, moves):
-    return max(known.epoch_floor, store.epoch_floor(), *(item["epoch"] for item in (*rows, *moves)))
+    return max(known.epoch_floor, store.epoch_floor(), *(item["epoch"] for item in (*rows.values(), *moves)))
 
 
 def _from_database(store, known: LedgerDoc | None) -> LedgerDoc:
     """What the ledger item must say now. `known`, the item as it is, is asked only for what the rows may not say: a
-    peer's relay token hash, the move behind an account once that move's own row is gone (pruned, or lost), and what
-    this Mac gave away that has no link row (`_remembered`).
+    peer's relay token hash, the move behind an account once that move's own row is gone (pruned, or lost), and the
+    accounts that have no link row (`_remembered`).
 
     Who has a sign-in is `link_accounts.holder`, which changes when a move closes (§6.3, §6.4), with two exceptions: a
     move that is `sent` is away whatever the row says, and one still `freezing` is here, since nothing was sent. Any
     other frozen account isn't here, also when its link row says so: that row came with an older copy."""
-    meta, moves, rows, accounts = store.all_meta(), store.moves(), store.accounts(), _accounts(store)
+    meta = store.all_meta()
     mac, main, known = meta["mac"], meta["main"], known or LedgerDoc(meta["mac"])
+    moves, rows, accounts = store.moves(), _link_rows(store, known), _accounts(store)
     peers = {}
     for peer in store.peers():
         before = known.peers.get(peer["mac"])
@@ -446,31 +463,33 @@ def _from_database(store, known: LedgerDoc | None) -> LedgerDoc:
         elif move["state"] == "took":
             took[ref, move["side"], move["epoch"]] = move
     here = {ref for ref, row in accounts.items() if ref in staying or not is_frozen(row)}
-    held, epochs = {}, {}
-    for row in rows:
-        ref, epoch = account_ref(row["provider"], row["identity"]), row["epoch"]
-        epochs[ref] = epoch
+    held = {}
+    for ref, row in rows.items():
         if ref in out:
             continue
+        epoch = row["epoch"]
         if ref in here and (row["holder"] == mac or ref in staying):
             move, before = took.get((ref, "receiver", epoch)), known.held.get(ref)
             if before is None or before.epoch != epoch:
                 before = HeldMark(None, epoch, None, "held")
             held[ref] = HeldMark(move["giver"] if move else before.origin, epoch, move["id"] if move else before.move,
                                  row["status"])
-        elif mac == main:                       # lent, nobody's, or removed here: an old copy must not bring it back
-            epoch = max(1, epoch)               # 0 would mean: no link took it
-            move, before = took.get((ref, "giver", epoch)), known.out.get(ref)
-            out[ref] = OutMark(row["holder"], epoch, move["id"] if move else
-                               before.move if before is not None and before.epoch == epoch else None)
-    out.update(_remembered(known, {**epochs, **out}, accounts))
+        elif mac == main or ref not in here:    # another Mac's, nobody's or removed: no old copy may bring it back
+            epoch, by = max(1, epoch), None     # 0 would mean: no link took it
+            if mac == main:
+                move, before = took.get((ref, "giver", epoch)), known.out.get(ref)
+                by = move["id"] if move else before.move if before is not None and before.epoch == epoch else None
+            out[ref] = OutMark(row["holder"], epoch, by)
+    also_out, also_held = _remembered(known, {**rows, **out}, accounts)
+    out.update(also_out)
+    held.update(also_held)
     for ref in accounts:                        # what no link row has here
         if ref in out or ref in held:
             continue
-        if mac == main and ref not in here:
+        if ref not in here:
             out[ref] = OutMark(None, 0, None)               # still on a PC
-        elif mac != main and ref in here:
-            held[ref] = HeldMark(None, epochs.get(ref, 0), None, "unmerged")    # signed in by hand, not looked at yet
+        elif mac != main:
+            held[ref] = HeldMark(None, rows[ref]["epoch"] if ref in rows else 0, None, "unmerged")  # signed in by hand
     return LedgerDoc(mac, main, store.ledger(), max(known.seq_block, store.seq_block()),
                      _floor(store, known, rows, moves), peers,
                      {ref: replace(mark, to=mark.to if mark.to in peers else None) for ref, mark in out.items()},
