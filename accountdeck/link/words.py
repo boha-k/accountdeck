@@ -37,6 +37,7 @@ def _minutes(count):
 
 # ---- refusals (§5.2, §5.3) ----
 GONE = "That Mac isn’t linked any more."
+UNKNOWN_CARRIER = "AccountDeck doesn’t know this link’s carrier."
 ON_A_LINKED_MAC = "Do this on the Linked Mac."
 NOT_COPIED = "This AccountDeck isn’t a copy from another Mac."
 

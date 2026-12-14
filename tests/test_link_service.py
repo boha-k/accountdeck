@@ -377,6 +377,32 @@ class LinkedRemoveTests(SyntheticTestCase):
         # A sign-in of its own that isn't merged yet is on no other list: it is this Mac's to remove.
         self.assertEqual(engine.action("remove-plan", {"id": keys["own"]})["plan"]["blockers"], [])
 
+    def test_a_return_sent_keeps_its_link_out(self):
+        """The review's F2 as it tried it (§0A A27 point 1): the return is `sent`, the row here is frozen, and the only
+        copy is this Mac's `link-out`. Remove is refused, so a "declined" later has a row to put the sign-in back into."""
+        engine, me, main, move = self.make_engine(), "a1" * 16, "b2" * 16, "cd" * 16
+        key = self.save_terminal(engine, *terminal_login(new_uuid(), "work@example.test", token="work"))
+        row, link = engine.store.account(key), engine.link
+        link.store.set_meta(role="linked", mac=me, main=main, name="MacBook Pro", group="c3" * 16)
+        link.store.add_peer(main, name="Mac Studio", role="main", x25519=bytes(32), ed25519=bytes(32),
+                            pv_min=protocol.PV_MIN, pv_max=protocol.PV_MAX)
+        link.role = "linked"
+        link.store.set_account("claude_cli", row["identity"], holder=me, status="held", epoch=3, main_id="acc_work")
+        link.store.add_move(move, kind="return", provider="claude_cli", identity=row["identity"], giver=me,
+                            receiver=main, epoch=4, side="giver", state="freezing")
+        link.store.set_move(move, "sent")
+        engine.vault.put("link-out-" + move, {"v": 1, "move": move, "record": engine.vault.get(key)})
+        engine.store.update(key, owner="moved")
+        engine.vault.remove(key)
+        answer = engine.action("remove-plan", {"id": key})
+        self.assertEqual(answer["plan"]["blockers"], [{"code": "unsupported", "message": (
+            f"Choose Mac Studio at the top right to change {row['label']}.")}])
+        with self.assertRaises(DeckError) as refused:
+            engine.action("remove", {"id": key, "plan_id": answer["plan"]["plan_id"]})
+        self.assertEqual(refused.exception.code, "unsupported")
+        self.assertEqual(engine.store.account(key)["owner"], "moved")
+        self.assertIsNotNone(engine.vault.get("link-out-" + move))
+
 
 class Ring:
     """Keyring as LinkService.recover asks it, for a start (§6.11): `check` answers `standing`, or raises `error`, and

@@ -1075,7 +1075,7 @@ class Engine:
         providers["claude_cli"]["pool"] = contract.terminal_pool(state["accounts"], now)
         state["needs"] = needs.build(state, now=now)    # last: it reads all of the above
         self.link.count_needs(state, now)
-        self.raw = deck and {**deck, "needs": copy.deepcopy(state["needs"])}
+        self.raw = deck and {**deck, "now": now, "needs": copy.deepcopy(state["needs"])}   # its times count from `now`
         return self._checked(state)
 
     def _checked(self, state):

@@ -1221,10 +1221,8 @@ def link_fields(world, me, account, now, *, minutes=DEFAULT_SETTINGS["link_retur
     move, block = seat.get("move"), None
     if me != MAIN_MAC and seat["holder"] == MAIN_MAC and not move:
         waits = brought is not None and not brought["accepted"]
-        # A row that waits is not switchable for that alone, which cli_policy.lend_block would take for a lost sign-in.
-        asked = {**account, "switchable": True} if waits else account
         block = words.lend_block(_stop(world, app) or ("accept" if waits and brought["mac"] != mac_ref(me) else None)
-                                 or lend_block(asked, now), app, MAIN_MAC, label=account["label"])
+                                 or lend_block(account, now), app, MAIN_MAC, label=account["label"])
     told = {**seat, "returns_at": _at(now, seat.get("returns_in")),
             "move": move and {"to": move["to"], "unknown": _age(move, now) >= UNKNOWN_AFTER,
                               "forget": _age(move, now) >= FORGET_AFTER and seat["holder"] == me}}
@@ -1360,7 +1358,7 @@ def linked_scene(world, now, ids, theirs, held):
             app: {"active_label": next((a["label"] for a in theirs["accounts"] if a["provider"] == app and a["active"]), None),
                   "switching": theirs["providers"][app]["switching"]} for app in LINK_PROVIDERS}},
         requests=[{**request, "since": now + request["since"]} for request in world["requests"]],
-        lend={app: _offer(_stop(world, app), app, theirs, held, now) for app in LINK_PROVIDERS},
+        lend={app: _offer(_stop(world, app), app, theirs, held, now, to=mac_ref(PRO)) for app in LINK_PROVIDERS},
         notice=_link_notices(world["notices"], block, ids, now),
         slowed_until=_at(now, world["slowed_until"]))
     if world["join"] is not None:
@@ -1410,11 +1408,12 @@ def _merge_row(world, app, label, account):
             "text": words.merge_row(outcome, label, app, MAIN_MAC, waits=waits), "changed": False}
 
 
-def _offer(stop, app, theirs, held, now):
-    """link.lend of one app: what the Main Mac would give, or why it gives none (cli_policy, as the deck has it)."""
+def _offer(stop, app, theirs, held, now, *, to):
+    """link.lend of one app: what the Main Mac would give the Mac `to` (its ref), or why it gives none (cli_policy, as
+    the deck has it). An account that waits for the owner goes only to the Mac that brought it."""
     if stop:
         return {"pick": None, "why": words.lend_block(stop, app, MAIN_MAC)}
-    pick, why = lend_pick(app, theirs["accounts"], theirs["settings"], now, has=held)
+    pick, why = lend_pick(app, theirs["accounts"], theirs["settings"], now, has=held, to=to)
     return {"pick": pick, "why": why and LEND_WHY[why].format(main=MAIN_MAC)}
 
 
