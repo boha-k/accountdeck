@@ -2964,3 +2964,257 @@ class ShownTests(EpochTestCase):
         self.assertEqual([one for one in main.engine.store.accounts() if one["identity"] == lam.identity], [])
         self.assertIsNone(self.link_of(main, lam))
 
+
+
+class ExpireTests(EpochTestCase):
+    """T5 of §6.14: a put-away sign-in goes after 7 days only when somebody has a working one of the account that was
+    renewed since (§0A A14); never by the clock alone (§0A A13), never on a refused look (§0A A29 point 1); after a claim
+    at the earliest 7 days after its notice went (N64); after DECIDED_DAYS in any case."""
+
+    own = OfferBackTests.own
+    deck_says = staticmethod(OfferBackTests.deck_says)
+    offers = staticmethod(OfferBackTests.offers)
+
+    @staticmethod
+    def kept(mac):
+        """{move id: record} of what the Mac has put away."""
+        moves = mac.link.moves
+        return {name: moves._record("link-retired-" + name) for name in moves._ids("link-retired-")}
+
+    @staticmethod
+    def aged(mac, days, **more):
+        """Each put-away record of the Mac says it was put away `days` ago (and what `more` says)."""
+        moves = mac.link.moves
+        for name in moves._ids("link-retired-"):
+            one = moves._record("link-retired-" + name)
+            moves.vault.put("link-retired-" + name, {**one, "at": one["at"] - days * 86400, **more})
+
+    @staticmethod
+    def deck_ends(mac, who, ends):
+        """The account's access token ends then, as the Linked Mac's deck says."""
+        ref, deck = protocol.account_ref(who.provider, who.identity), mac.link.deck
+        mac.link.deck = {**deck, "accounts": [{**one, "credential": {**one["credential"], "expires_at": ends}} if (
+            one.get("link") or {}).get("ref") == ref else one for one in deck["accounts"]]}
+
+    @staticmethod
+    def read_now(mac, who):
+        """The Mac reads the account now, as it does every few minutes: its row says when its access token ends."""
+        key = mac.account(who, who.provider)["id"]
+        if who.provider == "codex":
+            mac.engine.accounts.read(key, active_identity={})
+        else:
+            mac.engine.cli.read(key)
+
+    def renewed(self, rig, main, work):
+        """The Main Mac renews Work an hour on, reads it, and the Laptop's deck says so; no pass on the Laptop yet."""
+        rig.live(3600)
+        main.renew(work, work.provider)
+        self.read_now(main, work)
+        main.link.send_soon()
+        rig.run()
+
+    def test_it_goes_once_a_working_one_was_renewed_since(self):
+        """T3 notes when Work's access token on the Main Mac ends. A week on, nothing renewed it: the clock alone deletes
+        nothing. Renewed on the Main Mac, the put-away one goes."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.own(provider)
+                ((name, one),) = self.kept(laptop).items()
+                self.assertEqual(one["seen"], main.account(work, provider)["expires_at"])
+                rig.live(3600)
+                self.read_now(main, work)
+                self.settle(rig, main, laptop)
+                seen = self.kept(laptop)[name]["seen"]
+                self.assertIsNotNone(seen)
+                self.aged(laptop, 8)
+                laptop.tick()
+                self.assertEqual(list(self.kept(laptop)), [name])      # the clock alone deletes nothing
+                main.renew(work, provider)
+                self.read_now(main, work)
+                self.assertGreater(abs(main.account(work, provider)["expires_at"] - seen), 60)
+                self.settle(rig, main, laptop)
+                self.assertEqual(self.kept(laptop), {})
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_not_before_7_days(self):
+        rig, main, laptop, work, mine = self.own()
+        self.renewed(rig, main, work)
+        self.aged(laptop, 6)
+        laptop.tick()
+        self.assertEqual(len(self.kept(laptop)), 1)
+        self.aged(laptop, 1)
+        laptop.tick()
+        self.assertEqual(self.kept(laptop), {})
+
+    def test_never_on_a_deck_that_can_t_tell(self):
+        """Renewed on the Main Mac, but the deck says the look was refused there, or that nobody has heard of the
+        account's move for a while, or it is no longer the current one: nothing goes."""
+        for said in ({"refused": True}, {"status": "unknown"}, {"status": "moving"}, None):
+            with self.subTest(said=said):
+                rig, main, laptop, work, mine = self.own()
+                self.renewed(rig, main, work)
+                self.aged(laptop, 8)
+                deck, number = laptop.link.deck, laptop.link.deck_number
+                if said is None:
+                    laptop.link.deck_number = number - 1       # an older deck than the newest ctl names
+                else:
+                    self.deck_says(laptop, work, **said)
+                laptop.tick()
+                self.assertEqual(len(self.kept(laptop)), 1)
+                laptop.link.deck, laptop.link.deck_number = deck, number
+                laptop.tick()
+                self.assertEqual(self.kept(laptop), {})
+
+    def test_seen_is_filled_in_by_the_first_pass_that_can(self):
+        """A put-away one without `seen` gets it from the first pass whose deck shows a working one; it goes only once
+        that one was renewed after."""
+        rig, main, laptop, work, mine = self.own()
+        self.aged(laptop, 8, seen=None)
+        self.deck_says(laptop, work, refused=True)
+        laptop.tick()
+        self.assertIsNone(next(iter(self.kept(laptop).values()))["seen"])
+        self.settle(rig, main, laptop)
+        self.assertEqual(next(iter(self.kept(laptop).values()))["seen"], main.account(work)["expires_at"])
+        self.renewed(rig, main, work)
+        laptop.tick()
+        self.assertEqual(self.kept(laptop), {})
+        rig.nothing_lost()
+
+    def test_after_decided_days_it_goes_in_any_case(self):
+        rig, main, laptop, work, mine = self.own()
+        self.aged(laptop, protocol.DECIDED_DAYS - 1)
+        self.deck_says(laptop, work, refused=True)
+        laptop.tick()
+        self.assertEqual(len(self.kept(laptop)), 1)
+        self.aged(laptop, 1)
+        laptop.tick()
+        self.assertEqual(self.kept(laptop), {})
+        rig.nothing_lost()
+
+    def test_a_claim_holds_it_until_7_days_after_its_notice_went(self):
+        """On a Linked Mac by the deck's `link.claimed` (N64): while the notice stands, and for 7 days after."""
+        rig, main, laptop, work, mine = self.own()
+        self.renewed(rig, main, work)
+        self.aged(laptop, 8)
+        now = laptop.engine.clock()
+        for gone, stays in ((None, True), (now - 6 * 86400, True), (now - 8 * 86400, False)):
+            self.deck_says(laptop, work, claimed={"gone": gone})
+            laptop.tick()
+            self.assertEqual(len(self.kept(laptop)), int(stays), gone)
+
+    def test_on_the_main_mac_by_the_reading_of_the_mac_that_has_it(self):
+        """The Main Mac is put back from before a lend: the Laptop's holding is a claim, and the Main Mac's own sign-in
+        is put away. `seen` comes from the Laptop's reading. Renewed there, it still waits while the notice `claimed`
+        stands and for 7 days after it went (§6.11), while the Laptop is silent, and while its look is refused (§0A A29
+        point 1); then it goes."""
+        rig, main, laptop, work = self.two_macs()
+        ref = protocol.account_ref("claude_cli", work.identity)
+        main.use(work)
+        saved = main.copy()
+        main.use(HOME)
+        home = next(line for line in rig.authority.sign_ins
+                    if line.account == ("claude_cli", main.account(HOME)["identity"]))
+        rig.may_lose(home)
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        main.stop()
+        main.put_back(saved, "whole")
+        main.start()
+        self.settle(rig, main, laptop)
+        ((name, one),) = self.kept(main).items()
+        reading = main.link.reading(self.link_of(main, work)["main_id"])
+        self.assertEqual(one["seen"], reading["credential"]["expires_at"])
+        lam = laptop.add("claude_cli", LAMBDA)
+        laptop.use(lam)                         # Work stays the Laptop's, out of Claude Code: AccountDeck renews it
+        rig.pass_time(3600)
+        self.aged(main, 8)
+        laptop.renew(work)
+        self.read_now(laptop, work)
+        self.settle(rig, laptop, main)
+        self.assertEqual(list(self.kept(main)), [name])     # the notice `claimed` stands
+        now = main.engine.clock()
+        main.link.store.note_peer(laptop.id, claimed={ref: now - 6 * 86400})
+        main.tick()
+        self.assertEqual(list(self.kept(main)), [name])
+        main.link.store.note_peer(laptop.id, claimed={ref: now - 8 * 86400})
+        with mock.patch.object(main.link, "there", return_value=None):
+            main.tick()
+        self.assertEqual(list(self.kept(main)), [name])
+        held = main.link.moves._held_there[laptop.id]
+        said = held[("claude_cli", work.identity)]
+        held[("claude_cli", work.identity)] = {**said, "health": "refused"}
+        main.tick()
+        self.assertEqual(list(self.kept(main)), [name])
+        held[("claude_cli", work.identity)] = said
+        main.tick()
+        self.assertEqual(self.kept(main), {})
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost(home)
+
+    def test_one_that_a_delivery_carries_waits_for_its_answer(self):
+        """T6 sends it while the deck says Work died on the Main Mac; then the deck shows a working one renewed since. It
+        stays put away until the answer (`_goes_with`): the delivery may still be declined."""
+        rig, main, laptop, work, mine = self.own()
+        self.deck_says(laptop, work, holder=None, status="signin", dead=True)
+        laptop.tick()
+        (offer,) = self.offers(laptop)
+        self.assertIsNone(offer["closed"])
+        self.deck_says(laptop, work, holder=main.id, status="held", dead=False)
+        self.deck_ends(laptop, work, main.account(work)["expires_at"] + 3600)
+        self.aged(laptop, 8)
+        laptop.tick()
+        self.assertEqual(len(self.kept(laptop)), 1)
+        rig.nothing_lost()
+
+    def test_one_whose_switch_is_under_way_waits_for_it(self):
+        """A switch away from a login typed by hand puts it away first, in `freezing`: until the switch is over its move
+        is open, and nothing deletes the only copy of that login, however old it looks and whatever was renewed."""
+        rig, main, laptop, work = self.lent()
+        self.settle(rig, laptop, main)
+        typed = main.type_login("claude_cli", WORK)
+        main.tick()
+        moves = main.link.moves
+        ends = moves._working_end("claude_cli", work.identity)
+        self.assertIsNotNone(ends)
+        write = CLITransaction.write_login
+
+        def meanwhile(tx, *args, **kwargs):
+            self.aged(main, 8, seen=ends - 3600)        # renewed since, as far as T5 can tell
+            moves._expire()
+            return write(tx, *args, **kwargs)
+        with mock.patch.object(CLITransaction, "write_login", meanwhile):
+            main.use(HOME, "claude_cli")
+        self.assertEqual(TypedAwayTests.put_away(rig, typed), ["Main"])
+
+    def test_a_refused_look_at_its_own_counts_for_nobody(self):
+        """§0A A29 point 1: this Mac's own Codex sign-in, whose look was refused, is no working one for T5."""
+        rig, main, laptop, work = self.two_macs("codex")
+        moves, name = main.link.moves, "f" * 32
+        self.read_now(main, work)
+        moves._put_away(name, "codex", work.identity, main.record(work, "codex"))
+        self.aged(main, 8, seen=1.0)
+        key = main.account(work, "codex")["id"]
+        flags = main.account(work, "codex")["flags"]
+        main.engine.store.update(key, flags={**flags, "refused": main.engine.clock()})
+        moves._expire()
+        self.assertEqual(list(self.kept(main)), [name])
+        main.engine.store.update(key, flags=flags)
+        moves._expire()
+        self.assertEqual(self.kept(main), {})
+        rig.nothing_lost()
+
+    def test_a_deletion_cut_short(self):
+        def make():
+            rig, main, laptop, work, mine = self.own()
+            self.renewed(rig, main, work)
+            self.aged(laptop, 8)
+            return rig
+
+        def then(rig, last):
+            laptop = rig["Laptop"]
+            laptop.tick()
+            self.assertEqual(self.kept(laptop), {})
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop"), 0)

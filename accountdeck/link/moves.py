@@ -117,6 +117,8 @@ REBUILT_AGAIN = ("unverified", "version", "capacity")
 FULL_THERE = "{main} has {count} accounts from this Mac to accept first."
 NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds the account, whoever is named (§6.5)
 BROUGHT = "brought"                             # the mark of a row another Mac brought to the Main Mac (§3.1, §0A A23)
+DAY = 86400.0
+RENEWED_BY = 60.0                               # T5: a sign-in whose access token ends this much apart was renewed
 WRONG_KEPT = 32                                 # the sign-ins of another account that a Mac offered, remembered for each
 SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
 
@@ -166,6 +168,11 @@ def _waits(row):
     """The row waits for the owner: a delivery made it, and nobody accepted it yet (§0A A21 point 1)."""
     mark = (row or {}).get("flags", {}).get(BROUGHT)
     return isinstance(mark, dict) and not mark.get("accepted")
+
+
+def _number(value):
+    """A time or a count as JSON brings it: a number, and not True or False."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _named(record, email):
@@ -2341,7 +2348,8 @@ class Moves:
                          status=status, claim=claim and holder is not None)
             return
         with self._step():
-            self.store.set_account(provider, identity, holder=holder, status=status, epoch=epoch, **NEW_HOLDING)
+            self.store.set_account(provider, identity, main_id=row["id"], holder=holder, status=status, epoch=epoch,
+                                   **NEW_HOLDING)
         diagnostics.log("link.holder", provider=provider, acct=diagnostics.account_ref(row["id"]), status=status)
         self._changed()
 
@@ -2385,6 +2393,8 @@ class Moves:
             if self.service.keyring.copied(self.store):
                 return                          # nothing of the copied link goes before its owner has decided
         self._try(self._leftovers)
+        if linked:
+            self._try(self._expire)
         if self._haunted is not None:
             self._try(self._lay_ghost)
         if not linked:
@@ -2904,8 +2914,9 @@ class Moves:
                     with self._claude_locks() if clear and provider == CLAUDE else nullcontext(lambda: None) as check:
                         if checks and (live or provider == CODEX):
                             self._unused(provider, record, live)
+                        # On the Main Mac its own row's id is the account's `main_id`, by which readings are found.
                         move = self._begin("retire", row, receiver or me, epoch=max(own, epoch or 0),
-                                           main_id=link and link["main_id"])
+                                           main_id=key if main else link and link["main_id"])
                         tell({"move": move["id"]})
                         if clear:
                             self._clear(move, check, sessions=checks)
@@ -2958,7 +2969,7 @@ class Moves:
         if keep and record is not None and not dead:
             ends = ((self._in_deck(provider, move["identity"]) or {}).get("credential") or {}).get("expires_at")
             self._put_away(move["id"], provider, move["identity"], record,
-                           seen=ends if isinstance(ends, (int, float)) and not isinstance(ends, bool) else None)
+                           seen=ends if _number(ends) else None)
         self.rows.update(key, owner="moved")
         for spare in (key, STASH[provider] + key, EPOCH + key):
             self.vault.remove(spare)
@@ -3020,6 +3031,81 @@ class Moves:
         for kept in found.values():
             kept.sort(key=lambda each: each[1].get("at") or 0, reverse=True)
         return found
+
+    def _expire(self):
+        """T5, on both Macs: a put-away sign-in goes after RETIRED_DAYS only if somebody has a working sign-in of the
+        account at that moment, renewed since it was put away: its access token ends at another time than `seen` says,
+        by more than a minute (§0A A14). A `seen` that is null is filled in by the first pass that can. Never by the
+        clock alone (§0A A13), nor on the strength of a refused look, which counts as working for nobody (§0A A29
+        point 1). While a sign-in of the account was put away for a claim, all of it waits until 7 days after the notice
+        went (§6.11; on a Linked Mac while the deck's `link.claimed` names it, N64). After DECIDED_DAYS it goes in any
+        case. Not one whose own move is open, nor one that a delivery of T6 waiting for its answer carries; a leftover
+        `link-out` doesn't hold it back (§0A A28 point 4). A crash anywhere: the next pass does it."""
+        put_aways = self._put_aways()
+        if not put_aways:
+            return
+        now = self.engine.clock()
+        carried = {(self._record(OUT + move["id"]) or {}).get("retired") for move in self.store.moves(open_only=True)
+                   if (move["side"], move["kind"]) == ("giver", "deliver")}
+        for (provider, identity), kept in put_aways.items():
+            ends, claim = self._working_end(provider, identity), self._claimed_until(provider, identity)
+            for name, one in kept:
+                move = self.store.move(name)
+                if name in carried or move is not None and move["closed"] is None:
+                    continue
+                at, seen = (value if _number(value) else None for value in (one.get("at"), one.get("seen")))
+                age = now - at if at is not None else 0.0      # a record without its time is kept: U4 decides
+                if age >= protocol.DECIDED_DAYS * DAY:
+                    self.vault.remove(RETIRED + name)
+                    event = "link.put_away_gone"
+                elif seen is None and ends is not None:
+                    self.vault.put(RETIRED + name, {**one, "seen": ends})
+                    event = "link.put_away_seen"
+                elif seen is not None and ends is not None and age >= protocol.RETIRED_DAYS * DAY and (
+                        abs(ends - seen) > RENEWED_BY and now >= claim):
+                    self.vault.remove(RETIRED + name)
+                    event = "link.put_away_gone"
+                else:
+                    continue
+                diagnostics.log(event, provider=provider, move=protocol.short_ref("mv", name), days=int(age // DAY))
+
+    def _working_end(self, provider, identity):
+        """When the access token of a working sign-in of this account ends, as this Mac can tell now, or None: its own
+        usable row's; on the Main Mac that of the Linked Mac that has it, lent or its own, while it is there and its
+        newest holdings say it works, by its newest reading; on a Linked Mac the current deck's healthy one on another
+        Mac (T1). A refused look is none."""
+        row = self.rows.find(provider, identity)
+        if self._works(row) and not self._refused(row):
+            ends = row["expires_at"]
+        elif self.store.role() == "main":
+            link = self.store.account(provider, identity) or {}
+            holder = link.get("holder")
+            said = self._held_there.get(holder, {}).get((provider, identity)) if holder not in (
+                None, self.store.meta("mac")) else None
+            if said is None or said["health"] != "ok" or link["status"] not in ("lent", "adopted") or (
+                    self.service.there(holder) is not True):
+                return None
+            ends = ((self.service.reading(link["main_id"]) or {}).get("credential") or {}).get("expires_at")
+        elif self._healthy_elsewhere(provider, identity):
+            ends = ((self._in_deck(provider, identity) or {}).get("credential") or {}).get("expires_at")
+        else:
+            return None
+        return ends if _number(ends) else None
+
+    def _claimed_until(self, provider, identity):
+        """Until when a claim holds back what was put away of this account (§6.11): 7 days after its notice went; for
+        ever while it stands. On the Main Mac by each Mac's `info.claimed`, on a Linked Mac by the deck's `link.claimed`
+        (N64). Long ago when there is none."""
+        ref = protocol.account_ref(provider, identity)
+        if self.store.role() == "main":
+            gone = [(peer["info"].get("claimed") or {})[ref] for peer in self.store.peers()
+                    if ref in (peer["info"].get("claimed") or {})]
+        else:
+            claimed = ((self._in_deck(provider, identity) or {}).get("link") or {}).get("claimed")
+            gone = [claimed.get("gone")] if isinstance(claimed, dict) else []
+        if any(not _number(when) for when in gone):
+            return float("inf")
+        return max(gone, default=float("-inf")) + protocol.RETIRED_DAYS * DAY
 
     def _offer_back(self):
         """T6, on a Linked Mac whose merge plan is confirmed: an account that it has no working sign-in of, which the
