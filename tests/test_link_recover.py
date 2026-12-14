@@ -24,6 +24,17 @@ class Moves(moves_module.Moves):
             super().recover()
 
 
+def settle(rig, rounds=3):
+    """With the real LinkService: notes travel, each Mac ticks and its move thread ends what it began, a few times."""
+    for _ in range(rounds):
+        rig.run()
+        for mac in rig.macs:
+            mac.tick()
+            if mac.engine is not None:
+                mac.engine.runner.wait(30)
+    rig.run()
+
+
 class RestoreTestCase(RigTestCase):
     def two_macs(self, provider, *, before_the_link=None, moves=Moves):
         """(rig, Main, Laptop, Work): two linked Macs. The Main Mac's app is on Home, and Work is saved beside it.
@@ -296,13 +307,10 @@ class TakeTests(RestoreTestCase):
                 rig.nothing_lost()
 
     def test_its_sign_in_is_placed_before_any_pass(self):
-        """§6.11: it goes through R5 up to its transaction during the restore, so the account works from the first
-        moment. Needs Moves.place_restored (reports/P3-restore.md, "Asks"): expected to fail while there is none."""
+        """§6.11: it goes through R5 up to its transaction during the restore (Moves.place_restored), so the account
+        works from the first moment."""
         rig, _main, laptop, work = self.mid_take("claude_cli")
         self.assertEqual((rig.where(work)["on"], laptop.move_state(work)), (["Laptop"], "took"))
-
-    if not hasattr(moves_module.Moves, "place_restored"):
-        test_its_sign_in_is_placed_before_any_pass = unittest.expectedFailure(test_its_sign_in_is_placed_before_any_pass)
 
 
 class CrashTests(RestoreTestCase):
@@ -336,18 +344,21 @@ class SourceTests(RestoreTestCase):
         return mac.paths.data_dir / "vault"
 
     def test_a_leftover_of_a_give_that_was_taken_stays_out(self):
-        """Work went to the Laptop (M3), which renewed it, and came back (M4); a crash had left M3's `link-out` behind.
+        """Work was lent to the Laptop, which renewed it, and came back; a crash had left that lend's `link-out` behind.
         The folder from then, put back, has lost Work's record (made by hand while AccountDeck is stopped). Its link row
-        has the item's epoch, so the row is `here`. The leftover isn't from this holding: its sign-in carries the epoch
-        before M3, and M3's is below the item's. It stays out, though it is the newest give, and Work asks."""
-        for provider in APPS:
-            with self.subTest(provider=provider):
+        has the item's epoch, so the row is `here`. The leftover isn't from this holding: its own epoch is below the
+        item's. It stays out, though it is the newest give, and Work asks. "second": a lend after a give back, whose
+        sign-in carries the epoch before it. "first": the account's first lend, whose sign-in has no epoch of its own
+        and goes by the link row (A31 point 5, worded anew at 17:28)."""
+        for provider, lend in [(app, lend) for app in APPS for lend in ("second", "first")]:
+            with self.subTest(provider=provider, lend=lend):
                 rig, main, laptop, work = self.two_macs(provider)
                 other = main.add(provider, OTHER)
-                rig.lend(work, laptop)
-                rig.run()
-                rig.give_back(work)
-                rig.run()
+                if lend == "second":
+                    rig.lend(work, laptop)
+                    rig.run()
+                    rig.give_back(work)
+                    rig.run()
                 taken = rig.lend(work, laptop)["move"]
                 name, left = moves_module.OUT + taken + VAULT_SUFFIX, []
                 main.at(before=f"vault:{moves_module.OUT}{taken} deleted",
@@ -377,7 +388,8 @@ class SourceTests(RestoreTestCase):
         at M3's epoch since (§6.11 step 3). A copy taken in the middle of that decline, before Work's record was back,
         put back: the row is `here` without a record, and M3's `link-out` is this holding's sign-in, though it carries
         the epoch before M3. It comes back (A31 point 5's third case). Claude Code, declined as "unverified": the Laptop
-        couldn't reach Claude, which leaves the sign-in as it is. Air takes what puts the item ahead of each copy."""
+        couldn't reach Claude, which leaves the sign-in as it is. Air takes what puts the item ahead of each copy. Needs
+        reports/P3-restore.md's ask 3 (Moves._close: the declined sign-in is this Mac's at M3's epoch)."""
         provider = "claude_cli"
         rig, main, laptop, work = self.two_macs(provider)
         other, spare = main.add(provider, OTHER), main.add("codex", OTHER)
@@ -412,12 +424,105 @@ class SourceTests(RestoreTestCase):
         self.assertEqual((rig.where(work)["on"], main.move_state(work)), (["Main"], "returned"))
         rig.nothing_lost()
 
-    # Expected to fail until the moves have reports/P3-restore.md's ask 3: today the decline leaves the link row naming
-    # the Laptop, then nobody, and the copy's sign-in goes. Ask 3 adds no name to key this on; once Moves._close writes
-    # the epoch beside a declined sign-in (`set_epoch`), as ask 3 has it, this runs as an ordinary test.
-    if "set_epoch" not in moves_module.Moves._close.__code__.co_names:
-        test_a_declined_offer_made_again_comes_back = unittest.expectedFailure(
-            test_a_declined_offer_made_again_comes_back)
+
+class LostTests(RestoreTestCase):
+    """§0A A33 (P8-3): only the Laptop's database put back by hand, beside today's vault. The take's record has no row
+    there, and its sign-in carries the item's epoch: it is this holding's, and gets its row back with its own key. The
+    real LinkService, which keeps what the restore answers (`told`)."""
+    service = LinkService
+
+    def taken(self, provider, *, in_use):
+        """(rig, Main, Laptop, Work, the Laptop from before it took Work): Work lent and taken. With `in_use` the
+        Laptop's app is on Work; otherwise on Solo, an account of its own."""
+        rig, main, laptop, work = self.two_macs(provider)
+        if not in_use:
+            laptop.add(provider, SOLO, live=True)
+            settle(rig)
+        before = laptop.copy()
+        rig.lend(work, laptop)
+        settle(rig)
+        if not in_use:
+            laptop.use(SOLO)
+            settle(rig)
+        return rig, main, laptop, work, before
+
+    def kept(self, rig, main, laptop, work, key):
+        """Work is on the Laptop, in the row of the take's record (`key`), its link row says so, and nobody asks; then
+        five minutes go by with the rig's check at every turn, and nothing is lost or left over."""
+        row, link = laptop.account(work) or {}, laptop.link.store.account(work.provider, work.identity) or {}
+        self.assertEqual((row.get("id"), row.get("owner"), link.get("holder"), laptop.link.told),
+                         (key, "v2", laptop.id, {"away": [], "signin": [], "other": None}))
+        settle(rig)
+        rig.live(300, step=60)
+        settle(rig)
+        self.assertEqual((rig.where(work)["on"], main.asks(), laptop.asks()), (["Laptop"], set(), set()))
+        rig.nothing_lost()
+
+    def test_from_before_the_take_the_app_on_another_account(self):
+        """P8-3's loss: nothing uses the record, and the Main Mac asked for a sign-in of Work while its only working
+        one lay in the Laptop's vault."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, before = self.taken(provider, in_use=False)
+                key = laptop.account(work)["id"]
+                self.put_back(laptop, before, "database")
+                self.kept(rig, main, laptop, work, key)
+
+    def test_from_before_the_take_the_app_on_it(self):
+        """The start saved the app's login of Work as a new account, which went back to the Main Mac, and the record
+        stayed behind without a row: used up (Claude Code), or the very login the Main Mac then used (Codex)."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, before = self.taken(provider, in_use=True)
+                key = laptop.account(work)["id"]
+                self.put_back(laptop, before, "database")
+                self.kept(rig, main, laptop, work, key)
+
+    def test_from_between_r4b_and_r5(self):
+        """The database from when the Laptop had proved Work and not yet taken it; R7 has deleted the `link-in` since.
+        The move, `taking` there, is `took` again (step 4)."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                copies = []
+                laptop.at("vault:link-in-" + "?" * 32, lambda: copies.append(laptop.copy()) if not copies else None,
+                          nth=None)
+                rig.lend(work, laptop)
+                settle(rig)
+                key = laptop.account(work)["id"]
+                self.put_back(laptop, copies[0], "database")
+                self.assertEqual(laptop.move_state(work), "took")
+                self.kept(rig, main, laptop, work, key)
+
+    def test_on_the_main_mac_an_account_that_waits_for_the_owner(self):
+        """The Main Mac's database from before the merge plan gave it Solo, the Laptop's own, which waits for the owner
+        there (`link_accept_new`, on by default). Solo gets its row back, and waits again: a restore accepts nothing for
+        the owner. (Without its row Solo was gone from the Main Mac's list, its record left in the vault.)"""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig = self.rig(moves=Moves)
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                main.add(provider, HOME, live=True)
+                solo = laptop.add(provider, SOLO)
+                rig.link(main, laptop, review=True)
+                for mac in (main, laptop):
+                    mac.tick()
+                rig.run()
+                rig.live(SETTLE)
+                before = main.copy()
+                merge.confirm(laptop.link, laptop.engine.snapshot()["link"]["merge"]["rows"])
+                rig.live(SETTLE + 90)
+                ref = protocol.account_ref(provider, solo.identity)
+                key = main.engine.store.find(provider, solo.identity)["id"]
+                self.assertTrue(main.link.keyring.load_ledger().held[ref].waits)
+                self.put_back(main, before, "database")       # a new engine, with its own store
+                row = main.engine.store.find(provider, solo.identity) or {"flags": {}}
+                self.assertEqual((row.get("id"), row.get("owner"), (row["flags"].get(moves_module.BROUGHT) or {}).get(
+                    "accepted", "no mark")), (key, "v2", None))
+                rig.live(120, step=60)
+                self.assertTrue(main.link.keyring.load_ledger().held[ref].waits)
+                self.assertEqual((rig.where(solo)["on"], main.asks()), (["Main"], set()))
+                rig.nothing_lost()
 
 
 class MergeTests(RestoreTestCase):

@@ -23,7 +23,7 @@ from ..platform.facts_mac import remove_work_directory
 from ..platform.keychain import KeychainError
 from ..providers import codex
 from . import protocol
-from .moves import CLAUDE, CODEX, EPOCH, IN, NEW_HOLDING, OTK, OUT, RETIRED, STASH, _account_of, _fingerprint
+from .moves import BROUGHT, CLAUDE, CODEX, EPOCH, IN, NEW_HOLDING, OTK, OUT, RETIRED, STASH, _account_of, _fingerprint
 from .protocol import account_ref
 
 TRANSACTION = "transaction-"
@@ -127,9 +127,9 @@ class _Restore:
         """§0A A10: a `taking` move that `held` names, whose `link-in` has the proof done, goes through R5 up to its
         transaction without raising `ledger` (Moves.place_restored). The folder was copied between R4b and R5: its account
         reads "old" or "lost", and step 1 would delete its only copy. A row that already has that holding's record
-        ("here") is not such a take: R5 wrote it, and step 4 closes the move. Until moves.py has `place_restored`
-        (reports/P3-restore.md, "Asks"), or when it can't place it now, the first pass's R5 does: the row is frozen
-        meanwhile, as R5 fills only a frozen one, and the move stays `taking`."""
+        ("here") is not such a take: R5 wrote it, and step 4 closes the move. When `place_restored` can't place it now
+        (or a Moves without it, as in a test), the first pass's R5 does: the row is frozen meanwhile, as R5 fills only
+        a frozen one, and the move stays `taking`."""
         for move in self.store.moves(open_only=True):
             if (move["side"], move["state"]) != ("receiver", "taking"):
                 continue
@@ -253,12 +253,14 @@ class _Restore:
     def _source(self, row):
         """The record a "here" account without one gets back (§6.11 step 1, §0A A10 point 9): only this holding's
         sign-in, of three kinds (§0A A31 point 5). The `link-out` of the move that `held` names (the Main Mac's own Add,
-        §0A A24 point 3); a give's whose sign-in carries the item's epoch (Claude Code's in the record, Codex's beside
-        it; one without goes by the folder's link row, as in Keyring.check): the give was declined, or never sent; and
-        a give's whose own epoch is the item's: an offer that a restore made again was declined, and the account is
-        held at the move's epoch since (step 3). Of several such, the newest. Any other `link-out` stays out, whichever
-        is newest: one left over from a give that was taken holds a sign-in that the Mac which took it has renewed.
-        None for an account the item doesn't hold: then what the vault has is all there is."""
+        §0A A24 point 3); a give's whose own epoch is above the item's and whose sign-in carries the item's epoch
+        (Claude Code's in the record, Codex's beside it; one without goes by the folder's link row, as in
+        Keyring.check): the give was made from this holding and was declined, or never sent; and a give's whose own
+        epoch is the item's: an offer that a restore made again was declined, and the account is held at the move's
+        epoch since (step 3). Of several such, the newest. Any other `link-out` stays out, whichever is newest: one left
+        over from a give that was taken holds a sign-in that the Mac which took it has renewed, also the first give of
+        an account, whose sign-in has no epoch of its own. None for an account the item doesn't hold: then what the
+        vault has is all there is."""
         provider, identity = row["provider"], row["identity"]
         mark = self.item.held.get(self._ref(row))
         if mark is None:
@@ -270,7 +272,7 @@ class _Restore:
                 continue
             epoch = _int(out.get("epoch"))
             if mark.move is not None and out.get("move") == mark.move or out.get("kind") in GIVES and (
-                    _epoch_in(out, link) == mark.epoch or epoch == mark.epoch):
+                    epoch > mark.epoch and _epoch_in(out, link) == mark.epoch or epoch == mark.epoch):
                 found.append((epoch, out["record"]))
         return max(found, key=lambda one: one[0])[1] if found else None
 
@@ -302,20 +304,59 @@ class _Restore:
             self.engine._follow_record(self.rows.account(key))
 
     def _lost(self, ref):
-        """§0A A10 point 9 for an account that the item holds here and that has no row: when its sign-in lies in the
-        `link-out` of the move the item names (the Main Mac's own Add, made before the copy and decided after it), the
-        row comes back as R5 makes one, with that sign-in. Any other stays lost (step 5)."""
-        mark = self.item.held.get(ref)
-        out = self.moves._record(OUT + mark.move) if mark is not None and mark.move and ref not in self.placed else None
-        if not isinstance(out, dict) or not isinstance(out.get("record"), dict) or self._row(ref) is not None:
+        """§0A A10 point 9 and A33, for an account that the item holds here and that has no row: when this holding's
+        sign-in is here, the row comes back with it and the account is here. In the `link-out` of the move the item
+        names (the Main Mac's own Add, made before the copy and decided after it): a row as R5 makes one, with that
+        sign-in. In a record in the vault that no row has and whose sign-in carries the item's epoch (a database put
+        back alone, from before the take or from between R4b and R5): that record's row (`_adopt`). Any other stays
+        lost (step 5): a record with another epoch, or with none of its own, stays as it is."""
+        mark, who = self.item.held.get(ref), self.who.get(ref)
+        if mark is None or who is None or ref in self.placed or self._row(ref) is not None:
             return
-        provider, identity = out.get("provider"), out.get("identity")
-        if (provider, identity) != self.who.get(ref) or _account_of(provider, out["record"]) != identity:
-            return
-        key = _new_row(self.moves, provider, identity, out["record"], owner="moved")
+        provider, identity = who
+        out = self.moves._record(OUT + mark.move) if mark.move else None
+        if _about(out, provider, identity) and _account_of(provider, out["record"]) == identity:
+            key = _new_row(self.moves, provider, identity, out["record"], owner="moved")
+            if key is not None:
+                self._fill(self.rows.account(key), out["record"], mark.epoch)
+                self.revived.add(ref)
+                return
+        key = self._this_holdings(provider, identity, mark.epoch)
         if key is not None:
-            self._fill(self.rows.account(key), out["record"], mark.epoch)
+            self._adopt(key, mark)
             self.revived.add(ref)
+
+    def _this_holdings(self, provider, identity, epoch):
+        """§0A A33: the key of a record in the vault that no row has, of this account, whose sign-in carries `epoch`
+        (Claude Code's in the record, Codex's beside it, as Moves.epoch_of reads them), or None. Only this Mac writes
+        an epoch beside a sign-in, and only one of its own holdings (reports/P3-restore.md, "A33"). None when the item
+        has no epoch of a link for the account: a sign-in no link took carries none."""
+        from ..engine import _record_account   # here, not at the top: the engine imports the link
+        if not epoch:
+            return None
+        for key in sorted(self.vault.account_keys() - {row["id"] for row in self.rows.accounts()}):
+            record = self.moves._record(key)
+            account = _record_account(record) if isinstance(record, dict) else None
+            if account is not None and account[:2] == (provider, identity) and _int(
+                    self.moves.epoch_of({"id": key, "provider": provider})) == epoch:
+                return key
+        return None
+
+    def _adopt(self, key, mark):
+        """The row of the record `key`, with that key, as Engine._readopt makes one: the record, with the epoch beside
+        it, stays where it is. It is `v2` and says what its record says, as R5 leaves a row; step 4 writes its link row.
+        An account the item says waits for the owner waits again (`flags.brought`, §3.1): a restore accepts nothing for
+        the owner. Store.adopt_account commits on its own, so a crash right after it leaves the row without that mark
+        (reports/P3-restore.md, "A33")."""
+        from ..engine import _record_account   # here, not at the top: the engine imports the link
+        self.rows.adopt_account(key, *_record_account(self.moves._record(key)))
+        if mark.waits:
+            peer = self.item.peers.get(mark.origin)
+            brought = {"mac": mark.origin, "name": peer.name if peer else self.moves._name(mark.origin),
+                       "at": self.engine.clock(), "accepted": None}
+            self.rows.update(key, flags={**(self.rows.account(key)["flags"] or {}), BROUGHT: brought})
+        self.engine._follow_record(self.rows.account(key))
+        diagnostics.log("link.restore_kept", acct=diagnostics.account_ref(key), adopted=True)
 
     # ---- step 2: what Recover, a window or a put-away copy could bring back ----
     def _clean(self):
