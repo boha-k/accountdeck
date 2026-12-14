@@ -19,8 +19,15 @@ from accountdeck.providers.fake import ResetLedger
 from accountdeck.usage import claude_usage
 
 DAY = 24 * HOUR
-STUDIO, BOOK = "a" * 32, "b" * 32                            # the Main Mac and a Linked Mac
+STUDIO, BOOK, AIR = "a" * 32, "b" * 32, "c" * 32            # the Main Mac and two Linked Macs
 NAMES = {STUDIO: "Mac Studio", BOOK: "MacBook Pro"}
+# What fills in the words of each alert of the link (alerts.link_alert).
+WORDS = {"me": "MacBook Pro", "main": "Mac Studio", "mac": "MacBook Pro", "other": "Mac Studio", "holder": "Mac Studio",
+         "giver": "Mac Studio", "label": "Work", "old": "Work", "new": "Home", "uses": None, "names": ["Work", "Home"],
+         "labels": ["Work"], "minutes": 30, "age": 2 * DAY, "days": 3, "leave": "threshold", "reachable": False,
+         "why": None, "outcome": "retired", "email": "beta@example.test", "accepted": False}
+# What another Mac did or holds, told on the Main Mac (SPEC §0A A18 point 4).
+ABOUT_A_MAC = {"claimed", "added", "wrong_account", "removed_afar", "mac_quiet"}
 
 
 class Link:
@@ -348,17 +355,75 @@ class AlertTests(RoleTestCase):
         self.assertEqual((found, latches["copied"]), ([[], [], []], {}))
         self.assertEqual(told(night, (night, copy), (NOW, unlinked))[0], [[], []])          # settled during the night
 
+    def test_what_another_mac_did_is_told_when_the_quiet_hours_end_also_after_a_restart(self):
+        """SPEC §0A A18 point 4 a: in the Main Mac's quiet hours (10 PM to 8 AM; NOW is 8 AM) what another Mac did waits
+        for their end, never dropped. An account it brought and what it claims come from the state, once each; what the
+        link service tells (`tell`) is kept with the latches, so a restart in the night loses none of it."""
+        night = NOW - 5 * HOUR
+        beta = in_use(50, id="beta", label="Beta", email="beta@example.test",
+                      brought={"mac": "mac_b00b00", "at": night, "accepted": False})
+        gamma = {**beta, "id": "gamma", "label": "Gamma", "email": "gamma@example.test",
+                 "brought": {"mac": "MacBook Pro", "at": NOW, "accepted": True}}
+        link = {"role": "main", "this_mac": {"ref": "mac_57d10a", "name": "Mac Studio"},
+                "macs": [{"ref": "mac_57d10a", "name": "Mac Studio", "this": True, "heard_at": None},
+                         {"ref": "mac_b00b00", "name": "MacBook Pro", "this": False, "heard_at": night - 600}],
+                "notice": [{"kind": "claimed", "level": "warn", "provider": None, "account": None,
+                            "args": {"mac": "MacBook Pro", "labels": ["Work"]}}]}
+
+        def told(engine, *steps, latches=None):
+            found = []
+            for at, accounts in steps:
+                state = {"accounts": accounts, "link": link, "settings": {"quiet_hours": [22, 8]}}
+                new, latches = engine.evaluate(None, state, latches, at, tz=dt.timezone.utc)
+                found.append(sorted(alert["title"] for alert in new))
+            return found, latches
+        engine = alerts.AlertEngine(started=night - HOUR)
+        _, latches = told(engine, (night - HOUR, []), (night - HOUR + 300, []))
+        with self.assertRaises(ValueError):                      # the alert engine finds this one in the state itself
+            engine.tell("claimed", night, mac="MacBook Pro", labels=["Work"])
+        engine.tell("removed_afar", night, provider="codex", mac="MacBook Pro", label="Spare")
+        engine.tell("mac_quiet", night - DAY, mac="MacBook Pro", days=3, names=["Work"])    # heard again since
+        found, latches = told(engine, (night, [beta]), latches=latches)
+        self.assertEqual(found, [[]])
+        engine = alerts.AlertEngine(started=night + 60)                                # a restart at 3 AM
+        found, latches = told(engine, (night + 60, [beta]), (night + 300, [beta]), (NOW, [beta]), (NOW + 60, [beta]),
+                              latches=latches)
+        self.assertEqual(found, [[], [], ["MacBook Pro added beta@example.test", "MacBook Pro removed Spare",
+                                          "MacBook Pro says it has Work"], []])
+        # In the day at once, once for each account, also for one that was accepted as it came; a new claim is news,
+        # and so is one made again after it ended. After a restart not before the quiet period is over.
+        link["notice"][0]["args"]["labels"] = ["Work", "Home"]
+        found, latches = told(engine, (NOW + 120, [beta, gamma]), (NOW + 180, [beta, gamma]), latches=latches)
+        self.assertEqual(found, [["MacBook Pro added gamma@example.test", "MacBook Pro says it has Work and Home"], []])
+        claim, link["notice"] = link["notice"], []
+        found, latches = told(engine, (NOW + 240, [beta, gamma]), latches=latches)
+        link["notice"], delta = claim, {**beta, "id": "delta", "email": "delta@example.test"}
+        found, latches = told(alerts.AlertEngine(started=NOW + 300), (NOW + 300, [beta, gamma, delta]),
+                              (NOW + 480, [beta, gamma, delta]), latches=latches)
+        self.assertEqual(found, [[], ["MacBook Pro added delta@example.test", "MacBook Pro says it has Work and Home"]])
+        # Not on a Linked Mac, where the deck's accounts are the Main Mac's business; and nothing for a Mac not linked.
+        link["role"] = "linked"
+        self.assertEqual(told(alerts.AlertEngine(started=NOW - DAY), (NOW, [beta]), (NOW + 60, [beta]))[0], [[], []])
+        self.assertEqual(set(latches["told"]), set())
+
     def test_each_alert_of_the_link_has_its_level_and_only_five_alerts_pass_quiet_hours(self):
-        words = {"me": "MacBook Pro", "main": "Mac Studio", "mac": "MacBook Pro", "other": "Mac Studio",
-                 "holder": "Mac Studio", "giver": "Mac Studio", "label": "Work", "old": "Work", "new": "Home",
-                 "uses": None, "names": ["Work", "Home"], "labels": ["Work"], "minutes": 30, "age": 2 * DAY, "days": 3,
-                 "leave": "threshold", "reachable": False, "why": None, "outcome": "retired"}
+        words = WORDS
         link = {window: alerts.link_alert(window, NOW, **words) for window in alerts.LINK}
         self.assertEqual({window: alert["level"] for window, alert in link.items()}, {
             "moved_here": "info", "took_one": "info", "went_back": "good", "swapped": "info", "swap_blocked": "critical",
             "link_down": "warning", "mac_quiet": "warning", "delivered": "good", "version_gap": "warning",
             "unusable": "warning", "ghost": "info", "restored": "warning", "claimed": "warning",
-            "wrong_account": "warning", "by_hand": "info", "put_away": "info", "copied": "warning"})
+            "wrong_account": "warning", "by_hand": "info", "put_away": "info", "copied": "warning", "added": "warning",
+            "removed_afar": "warning"})
+        self.assertEqual((link["added"]["title"], link["added"]["message"]), (
+            "MacBook Pro added beta@example.test", "Mac Studio doesn’t use this Claude Code account until you accept it. "
+            "If it isn’t yours, remove MacBook Pro in Settings › Macs."))
+        self.assertEqual(alerts.link_alert("added", NOW, **{**words, "accepted": True}, provider="codex")["message"],
+                         "Mac Studio uses it like any other Codex account. If it isn’t yours, remove MacBook Pro in "
+                         "Settings › Macs.")
+        self.assertEqual((link["removed_afar"]["title"], link["removed_afar"]["message"]), (
+            "MacBook Pro removed Work", "The Claude Code account is gone from AccountDeck, with its sign-in. If that wasn’t "
+            "you, remove MacBook Pro in Settings › Macs."))
         self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
             "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
         self.assertEqual(alerts.link_alert("swap_blocked", NOW, **{**words, "leave": "out", "pays": True})["message"],
@@ -396,15 +461,15 @@ class AlertTests(RoleTestCase):
 class NotificationTests(unittest.TestCase):
     SKEW = 3600.0                                  # the MacBook's clock is an hour ahead
 
-    def shown(self, at, asleep=(), own=(), hour=12):
-        """What is shown and where, in order, as (the Mac, the alerts' ids): `al_1`, which the Main Mac raises after
-        200 s, and `own`, which the MacBook raises. `at(t)`: the Mac the owner uses at second `t`; the MacBook is not
-        heard and hears nothing while `t` is in `asleep`. Both Macs have quiet hours, and it is `hour`."""
+    def shown(self, at, asleep=(), own=(), hour=12, alert=None):
+        """What is shown and where, in order, as (the Mac, the alerts' ids): `al_1` (or `alert`), which the Main Mac
+        raises after 200 s, and `own`, which the MacBook raises. `at(t)`: the Mac the owner uses at second `t`; the
+        MacBook is not heard and hears nothing while `t` is in `asleep`. Both Macs have quiet hours, and it is `hour`."""
         studio, book = notify.Router(NOW), notify.Router(NOW + self.SKEW)
         screens = {mac: notify.Notifier("desktop", started=started, localtime=lambda _: types.SimpleNamespace(tm_hour=hour))
                    for mac, started in ((STUDIO, NOW), (BOOK, NOW + self.SKEW))}
-        alert = {"id": "al_1", "kind": "credential_expired", "level": "warning", "title": "Work is signed out",
-                 "message": "", "at": NOW + 200}
+        alert = alert or {"id": "al_1", "kind": "credential_expired", "level": "warning", "title": "Work is signed out",
+                          "message": "", "at": NOW + 200}
         still, heard, deck, shown = {STUDIO: 900.0, BOOK: 900.0}, {}, (None, None), []
         for second in range(0, 900, 5):
             now, awake = NOW + second, second not in asleep
@@ -413,20 +478,20 @@ class NotificationTests(unittest.TestCase):
                 said, heard = still[BOOK], {BOOK: now}
             in_use = notify.mac_in_use(STUDIO, still[STUDIO], [(BOOK, said, heard[BOOK])], now)
             raised = [alert] if now >= alert["at"] else []
-            aimed = studio.aim(raised, STUDIO, in_use, heard, now)
+            aimed = studio.aim(raised, STUDIO, in_use, heard, now, names=NAMES)
             if awake and second % 30 == 0:
                 deck = ({"at": now, "in_use": in_use, "alerts": [{**a, "for": aimed[a["id"]]} for a in raised]},
                         now + self.SKEW)
             mine = [a for a in own if now + self.SKEW >= a["at"]]
-            given = {STUDIO: [a for a in raised if aimed[a["id"]] == STUDIO],
+            given = {STUDIO: studio.main(raised, STUDIO, in_use, heard, now, names=NAMES),
                      BOOK: book.linked(mine, *deck, BOOK, now + self.SKEW, offline=False) if awake else []}
             shown += [(mac, *found.ids) for mac, clock in ((STUDIO, now), (BOOK, now + self.SKEW))
                       if (found := screens[mac].poll(given[mac], {"quiet_hours": [22, 8]}, clock))]
         return shown
 
-    def shown_on(self, at, asleep=()):
+    def shown_on(self, at, asleep=(), alert=None):
         """The Macs that show the Main Mac's alert, in order."""
-        return [mac for mac, _ in self.shown(at, asleep)]
+        return [mac for mac, _ in self.shown(at, asleep, alert=alert)]
 
     def test_an_alert_is_shown_on_the_mac_in_use_and_on_no_other(self):
         self.assertEqual(self.shown_on(lambda t: STUDIO), [STUDIO])
@@ -493,6 +558,88 @@ class NotificationTests(unittest.TestCase):
              "message": "ann+2@mail.example.test is still in use."}], {}, NOW)
         self.assertEqual((found.title, found.message, found.ids), (
             "Couldn’t switch Codex to jo.smith", "ann+2 is still in use. (+1 more)", ("al_1", "al_2")))
+
+    def test_what_another_mac_did_comes_with_alerts_turned_off_from_afar(self):
+        """SPEC §0A A18 point 4 a: `alerts_enabled` is shared, so a Linked Mac in the wrong hands can turn it off. What
+        another Mac did comes all the same on the Main Mac; only its own switch for notifications stops it. The Mac in use
+        shows its copy by the ordinary rule: not with alerts off, and not in its own quiet hours."""
+        link = {window: {"id": window, **alerts.link_alert(window, NOW - 5, **WORDS)} for window in alerts.LINK}
+
+        def shown(**settings):
+            found = notify.Notifier("desktop", started=NOW - HOUR).poll(list(link.values()), settings, NOW)
+            return set(found.ids) if found else set()
+        self.assertEqual([shown(alerts_enabled=False), shown()], [ABOUT_A_MAC, set(link)])
+        self.assertEqual([shown(notifications=False), shown(alerts_enabled=False, notifications=False)], [set(), set()])
+        copies = [{**alert, "id": notify.THEIRS + window} for window, alert in link.items()]
+        self.assertIsNone(notify.Notifier("desktop", started=NOW - HOUR).poll(copies, {"alerts_enabled": False}, NOW))
+        night = notify.Notifier("desktop", started=NOW - HOUR,
+                                localtime=lambda t: types.SimpleNamespace(tm_hour=23 if t < NOW + 30 else 8))
+        found = [night.poll(copies, {"quiet_hours": [22, 8]}, at) for at in (NOW, NOW + 60)]
+        self.assertEqual([delivery and delivery.ids for delivery in found], [("lk_swap_blocked",), None])
+
+    def test_what_another_mac_did_is_held_through_the_quiet_hours_and_a_sleep(self):
+        """SPEC §0A A18 point 4 a: one that is stored in the quiet hours (raised just before they began, it waited for
+        the gap between two notifications) is shown when they end, after the Mac woke up. A warning is dropped."""
+        late = NOW - 10 * HOUR                                                      # 10 PM
+        given = [{"id": "al_1", **alerts.link_alert("wrong_account", late, mac="MacBook Pro", label="Work")},
+                 {"id": "al_2", **alerts.link_alert("version_gap", late, **WORDS)}]
+        notifier, found = notify.Notifier("desktop", started=NOW - DAY, localtime=time.gmtime), []    # NOW is 8 AM UTC
+        for second in [*range(0, 3 * 3600, 60), *range(11 * 3600, 11 * 3600 + 600, 5)]:     # asleep from 1 AM to 9 AM
+            if second == 11 * 3600:
+                notifier.resumed(late + second)
+            if delivery := notifier.poll(given, {"quiet_hours": [22, 8]}, late + second):
+                found.append((second - 11 * 3600, *delivery.ids))
+        self.assertEqual(found, [(120, "al_1")])
+        # In the day too: one that waited for the gap after another notification when the Mac went to sleep. Once
+        # shown, the next sleep doesn't make it news again.
+        notifier, day = notify.Notifier("desktop", started=NOW - DAY), [{**given[1], "at": NOW}, {**given[0], "at": NOW + 5}]
+        found = [notifier.poll(day[:1], {}, NOW), notifier.poll(day, {}, NOW + 5), notifier.resumed(NOW + HOUR),
+                 notifier.poll(day, {}, NOW + HOUR), notifier.poll(day, {}, NOW + HOUR + 120),
+                 notifier.resumed(NOW + 2 * HOUR), notifier.poll(day, {}, NOW + 2 * HOUR + 120)]
+        self.assertEqual([delivery and delivery.ids for delivery in found],
+                         [("al_2",), None, None, None, ("al_1",), None, None])
+
+    def test_the_mac_an_alert_is_about_does_not_show_it_and_the_main_mac_always_does(self):
+        """SPEC §0A A18 point 4 a: what another Mac did is shown on the Main Mac whichever Mac is in use, and besides on
+        the Mac in use unless it is the Mac the alert is about. Its name begins the title: "MacBook Pro 2" is not
+        "MacBook Pro"."""
+        removed = {"id": "al_1", **alerts.link_alert("removed_afar", NOW + 200, provider="codex", mac="MacBook Pro",
+                                                     label="Work")}
+        self.assertEqual([self.shown(lambda t: mac, alert=removed) for mac in (STUDIO, BOOK)],
+                         [[(STUDIO, "al_1")], [(STUDIO, "al_1")]])
+        names, heard = {**NAMES, AIR: "MacBook Pro 2"}, {BOOK: NOW, AIR: NOW}
+        restarted = {"id": "al_1", "kind": "service", "level": "warning", "title": "AccountDeck restarted itself",
+                     "message": "", "at": NOW - 5}
+
+        def given(in_use, about=None):
+            """The Mac the deck aims the alert at, and what the Main Mac's own notifier is given."""
+            alert = {"id": "al_1", **alerts.link_alert("added", NOW - 5, **{**WORDS, "mac": names[about]})} \
+                if about else restarted
+            router = notify.Router(NOW - DAY)
+            aimed = router.aim([alert], STUDIO, in_use, heard, NOW, names=names)["al_1"]
+            return aimed, [a["id"] for a in router.main([alert], STUDIO, in_use, heard, NOW, names=names)]
+        self.assertEqual([given(AIR, BOOK), given(BOOK, AIR), given(STUDIO, BOOK)],
+                         [(AIR, ["al_1"]), (BOOK, ["al_1"]), (STUDIO, ["al_1"])])
+        self.assertEqual([given(AIR, AIR), given(BOOK, BOOK)], [(STUDIO, ["al_1"])] * 2)
+        self.assertEqual([given(AIR), given(STUDIO)], [(AIR, []), (STUDIO, ["al_1"])])
+
+    def test_a_snooze_from_afar_is_refused_by_one_name_and_one_at_the_main_mac_works(self):
+        """SPEC §0A A18 point 4 b and c. P4 refuses `dismiss-alert` and `snooze-alert` from afar ("Do this on {main}.")
+        for an alert that `alerts.about_another_mac` names: these five of the kind `link`. One put away at the Main Mac
+        itself is not shown, also when the quiet hours held it back."""
+        link = {window: alerts.link_alert(window, NOW - 9 * HOUR, **WORDS) for window in alerts.LINK}      # 11 PM
+        self.assertEqual({window for window, alert in link.items() if alerts.about_another_mac(alert)}, ABOUT_A_MAC)
+        self.assertFalse(alerts.about_another_mac({**link["claimed"], "kind": "credential_expired"}))
+        claimed = {"id": "al_1", **link["claimed"]}
+
+        def shown(**put_away):
+            notifier, found = notify.Notifier("desktop", started=NOW - DAY, localtime=time.gmtime), []
+            for second in range(0, 9 * 3600 + 60, 60):                              # 11 PM to 8 AM
+                alert = {**claimed, **(put_away if second >= HOUR else {})}         # put away at midnight, or not
+                if delivery := notifier.poll([alert], {"quiet_hours": [22, 8]}, claimed["at"] + second):
+                    found.append(delivery.ids)
+            return found
+        self.assertEqual([shown(), shown(snoozed_until=NOW + HOUR), shown(dismissed=True)], [[("al_1",)], [], []])
 
 
 class ThisMacTests(unittest.TestCase):

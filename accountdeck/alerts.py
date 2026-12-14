@@ -18,17 +18,22 @@ real money, which nobody would notice asleep (`spent` from half the monthly limi
 Linked Macs (SPEC §7.1): the Main Mac also speaks for the accounts a Linked Mac has (`lent`), from the readings that
 Mac reports. A Linked Mac says nothing about those (`elsewhere`) nor about the accounts of the deck, and has the kind
 `link` for what the link does (`link_alert`). A Mac that was set up as a copy of another one says that once (`copied`).
+What another Mac did or holds (notify.ABOUT_A_MAC) the Main Mac tells whatever `alerts_enabled` says, which another Mac
+can turn off: an account it brought and what it claims from the state, the rest as the link service tells it (`tell`);
+like `copied` it waits for the end of the quiet hours, kept in the latches, and is never dropped (`_Run.afar`).
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 
 from . import rules
 from .cli_policy import back_when, considered, same_window
 from .core import is_frozen
 from .link.protocol import LINK_PROVIDERS
-from .notify import OF_ONE_MAC, in_quiet_hours
+from .notify import ABOUT_A_MAC, OF_ONE_MAC, in_quiet_hours
+from .notify import about_another_mac as about_another_mac      # what the link service asks (SPEC §0A A18 point 4)
 from .rules import _WEEKDAYS, STRIP_MIN_USED, _is_num, clock_text, countdown_text
 from .usage import title
 
@@ -72,10 +77,15 @@ LEVELS = {"low": "warning", "limit_reached": "warning", "reset_confirmed": "good
 # keyed "warning" / "critical" and maps to the refill the alert named (0 for none), credits by account to
 # the amount last announced (a baseline: `spent`), credits_told to when; on_credits by account, the episode.
 # report holds "down" for as long as Claude's answers do not tell the limits, and "kind|<kind>" for good. copied has one
-# key, "told", for as long as the owner of a copied Mac has not decided.
+# key, "told", for as long as the owner of a copied Mac has not decided. added is keyed by the account another Mac
+# brought, claimed "mac|label" for as long as that Mac's claim stands. The group "told" is apart: what the link service
+# told (`AlertEngine.tell`) that waits for the end of the quiet hours, as the event itself.
 GROUPS = ("low", "limit", "refill", "soon", "suggest", "use_it", "cred", "login", "runway", "credits", "credits_told",
-          "on_credits", "report", "together", "copied")
+          "on_credits", "report", "together", "copied", "added", "claimed")
 CYCLE_GROUPS = ("refill", "soon", "suggest", "use_it")
+# What the link service hands the alert engine (`AlertEngine.tell`) instead of raising it: what another Mac did, which
+# waits out the quiet hours in the latches ("told"). `added` and `claimed` the alert engine finds in the state itself.
+TOLD = ABOUT_A_MAC - {"added", "claimed"}
 
 
 def _alert(kind, account, window, title, message, now, level=None):
@@ -90,9 +100,24 @@ def _accounts(state):
 
 def _latches(stored):
     stored = stored if isinstance(stored, dict) else {}
-    return {group: {str(key): at for key, at in stored[group].items()
-                    if isinstance(at, (int, float)) and not isinstance(at, bool)}
-            if isinstance(stored.get(group), dict) else {} for group in GROUPS}
+    latches = {group: {str(key): at for key, at in stored[group].items()
+                       if isinstance(at, (int, float)) and not isinstance(at, bool)}
+               if isinstance(stored.get(group), dict) else {} for group in GROUPS}
+    told = stored.get("told") if isinstance(stored.get("told"), dict) else {}
+    latches["told"] = {str(key): event for key, event in told.items() if _kept(event)}
+    return latches
+
+
+def _kept(event):
+    """Whether `event`, kept in the latches, is one that `AlertEngine.tell` took."""
+    return (isinstance(event, dict) and event.get("window") in TOLD and _is_num(event.get("at"))
+            and event.get("provider") in APP_NAMES and isinstance(event.get("args"), dict))
+
+
+def _mac_name(link, value):
+    """The name of a Mac of the link by its ref or its name (`brought` may say either), or None."""
+    return next((mac.get("name") for mac in link.get("macs") or ()
+                 if isinstance(mac, dict) and value is not None and value in (mac.get("ref"), mac.get("name"))), None)
 
 
 def _float(text):
@@ -409,6 +434,49 @@ class _Run:
                         {"mac": None})
             self.alerts.append(link_alert("copied", self.now, **args))
 
+    def afar(self, link, accounts, told):
+        """What another Mac did or holds, told on the Main Mac (notify.ABOUT_A_MAC, SPEC §0A A18 point 4): an account it
+        brought (`added`, once for each, from the account's `brought`), what it claims (`claimed`, from the link's notice,
+        once for each account it names) and what the link service `told` (AlertEngine.tell), which the latches keep till
+        then. Like `copied` it waits out the quiet period, whose first states may not know the link yet, and the quiet
+        hours: it is told when the owner can see it, and never dropped. That a Mac went quiet is not told once it was
+        heard again, or removed. `accounts`: by id."""
+        kept, claimed = self.latches["told"], self.latches["claimed"]
+        for event in told:
+            key = f"{event['window']}|{event['at']}"
+            while key in kept:
+                key += "+"
+            kept[key] = event
+        if self.quiet:
+            return
+        macs = {mac.get("name"): mac for mac in link.get("macs") or () if isinstance(mac, dict)}
+        for key, event in list(kept.items()):
+            mac = macs.get(event["args"].get("mac"))
+            if event["window"] == "mac_quiet" and not (mac and (mac.get("heard_at") or 0) <= event["at"]):
+                del kept[key]
+        main = link.get("role") != "linked"                 # the deck's accounts are the Main Mac's business
+        claims = [notice["args"] for notice in link.get("notice") or () if main and notice.get("kind") == "claimed"]
+        for key in set(claimed) - {f"{claim['mac']}|{label}" for claim in claims for label in claim["labels"]}:
+            del claimed[key]                                # a claim that ended is news again
+        if self.quiet_hours():
+            return
+        me = (link.get("this_mac") or {}).get("name") or "This Mac"
+        for event in sorted(kept.values(), key=lambda event: event["at"]):
+            account = event["account"] if event["account"] in accounts else None
+            self.alerts.append(link_alert(event["window"], self.now, account=account, provider=event["provider"],
+                                          **event["args"]))
+        kept.clear()
+        for claim in claims:
+            if any([self.arm("claimed", f"{claim['mac']}|{label}") for label in claim["labels"]]):
+                self.alerts.append(link_alert("claimed", self.now, main=me, **claim))
+        for account in accounts.values() if main else ():
+            brought = account.get("brought")
+            if isinstance(brought, dict) and self.arm("added", account["id"]):
+                self.alerts.append(link_alert("added", self.now, account=account["id"], provider=account["provider"],
+                                              mac=_mac_name(link, brought.get("mac")), main=me,
+                                              email=account.get("email") or account["label"],
+                                              accepted=brought.get("accepted") is True))
+
     def told(self, key, stage):
         """True when the `stage` alert of the account's current login was raised already."""
         ends, at = self.logins.get(key), self.latches["login"].get(f"{key}|{stage}")
@@ -608,7 +676,8 @@ class _Run:
     def forget(self, accounts):
         """Drops the latches of removed accounts and of cycles that ended long ago."""
         self.latches = {group: {key: at for key, at in latch.items()
-                                if (group in ("runway", "report", "together", "copied") or key.split("|")[0] in accounts)
+                                if (group in ("runway", "report", "together", "copied", "claimed", "told")
+                                    or key.split("|")[0] in accounts)
                                 and (group not in CYCLE_GROUPS or self.now - at <= KEEP)}
                         for group, latch in self.latches.items()}
 
@@ -617,6 +686,17 @@ class AlertEngine:
     def __init__(self, *, started):
         self.hold_until = started + HOLD
         self.primed = False
+        self.told = []          # what the link service told since the last evaluation (`tell`)
+
+    def tell(self, window, at, *, account=None, provider="claude_cli", **args):
+        """What another Mac did, as the link service hears of it: `LinkService.alert` hands a window of TOLD here instead
+        of raising it, with `link_alert`'s arguments and `at`, when it happened. The next evaluation raises it, when the
+        quiet hours are over, and the latches keep it till then (`_Run.afar`), so `args` must be JSON. Safe from another
+        thread."""
+        if window not in TOLD or provider not in APP_NAMES or not _is_num(at):
+            raise ValueError(f"Not what another Mac did: {window!r}.")
+        args = json.loads(json.dumps(args))        # as the latches will keep it; TypeError here rather than later
+        self.told.append({"window": window, "at": at, "account": account, "provider": provider, "args": args})
 
     def resumed(self, now):
         """A resume from sleep: hold again, and prime again on the next observation."""
@@ -630,7 +710,9 @@ class AlertEngine:
         state of the previous evaluation, which tells a downward crossing from a window that was
         low already. `logins` maps terminal account ids to the end of their saved login (unix
         seconds, None when unknown). `stranded` says no terminal account can take over from the active
-        one (cli_policy's `exhausted`). `report` is `usage.report_status`. `lent` and `elsewhere`: `link_parts`."""
+        one (cli_policy's `exhausted`). `report` is `usage.report_status`. `lent` and `elsewhere`: `link_parts`. What
+        `tell` took since the last evaluation goes into the latches, or is raised."""
+        told = self.told[:]
         quiet = not self.primed or now < self.hold_until
         self.primed = True
         state = state or {}
@@ -654,11 +736,13 @@ class AlertEngine:
         if link.get("role") != "linked":
             run.usage_report(report)
         run.copied(link)
+        run.afar(link, current, told)
         # Last: merged notifications lead with the newest alert, and this is money. Once for each person: a Claude
         # Desktop row here of an account of the Main Mac spends the same.
         people = {(a.get("email") or "").casefold() for a in theirs} - {""}
         run.spent([a for a in current.values() if (a.get("email") or "").casefold() not in people])
         run.forget(current)
+        del self.told[:len(told)]
         return run.alerts, run.latches
 
 
@@ -796,6 +880,17 @@ def _by_hand(label, main, outcome, **_):
             else f"It goes to {main} {once}.")
 
 
+def _added_title(mac, email, **_):
+    return f"{mac or 'Another Mac'} added {email}"
+
+
+def _added(main, mac, app, accepted=False, **_):
+    """`accepted`: the Main Mac takes what another Mac brings as it comes (its setting `link_accept_new` off)."""
+    return _said(f"{main} uses it like any other {app} account." if accepted
+                 else f"{main} doesn’t use this {app} account until you accept it.",
+                 f"If it isn’t yours, remove {mac} in Settings › Macs." if mac else "If it isn’t yours, remove it.")
+
+
 def _copied_title(mac, **_):
     return f"This AccountDeck was copied from {mac or 'another Mac'}"
 
@@ -828,7 +923,7 @@ LINK = {
                  "Nothing was lost. {label} is still on {giver}."),
     "ghost": ("info", "An old sign-in of {label} was put away", _ghost),
     "restored": ("warning", "AccountDeck’s data on {mac} was restored from a copy", _restored),
-    "claimed": ("warning", "{mac} says it has {labels}", _claimed),
+    "claimed": ("warning", "{mac} says it has {labels}", _claimed),       # raised by `_Run.afar`, from the notice
     # SPEC §0A A11, point 4.
     "wrong_account": ("warning", "{mac} sent a sign-in for {label} that belongs to another account",
                       "It was not used."),
@@ -836,6 +931,11 @@ LINK = {
     "put_away": ("info", "{label} is signed in already", "{mac} is using {label}, so the new sign-in was put away."),
     # SPEC §0A A15, point 5. Not raised by the service: `_Run.copied` does it, from the state.
     "copied": ("warning", _copied_title, _copied),
+    # SPEC §0A A18, point 4. `_Run.afar` raises them: `added` from the state, `removed_afar` as the service tells it.
+    "added": ("warning", _added_title, _added),
+    "removed_afar": ("warning", "{mac} removed {label}",
+                     "The {app} account is gone from AccountDeck, with its sign-in. If that wasn’t you, remove {mac} in "
+                     "Settings › Macs."),
 }
 
 
