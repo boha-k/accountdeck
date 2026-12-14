@@ -57,7 +57,7 @@ from unittest import mock
 
 from tests.test_antigravity_store import FakeSecurity, _split
 
-from accountdeck import __version__, core, procs, switch_codex
+from accountdeck import __version__, cli_accounts, core, procs, switch_codex
 from accountdeck import engine as engine_module
 from accountdeck.config import Paths
 from accountdeck.core import DB_FILE, UNFINISHED, VAULT_SUFFIX, DeckError, Vault, is_frozen, json_bytes, read_json
@@ -447,11 +447,27 @@ class Mac:
         self._awake_since_the_last_tick()
         with self._speaking():
             self.engine.tick()
+            self._let_jobs_end()
             if not ENGINE_KNOWS_THE_LINK:
                 self.link.tick(self.clock(), self.engine._machine)
+                self._let_jobs_end()
         self._look_for_ghosts()
         self.rig.check()
         return True
+
+    def _let_jobs_end(self):
+        """A switch or a repair that a tick or a note began runs on a thread of its own. Nothing else happens until it is
+        over, or waits for a session that still runs: otherwise the same seed would not be the same run."""
+        runner, until = self.engine.runner, time.monotonic() + 30
+        while runner.busy and not self._dead:
+            job = runner.pending() or {}
+            if job.get("phase") == "waiting_idle" and {one["pid"] for one in job["waiting_on"]} & {
+                    row.pid for row in self.processes.snapshot()}:
+                return
+            if time.monotonic() > until:
+                raise AssertionError(f"a job on {self.name} does not end: {job.get('message')}")
+            runner.wait(0.005)
+        self.alive()                            # the crash may have been on that thread
 
     def _awake_since_the_last_tick(self):
         """The engine ticks every few seconds, and takes a longer gap for a sleep, after which it reads no account for
@@ -501,6 +517,7 @@ class Mac:
             return False
         with self._speaking():
             moved = self.link.turn()
+            self._let_jobs_end()
         self.unheard = self.unheard and not all(            # the last note of a Mac that left counts, fresh or not
             self.link.fresh(peer["mac"]) or "goodbye" in peer["info"] for peer in self.link.store.peers())
         self.rig.check()
@@ -971,23 +988,24 @@ class Mac:
         return sign_in
 
     def renew(self, who, provider=None):
-        """AccountDeck renews the account's saved login now, as it renews the one a switch goes to."""
+        """AccountDeck renews the account's saved login now, as it renews the one a switch goes to, and also one that it
+        renewed a moment ago, which a switch leaves alone (SPEC §6.3 R7)."""
         row = self.account(who, provider)
         if row["provider"] == "codex":
             self.engine.accounts.renew_codex(row, self.engine.vault.get(row["id"]))
         else:
-            self.engine.cli.refresh(row["id"], for_switch=True)
+            with mock.patch.object(cli_accounts, "PROVEN_FOR", 0.0, create=True):
+                self.engine.cli.refresh(row["id"], for_switch=True)
         self.rig.check()
 
-    def confirm(self, name, **body):
+    def confirm(self, name, *, consent="now", **body):
         """What a person does in AccountDeck that shows a plan first ("switch", "add", "recover"...): the plan, then
-        yes, then it runs to its end. Answers its report."""
+        yes, then it runs to its end. Answers its report. With consent="idle" a Codex switch waits for the sessions that
+        run, and this comes back meanwhile."""
         plan = self.engine.action("switch-plan", body if name == "switch" else {**body, "purpose": name})["plan"]
-        now = {} if plan["provider"] == "claude_cli" else {"consent": "now"}
-        self.engine.action(name, {**body, "plan_id": plan["plan_id"], **now})
-        if not self.engine.runner.wait(30):
-            raise AssertionError(f"{name!r} did not end")
-        self.alive()                            # it ran on a thread of its own, where AccountDeck may have crashed
+        said = {} if plan["provider"] == "claude_cli" else {"consent": consent}
+        self.engine.action(name, {**body, "plan_id": plan["plan_id"], **said})
+        self._let_jobs_end()
         return self.engine.runner.report() or {}
 
     def use(self, who, provider=None):

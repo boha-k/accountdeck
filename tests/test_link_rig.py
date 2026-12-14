@@ -67,7 +67,7 @@ class SmallMoves(NoMoves):
         return {"move": move}
 
     def _seal(self, key):
-        self.engine.cli.refresh(key, for_switch=True)
+        self.engine.cli.renew_now(key)
 
     def offered(self, peer):
         otk, offers = self.store.peer(peer)["otk"], []
@@ -221,6 +221,14 @@ class SmallMoves(NoMoves):
                 self._take(move)
 
 
+class HastyMoves(SmallMoves):
+    """They seal as a switch renews its target: the answer is waited for 5 s, and a new access token is enough."""
+
+    def _seal(self, key):
+        self.service.mac.rig.pass_time(120)                 # a switch leaves one alone that was renewed just now
+        self.engine.cli.refresh(key, for_switch=True)
+
+
 def put_away(mac, row, epoch=1):
     """The account's saved sign-in lies in `link-retired` from now on (SPEC §6.14). Answers the move's id."""
     store, vault, move, record = mac.link.store, mac.engine.vault, uuid.uuid4().hex, mac.engine.vault.get(row["id"])
@@ -257,7 +265,8 @@ class AuthorityTests(RigTestCase):
                 self.assertEqual(session.renew(), "refused")        # it still remembers the login that is used up
                 if not works:
                     with self.assertRaisesRegex(AssertionError, r"work's Claude Code sign-in 1 died on Main, because a "
-                                                                r"terminal session \(pid \d+\) on Main used login 2"):
+                                                                r"terminal session \(pid \d+\) on Main used login \d "
+                                                                "again"):
                         rig.check()
                 rig.check()                                         # told once; and else it is nobody's fault
                 self.assertEqual(rig.where(work), {"on": ["Main"] if works else [], "under way": [], "put away": [],
@@ -604,6 +613,7 @@ class MacTests(RigTestCase):
         session = self.main.session()
         answers = []
         self.main.at(after="provider:answer", do=lambda: answers.append(session.renew()))
+        self.one.pass_time(120)                                     # a switch leaves a login alone that is brand-new
         self.main.use(self.home)
         self.assertEqual(answers, ["busy"])                         # AccountDeck held Claude Code's locks just then
 
@@ -737,6 +747,25 @@ class MacTests(RigTestCase):
     def numbers(self, who):
         return sorted({one.login for one in self.main.copies()
                        if one.sign_in is who and one.kind in ("record", "older")})
+
+    def test_a_tick_is_over_when_its_jobs_are(self):
+        """A switch and a repair run on a thread of their own. The same seed is the same run only if they are waited
+        for, and a test has not to know of it."""
+        again, session = self.main.sign_in(WORK), self.main.session()
+        self.main.engine.cli.poll_enrollment()                      # the new sign-in of the account in use is saved ...
+        session.clear()
+        self.main.tick()                                            # ... and goes into Claude Code, which has none now
+        self.assertEqual((self.main.live(), self.main.engine.runner.busy), (again.identity, False))
+        self.assertEqual(self.main.live_login()["claudeAiOauth"],
+                         self.main.record(again)["credentials"]["claudeAiOauth"])
+        codex, other = self.main.add("codex", CODEX, live=True), self.main.add("codex", HOME)
+        session = self.main.session("codex")
+        self.main.confirm("switch", consent="idle", id=self.main.account(other)["id"])
+        self.main.tick()                                            # a job that waits for a session holds up nothing
+        self.assertEqual((self.main.live("codex"), self.main.engine.runner.busy), (codex.identity, True))
+        session.end()
+        self.main.tick()
+        self.assertEqual((self.main.live("codex"), self.main.engine.runner.busy), (other.identity, False))
 
     def test_time_is_the_tests(self):
         laptop = self.one.mac("Laptop")
@@ -986,7 +1015,7 @@ class LinkTests(RigTestCase):
                 play(SmallMoves)
                 self.caught(words, play, type("Broken", (SmallMoves,), {"without": rule}))
         with self.subTest("a renewal that leaves the old login valid"):         # the second review's N10
-            self.caught("can still use it(?s:.*)the memory of", remembered, SmallMoves, step="kept", mac="Main")
+            self.caught("can still use it(?s:.*)the memory of", remembered, HastyMoves, step="kept", mac="Main")
 
     def test_a_session_writes_back_what_was_given_away(self):
         """SPEC §6.1's rule 3, both ways: with the account's name beside the login a rule that asks whose name it is
@@ -1068,8 +1097,8 @@ class LinkTests(RigTestCase):
                 pass
             rig.check()
             self.assertEqual(main.move_state(work), "sent")
-        played(type("Patient", (SmallMoves,), {"_seal": lambda moves, key: moves.engine.cli.renew_now(key)}))
-        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Main: work's saved", played, SmallMoves)
+        played(SmallMoves)
+        self.caught("work's Claude Code sign-in 1 is lost. It was still in: Main: work's saved", played, HastyMoves)
 
     def test_the_last_note_of_a_mac_that_left(self):
         """SPEC §6.8, and the second review's N51. A lend it never read comes back; the account alone doesn't tell, as
@@ -1458,7 +1487,7 @@ class LinkTests(RigTestCase):
             rig.live(60)
             self.assertEqual((rig.where(work)["on"], laptop.account(work)["owner"]), (["Air"], "v2"))
         played()
-        self.caught("Claude Code on Air has login 7 of work's Claude Code sign-in 1, which came with a copy of Laptop",
+        self.caught(r"Claude Code on Air has login \d of work's Claude Code sign-in 1, which came with a copy of Laptop",
                     played, forgets="that it may come back")
         self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, forgets="to save it")
 
