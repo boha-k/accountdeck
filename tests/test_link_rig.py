@@ -1406,6 +1406,39 @@ class LinkTests(RigTestCase):
         with self.assertRaisesRegex(AssertionError, "work's Claude Code sign-in 1 is lost. It was still in: Air: "):
             rig.check()                                             # the last one there is, though nobody used it
 
+    def test_a_switch_record_on_a_copied_mac(self):
+        """§0A A32 point 1 (worded anew at 16:58). F3 and F4 take the login that came with a copy out of its app in a
+        switch, and until that is over the switch's record holds the login the app had; a start rolls it back. The rig
+        passes over that record while the Mac is still a copied Mac (`link_meta.copied`) and the switch is not over:
+        with the login still in the app, and right after the app was cleared, before the commit. Over, it is judged as
+        any finished switch's record, which no Recover rolls back. Unfinished on a Mac that is no copy any more, it is a
+        second copy like any other."""
+        rig, laptop, air, work, codex = self.copied()
+        with self.assertRaisesRegex(AssertionError, "can be used on two Macs"):
+            air.start()
+        self.freeze(air, work, codex)                               # what F1 does
+        air.link.store.set_meta(copied={"mac": laptop.id, "at": 0, "hw": air.hardware, "cleaned": False,
+                                        "live": {}, "decided": False})
+        switch = {"status": "prepared", "kind": "cli_switch", "link_move": "copied", "before": air.item()}
+        name = "transaction-copy-out-claude"                        # F3's own, link/copied.py TAKE_OUT
+
+        def judged():
+            return [(one.sign_in, one.usable, one.judged) for one in air.copies() if one.kind == "transaction"]
+        air.plant(name, switch)
+        rig.check()                                                 # the login is still in the app
+        self.assertEqual(judged(), [(work, True, False)])
+        keychain.delete(ITEM, "casey", keychain=air.keychain)       # F3 has cleared the app, and not committed yet
+        rig.check()
+        self.assertEqual(judged(), [(work, True, False)])
+        air.plant(name, {**switch, "status": "complete"})           # the switch is over
+        rig.check()
+        self.assertEqual(judged(), [(work, False, True)])
+        air.plant(name, switch)
+        air.link.store.set_meta(copied=None)                        # unfinished, and the Mac is no copy any more
+        with self.assertRaisesRegex(AssertionError, "work's Claude Code sign-in 1 can be used on two Macs(?s:.*)"
+                                                    "Air: the record of a switch"):
+            rig.check()
+
     def test_a_copied_mac_is_silent_in_the_link_it_came_with(self):
         """SPEC §6.11: its database names that link until a join is through, and a join opens a carrier before that."""
         class Frozen(SmallMoves):

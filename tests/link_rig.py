@@ -92,6 +92,8 @@ ENGINE_HAS_THE_THIRD_CLOCK = "real_uptime" in inspect.signature(Engine).paramete
 KEYRING_KNOWS_THE_HARDWARE = "hw" in inspect.signature(Keyring).parameters
 CHECK_ASKS_FOR_EPOCHS = len(inspect.signature(Keyring.check).parameters) > 2
 BARRIER = "link-sync"           # the file the disk is flushed by before a note leaves (§6.1)
+# The records of F3's and F4's switches on a copied Mac (link/copied.py, TAKE_OUT): fixed names, `link_move` "copied".
+COPIED_SWITCHES = ("transaction-copy-out-claude", "transaction-copy-out-codex")
 
 
 def _stamp(path):
@@ -792,11 +794,11 @@ class Mac:
     # ---- where the logins are (SPEC §6.12) ----
     def tables(self):
         """What the disk says now, whatever AccountDeck is doing: `accounts` {id: row}, `moves` [row, the oldest first]
-        and `linked`, the link's account rows."""
+        and `linked`, the link's account rows, `meta` its link_meta."""
         path = self.paths.data_dir / DB_FILE
         stamp = self.commits, _stamp(path), _stamp(path.with_name(WAL))
         if self._rows is None or self._rows.stamp != stamp:
-            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[], looked=False)
+            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[], meta={}, looked=False)
             if stamp[1]:
                 db = core._read_only(path, immutable=not (stamp[2] and stamp[2][1]))
                 db.row_factory = sqlite3.Row
@@ -805,6 +807,7 @@ class Mac:
                         found.accounts[row["id"]] = {**dict(row), "flags": json.loads(row["flags"] or "{}")}
                     found.moves = [dict(row) for row in db.execute("SELECT * FROM link_moves ORDER BY created, rowid")]
                     found.linked = [dict(row) for row in db.execute("SELECT * FROM link_accounts")]
+                    found.meta = {row["k"]: json.loads(row["v"]) for row in db.execute("SELECT k, v FROM link_meta")}
                 except sqlite3.DatabaseError:
                     pass                    # damaged: no row says anything
                 finally:
@@ -894,7 +897,11 @@ class Mac:
                 add(f"{whose}{' (' + older + ')' if older else ''}{state}", kind, not is_frozen(row), logins,
                     row and (row["provider"], row["identity"]))
             elif key.startswith("transaction-"):
-                add(f"the record of a switch ({status})", "transaction", status in UNFINISHED, logins)
+                # §0A A32 point 1: F3's and F4's own switch holds the copied login it takes out of the app, until it is
+                # over; a start rolls it back into the app. The same login on the same Mac, while it is still a copy.
+                own = key in COPIED_SWITCHES and status in UNFINISHED and "copied" in self.tables().meta
+                add(f"the record of a switch ({status})", "transaction", status in UNFINISHED, logins, None,
+                    {line for line, _login in logins} if own else ())
             elif key.startswith(("link-out-", "link-in-")):
                 add(f"the record {key[:key.rindex('-') + 7]}", "transit", False, logins)
             elif key.startswith("link-retired-"):
