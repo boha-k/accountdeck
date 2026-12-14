@@ -140,7 +140,7 @@ def write_link(case, engine):
                   deck={"heard": now, "payload": "e30="}, merge={"state": "done", "outcomes": {}},
                   left={"why": "removed", "main": "Mac Studio", "at": now},
                   copied={"mac": "Old Mac", "at": now, "hw": "cd" * 32, "cleaned": True, "live": {}, "decided": False},
-                  resume={"codex": "ab" * 16})
+                  resume={"codex": "ab" * 16}, codex_seen=[[4242, now - 60]])
     link.bump_ledger()
     link.raise_seq_block(1_000_000)
     link.raise_epoch_floor(3)
