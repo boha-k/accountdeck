@@ -1,0 +1,379 @@
+"""What linking changes where AccountDeck decides and tells (SPEC §7): a Linked Mac asks for another account instead of
+switching by itself, the Main Mac alone lends and alone decides about limit resets, and an alert is shown on one Mac.
+The link's service is a small stand-in here (`Link`), over the real link tables."""
+import time
+import types
+import unittest
+from unittest import mock
+
+from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
+from tests.test_cli_policy import HOUR, NOW, account, decide
+from tests.test_resets import cedar, weekly_grant
+
+from accountdeck import alerts, cli_auto, cli_policy, notify, reset_auto
+from accountdeck.core import DeckError
+from accountdeck.link import protocol
+from accountdeck.platform import idle
+from accountdeck.providers.fake import ResetLedger
+from accountdeck.usage import claude_usage
+
+DAY = 24 * HOUR
+STUDIO, BOOK = "a" * 32, "b" * 32                            # the Main Mac and a Linked Mac
+NAMES = {STUDIO: "Mac Studio", BOOK: "MacBook Pro"}
+
+
+class Link:
+    """LinkService as the policy, the alerts and the limit resets see it."""
+
+    def __init__(self, engine, role):
+        self.role, self.store, self.asked, self.refs = role, engine.link.store, [], set()
+        me, other = (STUDIO, BOOK) if role == "main" else (BOOK, STUDIO)
+        self.store.set_meta(role=role, mac=me, main=STUDIO)
+        self.store.add_peer(other, name=NAMES[other], role="linked" if role == "main" else "main",
+                            x25519=b"x" * 32, ed25519=b"e" * 32, pv_min=1, pv_max=1)
+
+    def swap_needed(self, provider, leave):
+        self.asked.append((provider, leave))
+
+    def deck_refs(self):
+        return self.refs
+
+
+class RoleTestCase(SyntheticTestCase):
+    """One Mac whose terminals use Work and which also has a sign-in of Home."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock, self.ledger = [time.time()], ResetLedger()
+        self.work, self.home = new_uuid(), new_uuid()
+        self.sign_in_terminal(*self.login("Work", self.work))
+        self.engine = self.make_engine(owners={"refresh-Work": self.work, "refresh-Home": self.home},
+                                       clock=lambda: self.clock[0])
+        self.terminal.ledger = self.ledger
+        self.keys = {"Work": self.engine.store.find("claude_cli", self.work)["id"],
+                     "Home": self.save_terminal(self.engine, *self.login("Home", self.home))}
+        for label, key in self.keys.items():
+            self.engine.store.update(key, label=label)
+
+    def login(self, label, identity):
+        credentials, owner = terminal_login(identity, f"{label}@example.test", now=self.clock[0], token=label)
+        credentials["claudeAiOauth"]["expiresAt"] = int((self.clock[0] + 3 * DAY) * 1000)
+        return credentials, owner
+
+    def link(self, role):
+        """Links this Mac. Undone before the engine stops."""
+        link = Link(self.engine, role)
+        patch = mock.patch.object(self.engine, "link", link)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return link
+
+    def week(self, label, used):
+        """The newest reading of an account: so much of its week used."""
+        now = self.clock[0]
+        self.engine.store.observe(self.keys[label], claude_usage({"five_hour": None, "seven_day": {
+            "utilization": used, "resets_at": "2099-01-01T00:00:00+00:00"}}, now=now), at=now)
+
+
+class SwapTests(RoleTestCase):
+    def test_a_linked_mac_asks_for_another_account_instead_of_switching_by_itself(self):
+        self.week("Work", 96)
+        self.week("Home", 10)
+        self.assertEqual(cli_auto.decision(self.engine)["target"], self.keys["Home"])          # what it does unlinked
+        link = self.link("linked")
+        link.store.set_account("claude_cli", self.work, status="held", holder=BOOK, epoch=2)      # Work is borrowed
+        cli_auto.tick(self.engine)
+        self.assertEqual((link.asked, self.engine.runner.busy), ([("claude_cli", "threshold")], False))
+        self.assertEqual({row["label"]: row["skip"] for row in cli_auto.state(self.engine)["next_up"]},
+                         {"Work": "in use by your terminals", "Home": "Mac Studio picks the next account"})
+        # Nor does this Mac say that every account is out: it can't know, and the link has words of its own.
+        self.week("Work", 100)
+        self.week("Home", 100)
+        before = list(self.engine.notices)
+        cli_auto.tick(self.engine)
+        self.assertEqual((link.asked[-1], self.engine.store.alerts(), self.engine.notices),
+                         (("claude_cli", "out"), [], before))
+        # One that it was not lent it may leave by itself, but never for one that the Main Mac lent it.
+        link.store.set_account("claude_cli", self.work, status="unmerged")
+        link.store.set_account("claude_cli", self.home, status="held", holder=BOOK, epoch=3)
+        self.week("Home", 10)
+        self.assertEqual([row["skip"] for row in cli_auto.decision(self.engine)["next_up"] if row["label"] == "Home"],
+                         ["from Mac Studio"])
+
+    def test_the_main_mac_says_so_once_when_every_account_is_out(self):
+        self.week("Work", 100)
+        self.week("Home", 100)
+        link = self.link("main")
+        cli_auto.tick(self.engine)
+        cli_auto.tick(self.engine)
+        [alert] = self.engine.store.alerts()
+        self.assertEqual((alert["title"], alert["level"]), ("Every Claude Code account is out", "critical"))
+        # An account that a Linked Mac has may well have room: it is said to be there, and not that every one is out.
+        link.store.set_account("claude_cli", self.home, status="lent", holder=BOOK, epoch=1)
+        self.engine.store.update(self.keys["Home"], owner="moved")
+        found = cli_auto.decision(self.engine)
+        self.assertEqual(found["title"], "No Claude Code account can take over")
+        self.assertTrue(found["reason"].startswith("1 is on another Mac."), found["reason"])
+        self.assertIn("on MacBook Pro", [row["skip"] for row in found["next_up"]])
+
+    def test_a_swap_is_asked_for_once_a_minute_and_at_once_when_it_can_work_again(self):
+        need = cli_auto.SwapNeed()
+
+        def looks(start, end, can):
+            said = [(at, *need.look(at, "work", can=can)) for at in range(start, end, 5)]
+            return [at for at, ask, _ in said if ask], [at for at, _, tell in said if tell]
+        self.assertEqual(looks(0, 125, True), ([0, 60, 120], []))
+        self.assertEqual(looks(125, 400, False), ([], [125]))            # blocked: said once
+        self.assertEqual(looks(400, 465, True), ([400, 460], []))
+        self.assertEqual(looks(1000, 1200, False), ([], [1120]))         # a new need: not in its first two minutes
+
+    def test_leave_is_there_only_when_no_account_of_this_mac_can_take_over(self):
+        def leave(used, *others, history=None, **fields):
+            result = decide([account("work", used, 40, active=True, **fields), *others], history=history)
+            self.assertEqual(result["action"], "none")
+            return result["leave"]
+        away = account("home", 0, 10, apart=("Mac Studio picks the next account", "away"))
+        self.assertEqual([leave(90, away), leave(96, away), leave(99, away), leave(100, away)],
+                         [None, "threshold", "threshold", "out"])
+        self.assertEqual(leave(10, away, login_ends_at=NOW + 60), "login")
+        # It waits on purpose: for a refill within minutes, for the owner's own choice, for another reading.
+        self.assertIsNone(leave(96, away, five_reset=300))
+        self.assertIsNone(leave(96, away, history={"manual_for": "work", "manual_at": NOW - HOUR}))
+        self.assertIsNone(leave(96, away, live_expired=True))
+        self.assertIsNone(leave(96, account("home", 10, 10, age=HOUR)))
+
+
+class LimitResetTests(RoleTestCase):
+    def plan(self, key):
+        return self.engine.resets.plan(key)
+
+    def test_a_lent_account_and_a_desktop_row_of_the_main_macs_use_no_reset_here(self):
+        work, store = self.keys["Work"], self.engine.store
+        self.ledger.claude[self.work] = cedar(weekly_grant("a_weekly"))
+        self.assertEqual(self.engine._refresh(work), "ok")
+        plan = self.plan(work)
+        self.assertEqual(plan["blockers"], [])
+        link = self.link("main")
+        link.store.set_account("claude_cli", self.work, status="lent", holder=BOOK, epoch=1)
+        store.update(work, owner="moved")
+        with self.assertRaises(DeckError) as caught:               # planned before it was lent, confirmed after
+            self.engine.resets.use(work, plan["plan_id"], plan["default"])
+        self.assertEqual(str(caught.exception), "Work is in use on MacBook Pro. Ask for it back to use a limit reset.")
+        self.assertEqual(self.plan(work)["blockers"][0]["message"], str(caught.exception))
+        self.assertEqual(self.ledger.uses, [])
+
+    def test_a_linked_mac_leaves_the_resets_of_the_main_macs_accounts_to_it(self):
+        org = new_uuid()
+        self.fake_home(claude_identity=self.work, claude_org=org, now=self.clock[0])        # Claude Desktop, as Work
+        self.engine.providers["claude"].identities[self.work] = {"org": org}
+        desktop = self.engine.accounts.capture("claude", claude_running=False)
+        link = self.link("linked")
+        words = "Use this account's limit resets from Mac Studio."
+        self.assertNotIn(words, [blocker["message"] for blocker in self.plan(desktop)["blockers"]])
+        link.refs = {protocol.account_ref("claude", f"{self.work}|{org}")}
+        self.assertEqual(self.plan(desktop)["blockers"][0], {"code": "read_only", "message": words})
+        link.refs = {protocol.account_ref("claude_cli", self.work)}
+        self.assertEqual(self.plan(self.keys["Work"])["blockers"][0]["message"], words)
+
+    def test_only_the_main_mac_uses_a_reset_by_itself(self):
+        self.ledger.claude[self.work] = cedar(weekly_grant("a_weekly"))
+        self.engine._refresh(self.keys["Work"])
+        self.week("Work", 99)
+        self.week("Home", 99)
+        self.engine.update_settings({"auto_reset": True})
+        link = self.link("linked")
+        reset_auto.tick(self.engine)
+        self.assertFalse(self.engine.runner.busy)
+        link.role = "main"                                          # the same accounts, decided by the Main Mac
+        reset_auto.tick(self.engine)
+        self.assertTrue(self.engine.runner.wait(10))
+        self.assertEqual([grant for _, grant, _ in self.ledger.uses], ["a_weekly"])
+
+
+class LendingTests(unittest.TestCase):
+    def test_the_main_mac_lends_the_one_with_the_most_room_that_it_can_spare(self):
+        def saved(key, left, **fields):
+            window = {"kind": "weekly", "used": 100 - left, "left": left, "reset": NOW + DAY,
+                      "state": "out" if left <= 0 else "ok"}
+            return {"id": key, "label": key, "provider": "claude_cli", "owner": "v2", "active": False, "excluded": False,
+                    "health": "ok", "switchable": True, "credential": {"state": "fresh"}, "login_ends_at": None,
+                    "windows": [window], **fields}
+
+        def pick(*rows, **asked):
+            return cli_policy.lend_pick("claude_cli", rows, {"pinned_model": ""}, NOW, **asked)
+        spared = [saved("in use", 90, active=True), saved("lent", 90, owner="moved"),
+                  saved("left out", 90, excluded=True), saved("on hold", 90, health="on_hold", switchable=False),
+                  saved("ending", 90, login_ends_at=NOW + 12 * HOUR), saved("signed out", 90, health="needs_signin",
+                                                                          switchable=False), saved("out", 0)]
+        self.assertEqual(pick(*spared, saved("some", 30), saved("more", 60)), ("more", None))
+        self.assertEqual(pick(*spared, saved("some", 30), saved("more", 60), has={"more"}), ("some", None))
+        self.assertEqual(pick(*spared), (None, "full"))
+        self.assertEqual(pick(spared[0], spared[4]), (None, "ending"))
+        self.assertEqual(pick(spared[0]), (None, "none"))
+        self.assertEqual(pick(*spared, saved("some", 30), busy=True), (None, "busy"))
+        self.assertEqual(pick(saved("some", 30), no_answer=True), (None, "no_answer"))
+        # One that the owner names may be left out or out of room, like a switch they choose.
+        self.assertEqual([cli_policy.lend_block(row, NOW) for row in spared],
+                         ["in_use", "away", None, "on_hold", "ending", "signin", None])
+
+
+class AlertTests(RoleTestCase):
+    def test_the_main_mac_speaks_for_the_accounts_it_lent_and_a_linked_mac_for_none_of_them(self):
+        link = self.link("main")
+        link.store.set_account("claude_cli", self.work, status="lent", holder=BOOK, epoch=1)
+        link.store.set_account("claude_cli", self.home, status="held", holder=STUDIO, epoch=1)
+        self.assertEqual(alerts.link_parts(self.engine), ({self.keys["Work"]}, set()))
+        link.role = "linked"                                   # as the Linked Mac has them: one borrowed, one its own
+        link.store.set_meta(mac=BOOK)
+        link.store.set_account("claude_cli", self.work, status="held")
+        link.store.set_account("claude_cli", self.home, status="unmerged", holder=BOOK)
+        self.assertEqual(alerts.link_parts(self.engine), (set(), {self.keys["Work"]}))
+
+        def shown(left, active=False):
+            window = {"id": "five_hour", "kind": "session", "label": "5-hour", "primary": True, "used": 100 - left,
+                      "left": left, "state": "ok", "severity": "ok", "reset": NOW + HOUR, "reset_state": "scheduled",
+                      "refilled": None, "binding": True}
+            return {"id": "work", "label": "Work", "provider": "claude_cli", "owner": "moved", "active": active,
+                    "in_use_on": "MacBook Pro", "place_text": "In use on MacBook Pro", "excluded": False, "health": "ok",
+                    "credential": {"state": "fresh"}, "login_ends_at": NOW + 2 * DAY, "switchable": False, "email": None,
+                    "age_tier": "fresh", "last_good_at": NOW, "error": None, "windows": [window]}
+
+        def raised(active=False, **parts):
+            engine, before, after = alerts.AlertEngine(started=NOW - HOUR), shown(20, active), shown(10, active)
+            _, latches = engine.evaluate(None, {"accounts": [before]}, {}, NOW)
+            found, _ = engine.evaluate({"accounts": [before]}, {"accounts": [after]}, latches, NOW + 60, **parts)
+            return [(alert["title"], alert["message"]) for alert in found]
+        self.assertEqual(raised(lent={"work"}), [("Work’s 5-hour limit is running low",
+                                                  "In use on MacBook Pro. 10% left. It resets in 59m.")])
+        self.assertEqual((len(raised(active=True)), raised(active=True, elsewhere={"work"})), (1, []))
+        # The end of its sign-in is the one that Mac reports, so a renewal is still asked for in time.
+        self.assertEqual(alerts.signin_due([shown(50)], NOW), [])
+        self.assertEqual([(due["id"], due["state"]) for due in alerts.signin_due([shown(50)], NOW, {"work"})],
+                         [("work", "soon")])
+
+    def test_each_alert_of_the_link_has_its_level_and_only_three_alerts_pass_quiet_hours(self):
+        words = {"me": "MacBook Pro", "main": "Mac Studio", "mac": "MacBook Pro", "other": "Mac Studio",
+                 "holder": "Mac Studio", "giver": "Mac Studio", "label": "Work", "old": "Work", "new": "Home",
+                 "uses": None, "names": ["Work", "Home"], "labels": ["Work"], "minutes": 30, "age": 2 * DAY, "days": 3,
+                 "leave": "threshold", "reachable": False, "why": None, "outcome": "retired"}
+        link = {window: alerts.link_alert(window, NOW, **words) for window in alerts.LINK}
+        self.assertEqual({window: alert["level"] for window, alert in link.items()}, {
+            "moved_here": "info", "took_one": "info", "went_back": "good", "swapped": "info", "swap_blocked": "critical",
+            "link_down": "warning", "mac_quiet": "warning", "delivered": "good", "version_gap": "warning",
+            "unusable": "warning", "ghost": "info", "restored": "warning", "claimed": "warning", "twin": "warning",
+            "wrong_account": "warning", "by_hand": "info", "put_away": "info"})
+        self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
+            "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
+        self.assertEqual((link["claimed"]["title"], link["claimed"]["message"]), (
+            "MacBook Pro says it has Work", "Mac Studio put its own sign-in for it away for 7 days. If that’s wrong, "
+            "remove MacBook Pro in Settings › Macs, and it comes back."))
+        out = decide([account("work", 100, 40, active=True), account("home", 100, 40)])
+        raised = {**link, "all_out": alerts.all_out(out, NOW),
+                  "switched": alerts.switch_result("Work", "codex", "verified", NOW),
+                  "switch_failed": alerts.switch_result("Work", "codex", "failed", NOW, before="Home"),
+                  **{kind: {"kind": kind, "level": level, "title": kind, "message": "", "at": NOW}
+                     for kind, level in alerts.LEVELS.items()}}
+
+        def passes(alert):
+            at_night = notify.Notifier("desktop", started=NOW - HOUR,
+                                       localtime=lambda _: types.SimpleNamespace(tm_hour=23))
+            return at_night.poll([{"id": "al_1", **alert}], {"quiet_hours": [22, 8]}, NOW) is not None
+        self.assertEqual({name for name, alert in raised.items() if passes(alert)},
+                         {"all_out", "switch_failed", "swap_blocked"})
+
+
+class NotificationTests(unittest.TestCase):
+    SKEW = 3600.0                                  # the MacBook's clock is an hour ahead
+
+    def shown_on(self, at, asleep=()):
+        """The Macs that show an alert the Main Mac raises after 200 s, in order. `at(t)`: the Mac the owner uses at
+        second `t`; the MacBook is not heard and hears nothing while `t` is in `asleep`."""
+        studio, book = notify.Router(NOW), notify.Router(NOW + self.SKEW)
+        screens = {STUDIO: notify.Notifier("desktop", started=NOW),
+                   BOOK: notify.Notifier("desktop", started=NOW + self.SKEW)}
+        alert = {"id": "al_7", "kind": "credential_expired", "level": "warning", "title": "Work is signed out",
+                 "message": "", "at": NOW + 200}
+        still, heard, deck, shown = {STUDIO: 900.0, BOOK: 900.0}, {}, (None, None), []
+        for second in range(0, 900, 5):
+            now, awake = NOW + second, second not in asleep
+            still = {mac: 0.0 if at(second) == mac else idle_s + 5 for mac, idle_s in still.items()}
+            if awake and second % 60 == 0:
+                said, heard = still[BOOK], {BOOK: now}
+            in_use = notify.mac_in_use(STUDIO, still[STUDIO], [(BOOK, said, heard[BOOK])], now)
+            raised = [alert] if now >= alert["at"] else []
+            aimed = studio.aim(raised, STUDIO, in_use, heard, now)
+            if awake and second % 30 == 0:
+                deck = ({"at": now, "in_use": in_use, "alerts": [{**a, "for": aimed[a["id"]]} for a in raised]},
+                        now + self.SKEW)
+            given = {STUDIO: [a for a in raised if aimed[a["id"]] == STUDIO],
+                     BOOK: book.linked([], *deck, BOOK, now + self.SKEW, offline=False) if awake else []}
+            shown += [mac for mac, clock in ((STUDIO, now), (BOOK, now + self.SKEW))
+                      if screens[mac].poll(given[mac], {}, clock)]
+        return shown
+
+    def test_an_alert_is_shown_on_the_mac_in_use_and_on_no_other(self):
+        self.assertEqual(self.shown_on(lambda t: STUDIO), [STUDIO])
+        self.assertEqual(self.shown_on(lambda t: BOOK), [BOOK])
+        # The owner walks over just as it is raised, either way.
+        self.assertEqual(self.shown_on(lambda t: BOOK if t < 205 else STUDIO), [BOOK])
+        self.assertEqual(self.shown_on(lambda t: STUDIO if t < 205 else BOOK), [STUDIO])
+        # The MacBook was closed before it could show it, and after it had; opened again, it says nothing twice.
+        self.assertEqual(self.shown_on(lambda t: BOOK, range(150, 400)), [STUDIO])
+        self.assertEqual(self.shown_on(lambda t: BOOK, range(330, 600)), [BOOK])
+
+    def test_a_linked_mac_shows_its_own_alerts_only_while_it_is_the_one_in_use_or_alone(self):
+        own = [{"id": "al_1", "kind": "link", "title": "MacBook Pro uses Work now", "at": NOW}]
+        theirs = {"id": "al_1", "kind": "service", "title": "AccountDeck restarted itself", "for": STUDIO,
+                  "at": NOW - 10}
+
+        def given(in_use, offline=False, **alert):
+            deck = {"at": NOW - 5, "in_use": in_use, "alerts": [{**theirs, **alert}]}
+            return [a["id"] for a in notify.Router(NOW - DAY).linked(own, deck, NOW, BOOK, NOW, offline=offline)]
+        self.assertEqual([given(STUDIO), given(BOOK), given(STUDIO, offline=True)], [[], ["al_1"], ["al_1"]])
+        self.assertEqual(given(STUDIO, **{"for": BOOK}), ["lk_al_1"])
+        # What both Macs raise is said once, but a switch on one Mac is not the same switch on the other.
+        self.assertEqual(given(BOOK, **{"for": BOOK, "kind": "link", "title": own[0]["title"]}), ["al_1"])
+        own[0].update(kind="switch_result", title="Couldn’t switch Claude Code to Work")
+        self.assertEqual(given(BOOK, **{"for": BOOK, "kind": "switch_result", "title": own[0]["title"]}),
+                         ["al_1", "lk_al_1"])
+
+    def test_a_notification_says_which_mac_it_is_about(self):
+        switched = {"id": "al_1", **alerts.switch_result("Work", "claude_cli", "verified", NOW)}
+        signed_out = {**switched, "kind": "credential_expired", "message": "Terminals skip it until you sign in again."}
+        lent = {**switched, "kind": "limit_reached", "window": "five_hour",
+                "message": "In use on MacBook Pro. Back at 9 AM."}
+        self.assertEqual([alerts.of_mac(alert, "Mac Studio", NAMES.values())["message"]
+                          for alert in (switched, signed_out, lent)],
+                         ["On Mac Studio. It is signed in as Work.", signed_out["message"], lent["message"]])
+        # One of the Main Mac's does not take the place of this Mac's own.
+        shown = [notify.Notifier("desktop", started=NOW - HOUR).poll([{**switched, "id": key}], {}, NOW).key
+                 for key in ("al_1", "lk_al_1")]
+        self.assertEqual(shown, ["switch_result||claude_cli", "switch_result||claude_cli|lk"])
+
+    def test_a_notification_leads_with_what_is_critical_and_shows_no_email_address(self):
+        found = notify.Notifier("desktop", started=NOW - HOUR).poll([
+            {"id": "al_2", "kind": "link", "level": "info", "title": "Newer", "message": "", "at": NOW - 5},
+            {"id": "al_1", "kind": "switch_result", "level": "critical", "at": NOW - 9,
+             "title": "Couldn’t switch Codex to jo.smith@example.test",
+             "message": "ann+2@mail.example.test is still in use."}], {}, NOW)
+        self.assertEqual((found.title, found.message, found.ids), (
+            "Couldn’t switch Codex to jo.smith", "ann+2 is still in use. (+1 more)", ("al_1", "al_2")))
+
+
+class ThisMacTests(unittest.TestCase):
+    def test_what_this_mac_does_not_say_is_none(self):
+        self.assertEqual((idle.seconds_since_input(), idle.mac_kind()), (None, None))      # nothing is read in safe mode
+        self.addCleanup(idle._kind.cache_clear)
+        with mock.patch.object(idle, "safe_mode", return_value=False):
+            for said, kind in (("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t83%", "laptop"),
+                               ("Now drawing from 'AC Power'\n", "desktop"), ("", None)):
+                idle._kind.cache_clear()
+                with mock.patch.object(idle.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=said)):
+                    self.assertEqual(idle.mac_kind(), kind)
+            for answer, seconds in ((12.5, 12.5), (float("inf"), None), (-1.0, None)):
+                with mock.patch.object(idle, "_since_last_event", return_value=lambda *_: answer):
+                    self.assertEqual(idle.seconds_since_input(), seconds)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,6 +24,9 @@ asked), never with a token that would need renewing, and after a 401, 403 or 429
 6 hours; the setting `claude_resets` turns it off. Its use is one POST through the OAuth route only. The read on the
 OAuth route and the claim go out with Claude Code's User-Agent (providers.base.is_reset_request): Anthropic lists an
 account's grants to no other client there.
+
+With linked Macs (SPEC §7.1) the Main Mac alone decides about an account's resets, and only while it has the sign-in
+(`Resets._elsewhere`): two Macs must not decide about the same ones.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ import uuid
 
 from . import diagnostics, intel
 from .core import DeckError, is_frozen
+from .link import protocol
 from .operations import Operation
 from .providers.claude_cli import fingerprint
 from .providers.codex import ACCESS_EXPIRY_MARGIN, identity_key, token_state
@@ -65,6 +69,9 @@ OTHER_OWNER = "Another AccountDeck 2 is managing your sign-ins. Quit it to make 
 BUSY = "Finish or cancel the current action first."                                            # = switching.BUSY_MESSAGE
 SIGNING_IN = "Finish or cancel the sign-in first."
 FROZEN = "This account's sign-in belongs to another computer, so its limit resets are used there."
+LENT = "{label} is in use on {mac}. Ask for it back to use a limit reset."      # on the Main Mac
+MOVING = "Its sign-in is moving between your Macs. Try again when it has arrived."
+FROM_MAIN = "Use this account's limit resets from {main}."                      # on a Linked Mac
 SETTING_OFF = "Turn on “Read Claude limit resets” in Settings first."
 NEEDS_SIGNIN = "This account needs a new sign-in first."
 STALE = "Its last reading is over an hour old. Refresh it first."
@@ -754,8 +761,8 @@ class Resets:
 
         if not engine.owns_login:
             add("read_only", OTHER_OWNER)
-        if is_frozen(row):
-            add("read_only", FROZEN)
+        if elsewhere := self._elsewhere(row):
+            add(*elsewhere)
         if provider in CLAUDE and not engine.prefs.get("claude_resets"):
             add("unsupported", SETTING_OFF)
         if transient:
@@ -795,6 +802,29 @@ class Resets:
         if row["last_good_at"] is None or now - row["last_good_at"] > STALE_READING:
             add("blocked", STALE)
         return found
+
+    def _elsewhere(self, row):
+        """(code, message) when this account's limit resets are not this Mac's to use, or None."""
+        link = self.engine.link
+        if link.role == "linked":
+            refs = {protocol.account_ref(row["provider"], row["identity"])}
+            if row["provider"] in CLAUDE:          # both Claude apps' rows of one account share them (`_members`)
+                refs.add(protocol.account_ref("claude", f"{row['identity']}|{row['org']}"))
+            if refs & link.deck_refs():
+                main = link.store.peer(link.store.meta("main")) or {}
+                return "read_only", FROM_MAIN.format(main=main.get("name") or "your Main Mac")
+        if not is_frozen(row):
+            return None
+        known = link.store.account(row["provider"], row["identity"]) if link.role == "main" else None
+        if known and known["holder"] is None:                  # nobody has it, or a Mac that isn't linked any more
+            return "reauth_required", NEEDS_SIGNIN
+        if known and known["holder"] != link.store.meta("mac"):
+            holder = link.store.peer(known["holder"]) or {}
+            return "read_only", LENT.format(label=row["label"] or row["email"] or "This account",
+                                            mac=holder.get("name") or "another Mac")
+        if known and link.store.open_move(row["provider"], row["identity"]):
+            return "busy", MOVING
+        return "read_only", FROZEN                             # also one that came with a copy of another Mac (§6.11)
 
     def _signing_in(self):
         engine = self.engine
