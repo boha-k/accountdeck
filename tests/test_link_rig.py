@@ -3,10 +3,11 @@ caught and named, and a run in which nothing is wrong stays quiet. The plants go
 from tests.link_rig import CARRIERS, NoMoves, RigLink, RigTestCase, crash_everywhere    # first: it turns safe mode on
 
 import base64
-import fcntl
+import dataclasses
 import json
 import sqlite3
 import unittest
+from unittest import mock
 import uuid
 
 from accountdeck import core
@@ -920,11 +921,9 @@ class LinkTests(RigTestCase):
 
     def test_a_power_cut_right_after_a_note(self):
         """The second review's N11: the note is out, and the commit before it is not on the disk yet."""
-        class Flushing(RigLink):
-            def raise_ledger(self):
-                super().raise_ledger()
-                with open(self.engine.paths.data_dir / "barrier", "wb") as stream:      # A11's point 6
-                    fcntl.fcntl(stream.fileno(), fcntl.F_FULLFSYNC)
+        class Hasty(RigLink):
+            def barrier(self):
+                pass
 
         def play(service):
             rig, main, laptop = self.linked(service=service)
@@ -936,8 +935,8 @@ class LinkTests(RigTestCase):
             main.start()
             rig.run()
             self.assertEqual(rig.where(codex)["on"], ["Laptop"])
-        play(Flushing)
-        self.caught("codex's Codex sign-in 1 can be used on two Macs", play, RigLink)
+        play(RigLink)
+        self.caught("codex's Codex sign-in 1 can be used on two Macs", play, Hasty)
 
     def test_folders_and_macs_put_back(self):
         """Moves that put nothing right: what has to be noticed is there to be noticed, and when."""
@@ -997,9 +996,9 @@ class LinkTests(RigTestCase):
         self.caught("is lost. It was still in: Main: the record link-out-", play,
                     type("Careless", (Careful,), {"without": "keep the only copy"}))
 
-    def copied(self):
+    def copied(self, **options):
         """A Laptop with two accounts in use, and an Air set up from it, on which AccountDeck has not started yet."""
-        rig, main, laptop = self.linked()
+        rig, main, laptop = self.linked(**options)
         work, codex = main.add("claude_cli", WORK), main.add("codex", CODEX)
         for who in (work, codex):
             rig.lend(who, laptop)
@@ -1049,6 +1048,31 @@ class LinkTests(RigTestCase):
         air.engine.vault.remove(air.account(work)["id"])
         with self.assertRaisesRegex(AssertionError, "work's Claude Code sign-in 1 is lost. It was still in: Air: "):
             rig.check()                                             # the last one there is, though nobody used it
+
+    def test_a_copied_mac_is_silent_in_the_link_it_came_with(self):
+        """SPEC §6.11: its database names that link until a join is through, and a join opens a carrier before that."""
+        class Frozen(SmallMoves):
+            def freeze_copy(self, standing):
+                for row in self.engine.store.accounts():
+                    self.engine.store.update(row["id"], owner="moved", flags={"copied": "Laptop"})
+        rig, laptop, air, *_accounts = self.copied(moves=Frozen)
+        check = RigLink.standing
+
+        def called(keys):                   # by the keyring, whether it can tell a copied Mac already or not (P1)
+            return mock.patch.object(RigLink, "standing", lambda link: dataclasses.replace(
+                check(link), **({"keys": keys} if link.mac is air else {})))
+
+        def spoken():
+            air.link.connect(rig.open_carrier(air, {"kind": "memory"}, group=laptop.link.store.meta("group"),
+                                              member=laptop.id, token=None))
+            air.link.send_soon()
+            air.turn()
+            return air.link.role, [note.slot for note in rig.notes if note.mac == "Air"]
+        with called("copied"):
+            air.start()
+            self.assertEqual((air.link.store.role(), spoken()), ("linked", ("standalone", [])))
+        with called("ok"):
+            self.assertEqual(spoken(), ("linked", ["ctl"]))
 
     def test_claude_code_goes_on_with_a_copied_login(self):
         """The second review's N41: on a copied Mac Claude Code renews the login that came along, before AccountDeck is

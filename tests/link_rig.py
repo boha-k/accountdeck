@@ -84,9 +84,11 @@ GIVEN = ("sent", "took", "forgotten")       # a giver's move in one of these: it
 RELAY, SETUP_TOKEN = "https://relay.example.test", "made-up-setup-token"
 CARRIERS = ("memory", "folder", "relay")
 # What the rig does itself until the code does it: the engine calls the link's `recover`, `tick` and `woke` (SPEC
-# §6.11), and the keyring is told the Mac's hardware (§3.4 `hw`).
+# §6.11), the keyring is told the Mac's hardware (§3.4 `hw`), and `check` asks which holding a sign-in is from.
 ENGINE_KNOWS_THE_LINK = hasattr(Engine, "_finish_start")
 KEYRING_KNOWS_THE_HARDWARE = "hw" in inspect.signature(Keyring).parameters
+CHECK_ASKS_FOR_EPOCHS = len(inspect.signature(Keyring.check).parameters) > 2
+BARRIER = "link-sync"           # the file the disk is flushed by before a note leaves (§6.1)
 
 
 def _stamp(path):
@@ -497,7 +499,8 @@ class Mac:
 
     def _shape(self):
         return {path: _stamp(path) for folder, _folders, files in os.walk(self.root)
-                for path in (folder, *(os.path.join(folder, name) for name in files if not name.startswith(DB_FILE)))}
+                for path in (folder, *(os.path.join(folder, name) for name in files
+                                       if not name.startswith(DB_FILE) and name != BARRIER))}
 
     @contextmanager
     def crash(self, after=None, *, before=None, nth=1, when=None, must=True, power=False):
@@ -1066,10 +1069,11 @@ class NoMoves(Moves):
     def receive_key(self):
         return self._key
 
-    def _nothing(self, *_args):
+    def _nothing(self, *_args, **_named):
         return []
     recover = finish_leaving = tick = on_moves = on_answers = on_holdings = on_accounts = on_recall = _nothing
-    offered = answers = holdings = accounts_for = recalls = left = freeze_copy = _nothing
+    offered = answers = holdings = accounts_for = recalls = left = _nothing
+    freeze_copy = end_rows = copy_away = copy_gone = _nothing           # a copied Mac, and one that joins (§6.11)
 
 
 class RigLink(LinkService):
@@ -1083,14 +1087,12 @@ class RigLink(LinkService):
 
     def __init__(self, engine):
         super().__init__(engine)
-        self.mac = Rig._open.mac_at(engine.paths.data_dir)
-        self.keyring = Keyring(engine.paths.data_dir, keychain=self.mac.keychain,
-                               **({"hw": self.mac.hardware} if KEYRING_KNOWS_THE_HARDWARE else {}))
+        self.mac, self.keyring = Rig._open.mac_at(engine.paths.data_dir), self.open_keyring()
         self.counter, self.hello = NoteCounter(self.keyring, self.store), os.urandom(16).hex()
         # Since this start: each peer's newest hello, who echoed mine, when a fresh ctl came from it, and when each of
         # mine went out. Times are `uptime`.
         self.hellos, self.greeted, self.heard, self.ctls = {}, set(), {}, {}
-        self.listening, self.failing = self.mac.uptime(), None          # since when without a gap (§5.4)
+        self.listening, self.failing = self.uptime(), None          # since when without a gap (§5.4)
         self.unsent, self.sent, self.failed = True, 0.0, 0
         self.unlinked = False                           # the last ctl of an Unlink has to say so (§6.8 U5)
         self.ready = self.copied = False
@@ -1101,7 +1103,7 @@ class RigLink(LinkService):
     # ---- a start and an end ----
     def recover(self):
         try:
-            standing = self.keyring.check(self.store)
+            standing = self.standing()
             if standing.keys == "copied":               # another Mac's data: nothing of the link runs here
                 self.moves.freeze_copy(standing)
                 self.ready = self.copied = True
@@ -1122,16 +1124,29 @@ class RigLink(LinkService):
         self.ready = True
         return True
 
+    def standing(self):
+        return self.keyring.check(self.store, *([self.epoch_of] if CHECK_ASKS_FOR_EPOCHS else []))
+
+    def epoch_of(self, account):
+        """The epoch kept beside an account's saved sign-in, or None (§3.3). `account`: its row or its id."""
+        key, vault = account if isinstance(account, str) else account["id"], self.engine.vault
+        for name, field in ((key, "link_epoch"), ("link-epoch-" + key, "epoch")):
+            if vault.path(name).exists() and field in (record := vault.get(name)):
+                return record[field]
+        return None
+
     def stop(self):
         if self.carrier is not None:
             self.carrier.close()
 
     def tick(self, now, machine):
-        if (self.ready or self.recover()) and (self.copied or self.store.role() != "standalone"):
+        """After a link's end too, while a login waits to go back into its app (§6.11, C5)."""
+        if (self.ready or self.recover()) and (self.copied or self.store.role() != "standalone"
+                                               or self.store.all_meta().get("resume")):
             self.moves.tick(now, machine)
 
     def woke(self):
-        self.listening = self.mac.uptime()
+        self.listening = self.uptime()
 
     # ---- for pairing.py and moves.py ----
     def identity(self):
@@ -1145,13 +1160,24 @@ class RigLink(LinkService):
         old, self.carrier = self.carrier, carrier
         if old is not None and old is not carrier:
             old.close()
-        self.role, self.unsent = self.store.role(), True
-        self.copied = self.copied and self.role == "standalone"        # until a join is through (§6.11)
+        # A copied Mac's database names the old link until a join is through, and nobody speaks in that one (§6.11).
+        self.copied = self.copied and self.standing().keys == "copied"
+        self.role, self.unsent = "standalone" if self.copied else self.store.role(), True
 
     def raise_ledger(self):
         if self.keyring.settled(self.store):
             self.store.bump_ledger()
         self.keyring.record(self.store)
+        self.barrier()
+
+    def barrier(self):
+        """The disk has everything before a note tells of it (§6.1). By core.full_sync, once P3 has made it."""
+        folder = self.engine.paths.data_dir
+        if hasattr(core, "full_sync"):
+            core.full_sync(folder)
+        else:
+            with open(folder / BARRIER, "wb") as stream:
+                fcntl.fcntl(stream.fileno(), fcntl.F_FULLFSYNC)
 
     def send_soon(self):
         self.unsent = True
@@ -1162,10 +1188,10 @@ class RigLink(LinkService):
     def recent(self, mac):
         sent = self.ctls.get((mac, self.store.peer(mac)["seq_echo"])) if self.fresh(mac) else None
         limit = 600 if isinstance(self.carrier, FolderCarrier) else 60                  # §0A A11, point 14
-        return sent is not None and self.mac.uptime() - sent <= limit
+        return sent is not None and self.uptime() - sent <= limit
 
     def there(self, mac):
-        since = self.mac.uptime() - protocol.OFFLINE_AFTER
+        since = self.uptime() - protocol.OFFLINE_AFTER
         if self.heard.get(mac, since) > since:
             return True
         return False if self.listening <= since else None
@@ -1204,10 +1230,10 @@ class RigLink(LinkService):
             if isinstance(error, CarrierError):
                 self.pairing.carrier_failed(error)
             self.failed += 1
-            self.failing = self.mac.uptime() if self.failing is None else self.failing
+            self.failing = self.uptime() if self.failing is None else self.failing
             return self.failed < 3
-        if self.failing is not None and self.mac.uptime() - self.failing >= protocol.OFFLINE_HOT:
-            self.listening = self.mac.uptime()
+        if self.failing is not None and self.uptime() - self.failing >= protocol.OFFLINE_HOT:
+            self.listening = self.uptime()
         self.failed, self.failing = 0, None
         for item in items:
             try:
@@ -1254,7 +1280,7 @@ class RigLink(LinkService):
             payload.update(holdings=moves.holdings(), unlinked=self.unlinked)
         key = crypto.direction_key(identity, peer["x25519"], group=group, sender=identity.mac, recipient=mac)
         seq = self.next_seq()
-        self.ctls[mac, seq] = self.mac.uptime()
+        self.ctls[mac, seq] = self.uptime()
         return crypto.seal_note(identity, key, group=group, recipient=mac, slot=protocol.SLOT_NUMBERS["ctl"], seq=seq,
                                 payload=payload)
 
@@ -1297,7 +1323,7 @@ class RigLink(LinkService):
         if not fresh:
             return
         self.greeted.add(sender)
-        self.heard[sender] = self.mac.uptime()
+        self.heard[sender] = self.uptime()
         if peer["removed"] is not None:
             self.moves.on_moves(sender, note["moves"])                  # only to be answered (§0A A10, point 2)
             return
@@ -1526,11 +1552,20 @@ class Rig:
                 super()._migrate()
 
         class Link(self.service):
-            """The service, with the Mac's own name and a carrier of the rig's."""
+            """The service, with what is this Mac's own: its name, its keychain and hardware, the clock that goes on in
+            its sleep, and a carrier of the rig's."""
 
             def __init__(self, engine):
                 super().__init__(engine)
                 self._name = rig.mac_at(engine.paths.data_dir).name
+
+            def open_keyring(self):
+                mac = rig.mac_at(self.engine.paths.data_dir)
+                return Keyring(mac.paths.data_dir, keychain=mac.keychain,
+                               **({"hw": mac.hardware} if KEYRING_KNOWS_THE_HARDWARE else {}))
+
+            def uptime(self):
+                return rig.mac_at(self.engine.paths.data_dir).uptime()
 
             def open_carrier(self, settings, *, group, member, token):
                 return rig.open_carrier(rig.mac_at(self.engine.paths.data_dir), settings, group=group, member=member,
