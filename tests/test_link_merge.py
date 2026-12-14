@@ -533,6 +533,8 @@ class PutBackTests(MergeTestCase):
                 self.confirm(laptop)
                 rig.may_lose(mine[SOLO])
                 self.put_back(laptop, saved, "data")
+                self.assertEqual(self.notices(laptop), [("restored", None)])      # Solo asks: the restore says why
+                self.assertEqual(laptop.engine.action("link-dismiss", {"kind": "restored"}), {})
                 self.assertEqual((self.plan(laptop)["state"], self.outcomes(laptop)), ("ready", {
                     "work": ("retired", False, False), "solo": ("signin", False, False),
                     "other": ("coming", False, False)}))

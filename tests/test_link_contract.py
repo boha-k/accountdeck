@@ -125,6 +125,21 @@ class LinkStateTests(SyntheticTestCase):
                 problems = validate_state(state)
                 self.assertTrue(any(told in problem for problem in problems), problems)
 
+    def test_the_notice_restored_names_what_was_put_away_or_what_asks_or_both(self):
+        """§0A A31 point 2: `labels` (put away) or `signin` (asking for a new sign-in) may be empty, but not both, and
+        `signin` is always there."""
+        def restored(state):
+            return next(notice for notice in state["link"]["notice"] if notice["kind"] == "restored")["args"]
+        for labels, signin, good in ((["Delta"], [], True), ([], ["Zeta"], True), (["Delta"], ["Zeta"], True),
+                                     ([], [], False)):
+            with self.subTest(labels=labels, signin=signin):
+                state = example_state("link-restored")
+                restored(state).update(labels=labels, signin=signin)
+                self.assertEqual(validate_state(state) == [], good, validate_state(state))
+        state = example_state("link-restored")
+        del restored(state)["signin"]
+        self.assertNotEqual(validate_state(state), [])
+
     def test_the_link_settings_and_who_keeps_each_setting(self):
         engine = self.make_engine()
         for minutes in (9, 241):

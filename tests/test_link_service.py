@@ -535,19 +535,34 @@ class StartTests(SyntheticTestCase):
 
     def test_what_a_restore_put_away_is_said_until_the_owner_puts_it_away(self):
         """§6.11 step 7: Moves.restore writes the history line and raises the alert; the notice `restored` is the
-        service's, from what the restore answers, and stays after a restart until `link-dismiss` puts it away. Here the
-        link had ended before the folder was put back ("After the end of a link"), so a Mac on its own says it."""
+        service's, from what the restore answers, and stays after a restart until `link-dismiss` puts it away. It names
+        every account the answer names, however many: in `labels` those put away, in `signin` those that ask for a new
+        sign-in, also when nothing was put away (§0A A31 point 2). Its words are the alert's (alerts._restored). Here
+        the link had ended before the folder was put back ("After the end of a link"), so a Mac on its own says it."""
         def restored(engine):
             state = engine.snapshot()
             self.assertEqual(contract.validate_state(state), [])
             return [(notice["args"], notice["actions"]) for notice in state["link"]["notice"] if notice["kind"] == "restored"]
 
+        def text(engine):
+            said, = (notice["text"] for notice in engine.snapshot()["link"]["notice"] if notice["kind"] == "restored")
+            return said
+
+        def worded(told):
+            alert = alerts.link_alert("restored", 0, mac=name, labels=told["away"], signin=told["signin"],
+                                      other=told["other"])
+            return f"{alert['title']}. {alert['message']}"
+
         told = {"away": ["Work"], "signin": ["Spare"], "other": "MacBook Pro"}
         with mock.patch.object(moves.Moves, "restore", create=True, return_value=told) as restore:
             engine = self.start(Ring(Standing("none", "restored")))
         restore.assert_called_once()
-        said = [({"mac": engine.link.name(), "labels": ["Work"], "other": "MacBook Pro"}, ["dismiss"])]
+        name = engine.link.name()
+        said = [({"mac": name, "labels": ["Work"], "signin": ["Spare"], "other": "MacBook Pro"}, ["dismiss"])]
         self.assertEqual((engine.link.role, restored(engine)), ("standalone", said))
+        self.assertEqual(text(engine), worded(told))
+        self.assertTrue(text(engine).startswith(f"AccountDeck’s data on {name} was restored from a copy. It still held "
+                                                "Work, which is on MacBook Pro. That old sign-in was put away."))
         engine.stop()
         engine = self.start()                               # a restart: nothing to put right this time
         self.assertEqual(restored(engine), said)
@@ -556,7 +571,19 @@ class StartTests(SyntheticTestCase):
         engine.stop()
         with mock.patch.object(moves.Moves, "restore", create=True, return_value={"away": [], "signin": [], "other": None}):
             engine = self.start(Ring(Standing("none", "restored")))
-        self.assertEqual(restored(engine), [])              # nothing put away: nothing to say (§6.11's last line)
+        self.assertEqual(restored(engine), [])              # nothing put away and nothing asks: nothing to say
+        engine.stop()
+        many = {"away": ["Work", "Home", "Old", "Team", "Lab"], "signin": ["Spare", "Side", "Night"], "other": None}
+        alone = {"away": [], "signin": ["Spare"], "other": None}        # nothing put away, and one account asks
+        for told in (many, alone):
+            with mock.patch.object(moves.Moves, "restore", create=True, return_value=told):
+                engine = self.start(Ring(Standing("none", "restored")))
+            self.assertEqual(restored(engine), [({"mac": name, "labels": told["away"], "signin": told["signin"],
+                                                  "other": None}, ["dismiss"])])
+            self.assertEqual(text(engine), worded(told))
+            self.assertEqual(engine.action("link-dismiss", {"kind": "restored"}), {})
+            self.assertEqual((restored(engine), engine.prefs.get("link_restored")), ([], {}))     # both lists go
+            engine.stop()
 
     def test_what_a_restore_of_the_database_lost_comes_back_first(self):
         """The rows of accounts added since the backup come back before the ledger item is asked (`_readopt`). One the

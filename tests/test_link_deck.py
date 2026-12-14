@@ -696,7 +696,7 @@ class TellingTests(RigTestCase):
         main.link._keep_restored({"away": [label], "signin": [], "other": "Laptop"})
         main.engine.bump()
         self.assertEqual(self.notices(main, "restored"), [("info", None, {
-            "mac": "Main", "labels": [label], "other": "Laptop"}, ["dismiss"])])
+            "mac": "Main", "labels": [label], "signin": [], "other": "Laptop"}, ["dismiss"])])
         self.assertEqual(in_view(), [("Main", [label])])
         self.assertEqual(self.notices(laptop, "restored"), [])
         self.assertEqual(main.engine.action("link-dismiss", {"kind": "restored"}), {})

@@ -815,9 +815,10 @@ def _link_news(view):
         elif kind == "swap":
             yield _item("swap", {"old": _text(told.get("old")), "new": _text(told.get("new")), "main": main,
                                  "text": text}, key=_key("swap", one), **about)
-        elif kind == "restored":
+        elif kind == "restored":                # `signin`: what asks for a new sign-in; `labels` may then be empty
+            signin = [name for name in _list(told.get("signin")) if _text(name)]
             yield _item("restored", {"mac": view.mac(told.get("mac")) or view.me, "other": view.mac(told.get("other")),
-                                     "labels": labels, "text": text}, **about)
+                                     "labels": labels, "signin": signin, "text": text}, **about)
         elif kind == "removed":
             yield _item("removed", {"main": main, "text": text}, **about)
         elif kind == "budget":

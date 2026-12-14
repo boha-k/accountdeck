@@ -1128,11 +1128,12 @@ _WORLDS = {
         "Codex main": {"in_use": True}, "Lambda": {}}, "seats": {"Kappa": {"holder": None}},
         "differs": {("claude_cli", "Kappa"): _SIGNED_OUT}, "macs": {PRO: {"review": True}}, "join": "done", "merge": {
             "Alpha": ("retired", "session"), "Kappa": ("signin", None), "Lambda": ("coming", None)}},
-    "link-restored": {"own": {"Gamma": {"in_use": True}}, "connection": "slowed", "slowed_until": 43800,
+    "link-restored": {"own": {"Gamma": {"in_use": True}, "Zeta": {"spec": _SIGNED_OUT}}, "connection": "slowed",
+                      "slowed_until": 43800,
                       "macs": {PRO: {"unusable": ("claude_cli",)}}, "notices": [
                           ("unusable", "claude_cli", {"from": MAIN_MAC, "to": PRO, "label": "Epsilon"}),
                           ("by_hand", "claude_cli", {"main": MAIN_MAC, "label": "Gamma", "outcome": "retired"}),
-                          ("restored", None, {"mac": PRO, "labels": ["Delta"], "other": MAIN_MAC}),
+                          ("restored", None, {"mac": PRO, "labels": ["Delta"], "signin": ["Zeta"], "other": MAIN_MAC}),
                           ("budget", None, {"main": MAIN_MAC, "until": 43800})],
                       "alerts": [("restored", 1800, None, {"mac": PRO, "labels": ["Delta"], "other": MAIN_MAC})]},
     "link-keys-missing": {"connection": "keys_missing", "heard": 2400, "seats": _BORROWED,

@@ -130,7 +130,7 @@ LINK_NOTICES = {
     "recall": (("info",), ("linked",), ("main", "label"), ("give_back",)),
     "by_hand": (("info",), ("linked",), ("main", "label", "outcome"), ()),
     "swap": (("info",), ("linked",), ("main", "old", "new"), ("dismiss",)),
-    "restored": (("info",), LINK_ROLES, ("mac", "labels", "other"), ("dismiss",)),
+    "restored": (("info",), LINK_ROLES, ("mac", "labels", "other", "signin"), ("dismiss",)),
     "removed": (("info",), ("standalone",), ("main",), ("dismiss",)),
     "budget": (("info",), ("main", "linked"), ("main", "until"), ()),
 }
@@ -1015,6 +1015,8 @@ def _check_link_notices(block, role, connection, r):
             r.add(f"{path}.args.pays", "only an account that is out goes on with paid credits")
         elif kind == "recall" and notice["account"] is None:
             r.add(f"{path}.account", "names the account to give back")
+        elif kind == "restored" and args["labels"] == [] and args["signin"] == []:      # §0A A31 point 2
+            r.add(f"{path}.args", "names at least one account, put away or asking for a new sign-in")
         if r.enum(notice["level"], allowed, f"{path}.level"):
             levels.append(notice["level"])
         if r.seq(notice["actions"], f"{path}.actions"):
@@ -1047,15 +1049,15 @@ def _check_notice_arg(kind, name, value, path, r):
         r.enum(value, LEAVE_REASONS, path)
     elif name == "outcome":
         r.enum(value, ("retired", "coming"), path)
-    elif name in ("labels", "signed_in"):
+    elif name in ("labels", "signin", "signed_in"):
         if r.seq(value, path):
-            if name == "labels" and not value:
+            if name == "labels" and not value and kind != "restored":
                 r.add(path, "names at least one account")
             for index, item in enumerate(value):
-                if name == "labels":
-                    r.text(item, f"{path}[{index}]")
-                else:
+                if name == "signed_in":
                     r.enum(item, LINK_PROVIDERS, f"{path}[{index}]")
+                else:
+                    r.text(item, f"{path}[{index}]")
     else:
         r.text(value, path)
 

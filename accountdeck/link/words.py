@@ -336,7 +336,7 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
         text = _told("by_hand", now, me=me, **said, **args)
     elif kind == "swap":
         actions, text = ["dismiss"], _told("swapped", now, **said, **args)
-    elif kind == "restored":
+    elif kind == "restored":           # `labels`: put away; `signin`: asking for a new sign-in; one may be empty (§0A A31)
         actions, text = ["dismiss"], _told("restored", now, **args)
     elif kind == "removed":
         actions, text = ["dismiss"], f"{main} removed this Mac from the link. It works on its own again. What it held stays here."

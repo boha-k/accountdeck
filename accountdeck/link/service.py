@@ -281,23 +281,29 @@ class LinkService:
         self._doc = standing.doc if standing.keys == "ok" else None
 
     def _keep_restored(self, told):
-        """§6.11 step 7: what a restore put away is said by the notice `restored` until the owner puts it away, also after
-        a restart (the engine's `link_restored`). Moves.restore writes the history line and raises the alert itself; a
-        restore that put nothing away leaves an earlier notice as it is."""
+        """§6.11 step 7: what a restore put away (`away`), and the accounts it left asking for a new sign-in (`signin`),
+        are said by the notice `restored` until the owner puts it away, also after a restart (the engine's
+        `link_restored`): every label of its answer, however many, and also when nothing was put away (§0A A31 point
+        2). Moves.restore writes the history line and raises the alert itself; a restore that names no account leaves
+        an earlier notice as it is."""
         told = told if isinstance(told, dict) else {}
-        away = [label for label in told.get("away") or () if isinstance(label, str) and label]
-        if away:
+        away, signin = ([label for label in told.get(name) or () if isinstance(label, str) and label]
+                        for name in ("away", "signin"))
+        if away or signin:
             other = told.get("other")
             self.engine.prefs.set_internal("link_restored", {
-                "labels": away, "other": other if isinstance(other, str) and other else None, "at": self.engine.clock()})
+                "labels": away, "signin": signin, "other": other if isinstance(other, str) and other else None,
+                "at": self.engine.clock()})
 
     def _restored(self, role, name, now):
-        """The notice `restored` (§8.1) while the owner hasn't put it away, or None. `mac` is this Mac by its name now."""
+        """The notice `restored` (§8.1) while the owner hasn't put it away, or None. `mac` is this Mac by its name now;
+        `labels` what was put away, `signin` what asks for a new sign-in: one of them may be empty (§0A A31 point 2)."""
         kept = self.engine.prefs.get("link_restored")
-        labels = kept.get("labels") if isinstance(kept, dict) else None
-        if not labels:
+        kept = kept if isinstance(kept, dict) else {}
+        away, signin = (list(kept.get(key) or ()) for key in ("labels", "signin"))
+        if not (away or signin):
             return None
-        return words.notice("restored", role=role, me=name, now=now, mac=name, labels=list(labels),
+        return words.notice("restored", role=role, me=name, now=now, mac=name, labels=away, signin=signin,
                             other=kept.get("other"))
 
     def _moves_step(self, name, *args):
