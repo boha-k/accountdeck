@@ -422,14 +422,17 @@ def _unnamed(v):
 def _emptied(v, here):
     """True when the place where Claude Code keeps its login is there, and no login is in it. A login that goes to
     another Mac, or that came along from one, is taken out of the item, which stays with the sign-ins to MCP servers in
-    it (CredStore.clear): its name can't tell. Anything else in there counts as a login, because one in a form that this
-    build doesn't know is what the watch is for.
+    it (CredStore.clear): its name can't tell. A login that a session wrote back after this Mac gave it away counts as
+    none too (a ghost, CLIAccounts.ghost): it is nobody's sign-in any more, and the link replaces it at its next tick.
+    Anything else in there counts as a login, because one in a form that this build doesn't know is what the watch is
+    for.
 
     A report run by hand can't look inside. It goes by what the service last said (`watch`) and, in the minutes before
     that looks again, by the accounts: on a Mac that is or was linked none is `here`."""
     if v.engine is not None:
+        cli = v.engine.cli
         try:
-            return set(v.engine.cli.adapter.store.read(missing=True)) <= SHARED_KEYS
+            return set(cli.adapter.store.read(missing=True)) <= SHARED_KEYS or cli.ghost(cli.live_fingerprint())
         except core.DeckError as exc:
             if exc.code == "identity":                      # it can be read, and is not what it used to be
                 return False

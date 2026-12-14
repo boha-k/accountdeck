@@ -100,6 +100,26 @@ class ClaudeCodeTests(SyntheticTestCase):
         self.give_away()
         self.assertEqual(self.login(by_hand=True), {"cc.signed_out": "ok"})
 
+    def test_a_login_that_a_session_wrote_back_is_no_broken_claude_code(self):
+        """A session remembered the login and writes it back after the account went to another Mac (a ghost,
+        CLIAccounts.ghost). The link replaces it at its next tick; until then it is no new format of Claude Code."""
+        link = self.engine.link.store
+        link.set_meta(role="linked", mac=BOOK, main=STUDIO)
+        remembered = read_json(self.paths.claude_cli_credentials)
+        fp, identity = self.engine.cli.live_fingerprint(), self.engine.store.account(self.work)["identity"]
+        self.mismatches(1)
+        self.give_away()
+        link.add_move("ab" * 16, kind="return", provider="claude_cli", identity=identity, giver=BOOK, receiver=STUDIO,
+                      epoch=2, side="giver", state="freezing", fingerprint=fp)
+        link.set_move("ab" * 16, "sent")
+        atomic_write(self.paths.claude_cli_credentials, json_bytes(remembered))
+        self.assertTrue(self.engine.cli.ghost(fp))
+        self.update_to("9.9.9")
+        self.assertEqual(self.login(), {"cc.signed_out": "ok"})
+        self.assertEqual(self.mismatches(), [])
+        self.assertEqual(self.listed(role="linked"), [])
+        self.assertEqual(self.login(by_hand=True), {"cc.signed_out": "ok"})
+
     def test_a_login_without_an_account_is_still_a_mismatch(self):
         login, config = (read_json(path) for path in (self.paths.claude_cli_credentials, self.paths.claude_user_config))
         told = 0
