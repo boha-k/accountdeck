@@ -1,8 +1,7 @@
 """A copied Mac (SPEC §6.11), on the made-up Macs of tests/link_rig.py: its check runs all along, and fails as soon as
 two Macs could use one sign-in, or an older login is used once there is a newer one."""
-from tests.link_rig import Mac, RigLink, RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import RigLink, RigTestCase, crash_everywhere    # first: it turns safe mode on
 
-import dataclasses
 import json
 import unittest
 from unittest import mock
@@ -48,29 +47,8 @@ class CopiedLink(RigLink):
             super().frozen_live(live)
 
 
-def judged_as_the_live_login(copies):
-    """Mac.copies, with what reports/P3-copied.md asks of the rig, until it is there. F3 and F4 take a login that came
-    along out of its app in a switch transaction, as SPEC §6.11 says, and until it is done the record of that switch
-    has the login the app had. That is the live login on its way out: the rig passes over the live login of a sign-in
-    that rests on a copied Mac and lets `_look_for_ghosts` judge it, which holds its count while a switch is unfinished.
-    The record of the switch is judged the same way. Everything else on every Mac is judged as before."""
-    def judged(mac):
-        found = copies(mac)
-        if mac.original is None:
-            return found
-        resting = mac._resting(found)
-        return [dataclasses.replace(one, judged=False) if one.kind == "transaction" and one.sign_in in resting else one
-                for one in found]
-    return judged
-
-
 class CopiedTestCase(RigTestCase):
     service = CopiedLink
-
-    def setUp(self):
-        patch = mock.patch.object(Mac, "copies", judged_as_the_live_login(Mac.copies))
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def linked(self, **options):
         rig = self.rig(moves=AskedMoves, **options)
@@ -94,15 +72,18 @@ class CopiedTestCase(RigTestCase):
         return rig, main, laptop, work, codex
 
     def main_lent(self, **options):
-        """The Main Mac's terminals are on Home, which it never lent, and Work is lent to the Laptop."""
+        """The Main Mac's terminals are on Home and its Codex on Codex, which it never lent, and Work is lent to the
+        Laptop."""
         rig, main, laptop = self.linked(**options)
         home, work = main.add("claude_cli", HOME, live=True), main.add("claude_cli", WORK)
         self.assertIn("move", rig.lend(work, laptop))
         rig.run()
         laptop.tick()
         self.assertTrue(laptop.engine.runner.wait(30))
-        self.assertEqual((rig.where(work)["on"], main.live("claude_cli")), (["Laptop"], home.identity))
-        return rig, main, laptop, home, work
+        codex = main.add("codex", CODEX, live=True)
+        self.assertEqual((rig.where(work)["on"], main.live("claude_cli"), main.live("codex")),
+                         (["Laptop"], home.identity, codex.identity))
+        return rig, main, laptop, home, work, codex
 
     @staticmethod
     def use(mac):
@@ -151,17 +132,20 @@ class FreezeTests(CopiedTestCase):
         self.assertEqual((laptop.live("claude_cli"), laptop.live("codex")), (work.identity, codex.identity))
 
     def test_a_copy_of_a_main_mac_with_an_account_lent_out(self):
-        rig, main, laptop, home, work = self.main_lent()
+        rig, main, laptop, home, work, codex = self.main_lent()
         mini = rig.mac("Mini", copy_of=main.copy())
         mini.tick()
-        self.assertSignedOut(mini, home, of="Main")
+        self.assertSignedOut(mini, home, codex, of="Main")
+        self.assertEqual({app: entry["state"] for app, entry in self.state(mini)["live"].items()},
+                         {"claude_cli": "out", "codex": "out"})
         row = mini.account(work)                                # it was the Laptop's before the copy
         self.assertEqual((row["owner"], row["flags"].get("copied")), ("moved", None))
         rig.live(120)
-        self.assertEqual(main.session().renew(), "saved")
+        for kind in ("terminal", "codex"):                      # the Main Mac goes on as before
+            self.assertEqual(main.session(kind).renew(), "saved")
         main.tick()
-        self.assertEqual((rig.where(home)["on"], rig.where(work)["on"], main.live("claude_cli")),
-                         (["Main"], ["Laptop"], home.identity))
+        self.assertEqual([rig.where(who)["on"] for who in (home, work, codex)], [["Main"], ["Laptop"], ["Main"]])
+        self.assertEqual((main.live("claude_cli"), main.live("codex")), (home.identity, codex.identity))
         self.assertEqual(self.said(rig, mini), [])
 
     def test_a_login_without_a_row(self):
@@ -209,21 +193,23 @@ class UseTests(CopiedTestCase):
         rig.nothing_lost()
 
     def test_a_copy_of_a_main_mac(self):
-        rig, main, laptop, home, work = self.main_lent()
+        rig, main, laptop, home, work, codex = self.main_lent()
         mini = rig.mac("Mini", copy_of=main.copy())
         mini.tick()
         main.gone()
         plan = copied.copy_plan(mini.link.moves)
         self.assertEqual((plan["mac"], plan["was_main"]), ("Main", True))
-        self.assertEqual(([one["account"] for one in plan["keeps"]], [one["account"] for one in plan["signin"]]),
-                         ([mini.account(home)["id"]], [mini.account(work)["id"]]))
+        self.assertEqual(({one["account"] for one in plan["keeps"]}, [one["account"] for one in plan["signin"]]),
+                         ({mini.account(who)["id"] for who in (home, codex)}, [mini.account(work)["id"]]))
         self.use(mini)
-        mini.tick()
+        for _ in range(2):
+            mini.tick()
         row = mini.account(work)
         self.assertEqual((row["owner"], row["credential_state"], mini.record(work)), ("v2", "reauth_required", None))
-        self.assertEqual((mini.live("claude_cli"), mini.account(home)["owner"]), (home.identity, "v2"))
+        self.assertEqual((mini.live("claude_cli"), mini.live("codex")), (home.identity, codex.identity))
+        self.assertEqual([mini.account(who)["owner"] for who in (home, codex)], ["v2", "v2"])
         rig.live(60)
-        self.assertEqual((rig.where(home)["on"], rig.where(work)["on"]), (["Mini"], ["Laptop"]))
+        self.assertEqual([rig.where(who)["on"] for who in (home, work, codex)], [["Mini"], ["Laptop"], ["Mini"]])
         self.assertEqual(self.said(rig, mini), [])
 
     def test_what_was_put_away_stays_away(self):
@@ -419,6 +405,27 @@ class CrashTests(CopiedTestCase):
             self.assertSignedOut(air, self.work, self.codex)
             self.assertEqual(self.said(rig, air), [])
         self.assertGreater(crash_everywhere(lambda: self.make(started=False), act, then, on="Air"), 10)
+        self.assertEqual(self.early, [])
+
+    def test_the_freeze_of_a_main_mac(self):
+        """The same on a copy of the Main Mac, whose Claude Code and Codex are on its own accounts."""
+        def make():
+            rig, main, laptop, self.home, work, self.codex = self.main_lent()
+            rig.mac("Mini", copy_of=main.copy(), start=False)
+            return rig
+
+        def act(rig):
+            mini = rig["Mini"]
+            mini.start()
+            mini.tick()
+
+        def then(rig, last):
+            mini = rig["Mini"]
+            mini.tick()
+            self.assertTrue(mini.keyring().copied(mini.link.store))
+            self.assertSignedOut(mini, self.home, self.codex, of="Main")
+            self.assertEqual(self.said(rig, mini), [])
+        self.assertGreater(crash_everywhere(make, act, then, on="Mini"), 10)
         self.assertEqual(self.early, [])
 
     def test_use_them_here(self):
