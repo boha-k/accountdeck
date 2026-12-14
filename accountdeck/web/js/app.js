@@ -321,14 +321,17 @@
     due = null;
     drawing = true;
     soonest = Infinity;
-    context = build();
-    AD.api.hurry('the page', !!refresh || busy(mine) || busy(context.state));
-    step('drawing the frame', () => AD.frame.draw(context));
-    step('drawing the sheet', () => AD.sheet.redraw());
-    AD.menu.settle();
-    for (const { name, tell } of watchers) step(name, () => tell(context));
-    drawing = false;
-    tickLater();
+    try {
+      context = build();
+      AD.api.hurry('the page', !!refresh || busy(mine) || busy(context.state));
+      step('drawing the frame', () => AD.frame.draw(context));
+      step('drawing the sheet', () => AD.sheet.redraw());
+      AD.menu.settle();
+      for (const { name, tell } of watchers) step(name, () => tell(context));
+    } finally {
+      drawing = false;
+      tickLater();
+    }
   }
 
   function later() {
@@ -392,8 +395,10 @@
   watch('watching the refresh', (ctx) => {
     if (!refresh || !ctx.state) return;
     const running = (ctx.state.accounts || []).some((account) => account.refreshing);
-    if ((running || lastCheck(ctx.state) <= refresh.checked) && clockNow() - refresh.asked < REFRESH_LIMIT_MS) return;
+    const fresh = !running && lastCheck(ctx.state) > refresh.checked;
+    if (!fresh && clockNow() - refresh.asked < REFRESH_LIMIT_MS) return;
     refresh = null;
+    if (fresh) AD.dom.announce(AD.t(AD.copy.toolbar.updated, { age: 'just now' }));
     later();
   });
 
@@ -418,7 +423,7 @@
   async function boot() {
     AD.api.onConnection((status) => {
       connection = status;
-      if (status !== 'ok' || context) draw();
+      if (status !== 'ok' || context) step('drawing', draw);
     });
     for (const changed of ['ad:settled', 'ad:hide-emails', 'ad:theme']) document.addEventListener(changed, () => { if (context) draw(); });
     document.addEventListener('visibilitychange', () => { if (context) draw(); });

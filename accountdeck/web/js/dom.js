@@ -194,8 +194,16 @@
 
   /** Keep `node` busy until `promise` settles; handlers given to `el` and `button` do this by themselves. A refusal is said
    * where it was asked for: in the open sheet, else as a toast. Then the page is drawn again ('ad:settled'), and a control
-   * shows what the state says, not what was clicked. */
+   * shows what the state says, not what was clicked. `node` is null when no control started it (a shortcut). */
   function busy(node, promise) {
+    const free = node ? hold(node) : () => {};
+    promise.then(free, (error) => {
+      free();
+      refused(error, node);
+    }).finally(() => document.dispatchEvent(new CustomEvent('ad:settled')));
+  }
+
+  function hold(node) {
     const state = waits.get(node) || { count: 0, next: null, undo: null, timer: null };
     state.count += 1;
     waits.set(node, state);
@@ -203,7 +211,7 @@
     if (state.count === 1 && node.matches('.btn')) state.timer = window.setTimeout(() => { state.undo = spin(node); }, SPINNER_AFTER_MS);
     const sheet = node.closest('dialog');
     if (sheet) AD.sheet.say(null, null, sheet);                // what it said about the last try
-    const settled = () => {
+    return () => {
       state.count -= 1;
       if (state.count) return;
       window.clearTimeout(state.timer);
@@ -214,10 +222,6 @@
       if (field && drawn.has(node)) Object.assign(drawn.get(node), field);
       if (state.next) patch(node, state.next);
     };
-    promise.then(settled, (error) => {
-      settled();
-      refused(error, node);
-    }).finally(() => document.dispatchEvent(new CustomEvent('ad:settled')));
   }
 
   function spin(node) {
@@ -233,7 +237,7 @@
     if (!known) console.error(error);
     const text = (known && error.message) || AD.copy.problem.failed;
     const tone = known && error.code === 'rate_limited' ? 'info' : 'bad';      // asked again too soon is no failure
-    const sheet = node.closest('dialog');
+    const sheet = node && node.closest('dialog');
     if (!sheet || !AD.sheet.say(text, tone, sheet)) AD.toast(text, tone);
   }
 

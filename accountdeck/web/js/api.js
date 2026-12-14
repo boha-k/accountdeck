@@ -144,6 +144,7 @@
           onRefusal(error);
         } else {
           if (error.status !== 0) console.error(error);
+          rev = null;                          // the whole state next time, whatever the page has of this one
           missed += 1;
           // One lost answer is not a lost app: a Mac that wakes up has lost the request it slept on. Ask again first.
           if (missed > 1) one.status = 'offline';

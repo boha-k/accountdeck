@@ -41,7 +41,7 @@
     const anchor = open.anchor();
     close();
     const result = entry.run && entry.run();
-    if (result && typeof result.then === 'function') AD.dom.busy(anchor || document.body, result);
+    if (result && typeof result.then === 'function') AD.dom.busy(anchor, result);
   }
 
   function place(anchor, node) {

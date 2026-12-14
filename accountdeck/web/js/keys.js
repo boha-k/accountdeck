@@ -20,7 +20,8 @@
   }
 
   /** Add a shortcut, written the Mac way ('⌘E', '⌥⌘1', '⇧⌘D', '⌘Return'). `run(event)` answers false to leave the key to the
-   * browser. While a sheet is open none runs, but the browser doesn't get them either: ⌘R would load the page again. */
+   * browser, or a promise, whose refusal is then said like a button's. While a sheet is open none runs, but the browser
+   * doesn't get them either: ⌘R would load the page again. */
   function add(name, run) {
     keys.set(name, run);
   }
@@ -29,7 +30,10 @@
     if (event.defaultPrevented || event.isComposing) return;
     const run = keys.get(nameOf(event));
     if (!run) return;
-    if (AD.sheet.view ? event.metaKey : run(event) !== false) event.preventDefault();
+    const result = AD.sheet.view ? event.metaKey : run(event);
+    if (result === false) return;
+    event.preventDefault();
+    if (result && typeof result.then === 'function') AD.dom.busy(null, result);
   });
 
   ['ArrowUp', 'ArrowDown'].forEach((key, down) => add(key, (event) => {
@@ -53,7 +57,7 @@
     return !!filter;
   });
 
-  add('⌘R', () => { AD.app.run('refresh'); });
+  add('⌘R', () => AD.app.run('refresh') || null);
   add('⌘,', () => AD.app.run('settings'));
   add('⌘N', () => AD.app.run('add'));
   add('⌘?', () => AD.app.run('shortcuts'));
