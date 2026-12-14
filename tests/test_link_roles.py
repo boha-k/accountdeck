@@ -366,13 +366,14 @@ class AlertTests(RoleTestCase):
 class NotificationTests(unittest.TestCase):
     SKEW = 3600.0                                  # the MacBook's clock is an hour ahead
 
-    def shown_on(self, at, asleep=()):
-        """The Macs that show an alert the Main Mac raises after 200 s, in order. `at(t)`: the Mac the owner uses at
-        second `t`; the MacBook is not heard and hears nothing while `t` is in `asleep`."""
+    def shown(self, at, asleep=(), own=(), hour=12):
+        """What is shown and where, in order, as (the Mac, the alerts' ids): `al_1`, which the Main Mac raises after
+        200 s, and `own`, which the MacBook raises. `at(t)`: the Mac the owner uses at second `t`; the MacBook is not
+        heard and hears nothing while `t` is in `asleep`. Both Macs have quiet hours, and it is `hour`."""
         studio, book = notify.Router(NOW), notify.Router(NOW + self.SKEW)
-        screens = {STUDIO: notify.Notifier("desktop", started=NOW),
-                   BOOK: notify.Notifier("desktop", started=NOW + self.SKEW)}
-        alert = {"id": "al_7", "kind": "credential_expired", "level": "warning", "title": "Work is signed out",
+        screens = {mac: notify.Notifier("desktop", started=started, localtime=lambda _: types.SimpleNamespace(tm_hour=hour))
+                   for mac, started in ((STUDIO, NOW), (BOOK, NOW + self.SKEW))}
+        alert = {"id": "al_1", "kind": "credential_expired", "level": "warning", "title": "Work is signed out",
                  "message": "", "at": NOW + 200}
         still, heard, deck, shown = {STUDIO: 900.0, BOOK: 900.0}, {}, (None, None), []
         for second in range(0, 900, 5):
@@ -386,11 +387,16 @@ class NotificationTests(unittest.TestCase):
             if awake and second % 30 == 0:
                 deck = ({"at": now, "in_use": in_use, "alerts": [{**a, "for": aimed[a["id"]]} for a in raised]},
                         now + self.SKEW)
+            mine = [a for a in own if now + self.SKEW >= a["at"]]
             given = {STUDIO: [a for a in raised if aimed[a["id"]] == STUDIO],
-                     BOOK: book.linked([], *deck, BOOK, now + self.SKEW, offline=False) if awake else []}
-            shown += [mac for mac, clock in ((STUDIO, now), (BOOK, now + self.SKEW))
-                      if screens[mac].poll(given[mac], {}, clock)]
+                     BOOK: book.linked(mine, *deck, BOOK, now + self.SKEW, offline=False) if awake else []}
+            shown += [(mac, *found.ids) for mac, clock in ((STUDIO, now), (BOOK, now + self.SKEW))
+                      if (found := screens[mac].poll(given[mac], {"quiet_hours": [22, 8]}, clock))]
         return shown
+
+    def shown_on(self, at, asleep=()):
+        """The Macs that show the Main Mac's alert, in order."""
+        return [mac for mac, _ in self.shown(at, asleep)]
 
     def test_an_alert_is_shown_on_the_mac_in_use_and_on_no_other(self):
         self.assertEqual(self.shown_on(lambda t: STUDIO), [STUDIO])
@@ -402,8 +408,23 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(self.shown_on(lambda t: BOOK, range(150, 400)), [STUDIO])
         self.assertEqual(self.shown_on(lambda t: BOOK, range(330, 600)), [BOOK])
 
-    def test_a_linked_mac_shows_its_own_alerts_only_while_it_is_the_one_in_use_or_alone(self):
-        own = [{"id": "al_1", "kind": "link", "title": "MacBook Pro uses Work now", "at": NOW}]
+    def test_what_is_critical_on_a_linked_mac_is_always_shown_there(self):
+        """SPEC §0A A14: no other Mac knows of it."""
+        def swap_blocked(after, **more):
+            return alerts.link_alert("swap_blocked", NOW + self.SKEW + after, label="Work", main="Mac Studio", leave="out",
+                                     reachable=True, why="Every other account is in use or out of room.", **more)
+        failed = alerts.switch_result("Home", "claude_cli", "failed", NOW + self.SKEW + 400, before="Work")
+        cancelled = {**failed, "level": "warning", "title": "Codex switch to Home cancelled", "at": failed["at"] + 200}
+        own = [{"id": f"al_{n}", **alert} for n, alert in enumerate(
+            (swap_blocked(300), failed, swap_blocked(500, pays=True), cancelled), 1)]
+        critical = [(BOOK, "al_1"), (BOOK, "al_2"), (BOOK, "al_3")]
+        self.assertEqual(self.shown(lambda t: STUDIO, own=own), [(STUDIO, "al_1"), *critical])
+        self.assertEqual(self.shown(lambda t: BOOK, own=own), [(BOOK, "lk_al_1"), *critical, (BOOK, "al_4")])
+        # In the quiet hours these and nothing else.
+        self.assertEqual([self.shown(lambda t: mac, own=own, hour=2) for mac in (STUDIO, BOOK)], [critical] * 2)
+
+    def test_a_linked_mac_shows_its_other_alerts_only_while_it_is_the_one_in_use_or_alone(self):
+        own = [{"id": "al_1", "kind": "link", "level": "info", "title": "MacBook Pro uses Work now", "at": NOW}]
         theirs = {"id": "al_1", "kind": "service", "title": "AccountDeck restarted itself", "for": STUDIO,
                   "at": NOW - 10}
 
@@ -413,7 +434,10 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual([given(STUDIO), given(BOOK), given(STUDIO, offline=True)], [[], ["al_1"], ["al_1"]])
         self.assertEqual(given(STUDIO, **{"for": BOOK}), ["lk_al_1"])
         # What both Macs raise is said once, but a switch on one Mac is not the same switch on the other.
-        self.assertEqual(given(BOOK, **{"for": BOOK, "kind": "link", "title": own[0]["title"]}), ["al_1"])
+        same = {"for": BOOK, "kind": "link", "title": own[0]["title"]}
+        self.assertEqual(given(BOOK, **same), ["al_1"])
+        own[0]["level"] = "critical"
+        self.assertEqual(given(STUDIO, **same), ["al_1"])
         own[0].update(kind="switch_result", title="Couldn’t switch Claude Code to Work")
         self.assertEqual(given(BOOK, **{"for": BOOK, "kind": "switch_result", "title": own[0]["title"]}),
                          ["al_1", "lk_al_1"])

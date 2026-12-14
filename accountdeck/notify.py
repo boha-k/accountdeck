@@ -11,8 +11,9 @@ to be told when they end, alerts.py raises only then: `_Run.quiet_hours`); the s
 spacing between deliveries and a desktop that is not accepting notifications only defer it, for at most
 `EXPIRE` seconds after it was raised.
 
-With linked Macs one alert is shown on one Mac, the one in use (SPEC §7.3): `mac_in_use` and `Router`, which the link
-service asks what to give this Mac's notifier in place of its own alerts.
+With linked Macs one alert is shown on one Mac (SPEC §7.3): the one in use, or the Linked Mac that raised it when it is
+critical. `mac_in_use` and `Router`, which the link service asks what to give this Mac's notifier in place of its own
+alerts.
 """
 from __future__ import annotations
 
@@ -107,11 +108,13 @@ class Router:
 
     def linked(self, own, deck, received, me, now, *, offline) -> list:
         """What the notifier of a Linked Mac (`me`) is given: its own alerts while it is the Mac in use or the Main Mac
-        is `offline`, and the alerts of `deck` (None before the first) that are meant for it, as `lk_al_<n>`. What both
-        Macs raised about an account or the link is said once. The two clocks may differ, so the age of the deck's
-        alerts is taken from the deck: `received` is when it came, by this Mac's clock."""
+        is `offline`, its critical ones always, as no other Mac knows of them, and the alerts of `deck` (None before the
+        first) that are meant for it, as `lk_al_<n>`. What both Macs raised about an account or the link is said once.
+        The two clocks may differ, so the age of the deck's alerts is taken from the deck: `received` is when it came,
+        by this Mac's clock."""
         deck = deck or {}
-        found = list(own) if offline or deck.get("in_use") == me else []
+        shows = offline or deck.get("in_use") == me
+        found = [alert for alert in own if shows or alert.get("level") == "critical"]
         said = {(alert["kind"], alert["title"]) for alert in found
                 if now - alert["at"] <= EXPIRE and alert["kind"] not in OF_ONE_MAC}
         self.kept = {key: (mac, at) for key, (mac, at) in self.kept.items() if now - at <= 2 * EXPIRE}
