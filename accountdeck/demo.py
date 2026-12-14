@@ -25,16 +25,22 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import re
+import secrets
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
-from . import __version__, diagnostics, fixtures, rules, updates
+from . import __version__, alerts, contract, diagnostics, fixtures, intel, needs, rules, switching, updates
+from .cli_accounts import login_ends
 from .config import Paths, SafetyViolation
-from .core import DeckError, Vault, agy_transaction_key, atomic_write, json_bytes
+from .core import DeckError, Vault, agy_transaction_key, atomic_write, is_frozen, json_bytes
 from .diagnostics import Manifest
 from .engine import Engine
-from .link.service import ACCOUNT_DEFAULTS, LinkService, account_defaults
+from .link import crypto, pairing, protocol, words
+from .link.crypto import normalize_code
+from .link.service import LinkService, account_defaults
 from .operations import Operation, OperationCancelled
 from .procs import FakeProcessController, filetime, is_test_owned_path
 from .providers.claude import claim_reset
@@ -330,34 +336,821 @@ class _UnheldLock:
     held = False
 
 
+# ---- Linked Macs (SPEC §8.5) ----
+STEP_S = 3.0                    # what another Mac or the relay does after a click comes this much later...
+SESSION_S = 12.0                # ... and the session that holds up a move ends after this
+INVITE = protocol.INVITE_PREFIX + "DEM0" * 12        # made up, so it holds nothing; only an answer ever carries it
+FOLDER_INVITE = INVITE[:-6] + "F0LDER"                # one for the shared folder: the join asks where it is here
+DAY = 86400.0
+
+
+class _Linked:
+    """What is true of a demo's link, for the Mac the demo shows and the Main Mac beside it alike: a scenario of
+    fixtures.py as a world (fixtures.world_of), which clicks change. `later` is what comes of a click by itself."""
+
+    def __init__(self, scenario, clock, base):
+        self.lock, self.clock, self.world = threading.RLock(), clock, fixtures.world_of(scenario)
+        self.links, self.due = [], []
+        self.called = {}                # a Mac -> the name it was given in the demo; the world keeps the first one
+        self.known = {}                 # identity -> (app, label in the world) of every Claude Code and Codex account
+        if self.world["invite"] is not None and "ends" not in self.world["invite"]:
+            self.world["invite"]["ends"] = base + self.world["invite"]["expires_at"]
+
+    def change(self, change):
+        """Runs `change(world)` on a copy that then takes the world's place: no state is made of half a change."""
+        with self.lock:
+            world = copy.deepcopy(self.world)
+            change(world)
+            self.world = world
+            for link in self.links:
+                link.sync()
+        for link in self.links:
+            link.engine.bump()
+
+    def later(self, seconds, step):
+        with self.lock:
+            self.due.append((self.clock() + seconds, step))
+
+    def catch_up(self, now):
+        """Takes the steps whose time has come, and ends an invite that nobody used."""
+        with self.lock:
+            ready, self.due = [step for at, step in self.due if at <= now], [one for one in self.due if one[0] > now]
+        for step in ready:
+            try:
+                step()
+            except DeckError as error:  # as a real Mac would tell what it could not do
+                self.links[0].engine.notice(str(error), "warning", sticky=False)
+        invite = self.world["invite"]
+        if invite is not None and invite["state"] in ("waiting", "code_needed") and now >= invite["ends"]:
+            self.change(lambda world: world["invite"].update(
+                state="expired", text=pairing.EXPIRED.format(main=fixtures.MAIN_MAC)))
+
+    def now(self):
+        """The world of this moment, with what the Macs of this demo are signed in to."""
+        with self.lock:
+            world = copy.deepcopy(self.world)
+        for link in self.links:
+            link.signed_in(world)
+        return world
+
+    def link_of(self, mac):
+        return next((link for link in self.links if link.me == mac), None)
+
+
+class _MainMac(Engine):
+    """The Main Mac beside a demo's Linked Mac, in the same process: what changes there is news on the Linked Mac."""
+    outer = None
+
+    def bump(self):
+        super().bump()
+        if self.outer is not None:
+            self.outer.bump()
+
+
 class _DemoLink(LinkService):
-    """A link scenario's stand-in for the link (SPEC §8.5): the state shows the scenario's `link` block, its link
-    banners and its accounts' link fields, always as at the scenario's first moment, so "Updated 3 s ago" stays true
-    while the demo runs. It only shows: `role` stays "standalone", so the engine runs as an unlinked Mac's, nothing is
-    sent, and a `link-*` action is refused."""
+    """A demo's link. What each Mac is and has stands in `shared`, shown through the functions that make the made-up
+    states of fixtures.py, and is written into the link's tables as a real link would have them, for the code that reads
+    them (auto-switch, alerts, limit resets). Nothing is sent, sealed or paired. A Linked Mac has its Main Mac beside it,
+    a second engine (`theirs`), which runs what is asked of it as a click there would; while the scenario says that it
+    can't be reached it is asked nothing, and its deck is the one last heard."""
 
-    def __init__(self, engine, scenario, keys):
+    def __init__(self, engine, shared, me, records, theirs=None):
         super().__init__(engine)
-        self.scenario, self.ids = scenario, {key: aid for aid, key in keys.items()}     # saved id -> spec id
+        self.shared, self.me, self.theirs = shared, me, theirs
+        self.records = records          # saved id -> the sign-in of an account that is on another Mac, for its return
+        self.seen, self.views, self.last = None, {}, None
+        shared.links.append(self)
+        self.sync()
 
-    def _scene(self, now):
-        return fixtures.example_state(self.scenario, now)
+    # ---- the link's tables ----
+    def sync(self):
+        """Writes what is true now into this Mac's link tables."""
+        world, store, main = self.shared.world, self.store, fixtures.MAIN_MAC
+        self.role = "standalone" if not world["linked"] else "main" if self.me == main else "linked"
+        self._name = self._called(self.me)
+        with store.transaction():
+            store.forget_link()
+            if self.role == "standalone":
+                return
+            store.set_meta(role=self.role, mac=fixtures.mac_id(self.me), name=self._name, main=fixtures.mac_id(main))
+            for mac in world["macs"] if self.role == "main" else [main]:
+                store.add_peer(fixtures.mac_id(mac), name=self._called(mac), role="linked" if mac != main else "main",
+                               x25519=bytes(32), ed25519=bytes(32), pv_min=protocol.PV_MIN, pv_max=protocol.PV_MAX)
+            for identity, (app, label) in self.shared.known.items():
+                seat = self._seat(world, label)
+                holder, move = seat["holder"], seat.get("move")
+                if self.role == "main" and label not in world["seats"] or self.role == "linked" and holder != self.me:
+                    continue            # at home, and never lent; or not on this Linked Mac
+                status = ("unmerged" if seat.get("own") else "held" if holder == self.me else
+                          "signin" if holder is None else "lent")
+                store.set_account(app, identity, holder=holder and fixtures.mac_id(holder), epoch=1,
+                                  keep=bool(seat.get("kept")), status=status)
+                if move and holder == self.me:
+                    move_id = secrets.token_hex(16)
+                    store.add_move(move_id, kind="lend" if self.role == "main" else "return", provider=app, epoch=2,
+                                   identity=identity, giver=fixtures.mac_id(self.me), side="giver", state="freezing",
+                                   receiver=fixtures.mac_id(move["to"]))
+                    store.set_move(move_id, "sent")
+
+    def _seat(self, world, label):
+        return fixtures.seat_of(world, self.me, {"label": label})
+
+    def _called(self, mac):
+        return self.shared.called.get(mac, mac)
+
+    def _identity(self, key):
+        return next(identity for identity, known in self.shared.known.items() if known == key)
+
+    def _row(self, identity):
+        return self.engine.store.find(self.shared.known[identity][0], identity)
+
+    def signed_in(self, world):
+        """Puts into `world` which of the accounts this Linked Mac has are in use here."""
+        if self.role != "linked":
+            return
+        for identity, (app, label) in self.shared.known.items():
+            seat = world["own"].get(label) if label in world["own"] else world["seats"].get(label)
+            if seat is not None and seat.get("holder", self.me) == self.me and not seat.get("move"):
+                seat["in_use"] = self.engine.active_identity.get(app) == identity
+
+    def ids(self):
+        """{(app, label in the world): id} of the Claude Code and Codex accounts this Mac has rows of."""
+        known = self.shared.known
+        return {known[row["identity"]]: row["id"] for row in self.engine.store.accounts() if row["identity"] in known}
+
+    def _here(self, world, identity):
+        seat = self._seat(world, self.shared.known[identity][1])
+        return seat["holder"] == self.me and not seat.get("move")
+
+    def _sayer(self):
+        """A function that gives a value the names Macs and accounts were given in the demo: the world goes on with the
+        first ones."""
+        names = {mac: name for mac, name in self.shared.called.items() if mac != name}
+        for engine in filter(None, (self.engine, self.theirs)):        # what the Main Mac calls an account counts
+            for row in engine.store.accounts():
+                label = self.shared.known.get(row["identity"], (None, row["label"]))[1]
+                if row["label"] != label:
+                    names[label] = row["label"]
+        if not names:
+            return lambda value: value
+        first = re.compile(r"\b(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")\b")
+
+        def said(value):
+            if isinstance(value, str):
+                return first.sub(lambda match: names[match[0]], value)
+            if isinstance(value, dict):
+                return {key: said(item) for key, item in value.items()}
+            return [said(item) for item in value] if isinstance(value, (list, tuple)) else value
+        return said
+
+    # ---- what the engine asks of a link ----
+    def macs(self):
+        world, found = self.shared.world, {}
+        if world["linked"]:
+            for mac in (fixtures.MAIN_MAC, *world["macs"]):
+                found[fixtures.mac_ref(mac)] = {"name": self._called(mac), "this": mac == self.me,
+                                                "role": "main" if mac == fixtures.MAIN_MAC else "linked"}
+        elif world["join"] or world["connection"] not in ("off", "copied"):        # it has an id (unlinked_scene)
+            found[fixtures.mac_ref(self.me)] = {"name": self._called(self.me), "role": "standalone", "this": True}
+        return found
+
+    def login_ends(self, row):
+        return login_ends(row["flags"])         # as the Mac that has it would say
+
+    def deck_refs(self):
+        if self.role != "linked":
+            return set()
+        there = self.theirs.link.ids()
+        return {protocol.account_ref(app, identity) for identity, (app, label) in self.shared.known.items()
+                if (app, label) in there}
+
+    def reachable(self, within=protocol.REACHABLE_WITHIN):
+        return self.role == "linked" and fixtures.reachable(self.shared.world)
+
+    def swap_needed(self, provider, leave):
+        """What came of it is the scenario's to say."""
+
+    def tick(self, now, machine):
+        self.shared.catch_up(now)
+        if self.theirs is not None and self.theirs.thread is None:     # a demo that ticks by hand ticks both Macs
+            self.theirs.tick()
+
+    def rows(self, rows):
+        """The first thing a state asks for, so everything it shows is made from what is true at this moment."""
+        shared, known = self.shared, self.shared.known
+        for row in rows:                # an account added in the demo; on a Linked Mac it is this Mac's own
+            if row["provider"] in protocol.LINK_PROVIDERS and row["identity"] not in known:
+                with shared.lock:
+                    known[row["identity"]] = row["provider"], row["label"]
+                    if self.role == "linked":
+                        shared.world["own"].setdefault(row["label"], {})
+        seen = self.seen = SimpleNamespace(world=shared.now(), raw=None, theirs=None, there={}, banners=[],
+                                           said=self._sayer())
+        if self.role == "linked":
+            if self.last is None or fixtures.reachable(seen.world):
+                theirs = self.theirs.snapshot()
+                self.last = self.theirs.raw, theirs, self.theirs.link.ids()
+            seen.raw, seen.theirs, seen.there = self.last
+            rows = [row for row in rows if row["identity"] not in known or self._here(seen.world, row["identity"])]
+        seen.mine = {known[row["identity"]]: row["id"] for row in rows if row["identity"] in known}
+        seen.keys = {identifier: key for ids in (seen.there, seen.mine) for key, identifier in ids.items()}
+        seen.by_id = {account["id"]: account for account in seen.theirs["accounts"]} if seen.theirs else {}
+        return rows
 
     def state(self, now, *, main=False):
-        prefs = self.engine.prefs
-        return {**self._scene(now)["link"], "return_minutes": prefs.get("link_return_minutes"),
-                "auto_borrow": prefs.get("link_auto_borrow")}
+        seen, prefs = self.seen, self.engine.prefs
+        if self.role == "linked":
+            held = [seen.there[key] for key in seen.mine if key in seen.there]
+            scene = fixtures.linked_scene(seen.world, now, {**seen.there, **seen.mine}, seen.theirs, held)
+        elif self.role == "main":
+            scene = fixtures.main_scene(seen.world, now, seen.mine)
+        else:
+            scene = fixtures.unlinked_scene(seen.world, now), []
+        block, seen.banners = seen.said(scene)
+        return {**block, "return_minutes": prefs.get("link_return_minutes"), "auto_borrow": prefs.get("link_auto_borrow")}
 
     def banners(self, now, *, main=False):
-        return [b for b in self._scene(now)["banners"] if b["kind"].startswith("link_")]
+        return self.seen.banners
+
+    def with_deck(self, raw, now):
+        if self.role != "linked":
+            return raw
+        seen, deck = self.seen, []
+        mine = {account["id"]: account for account in raw["accounts"]}
+        for theirs in seen.raw["accounts"]:
+            key = seen.keys.get(theirs["id"])
+            if key is None:
+                continue                # Claude Desktop and Antigravity stay on each Mac
+            account = mine.pop(seen.mine.get(key), None)
+            if account is None:         # only shown here: never in use here, and nothing to do with it but look
+                account = {**theirs, "active": False, "switchable": False}
+                if theirs["credential"]["state"] == "live":
+                    account["credential"] = {**theirs["credential"], "state": "fresh"}
+                if (block := theirs["limit_resets"]["block"]) is not None:
+                    blocked = resets_module.FROM_MAIN.format(main=self.main_name()) if block["available"] else None
+                    account["limit_resets"] = {**theirs["limit_resets"],
+                                               "block": {**block, "can_use": False, "blocked": blocked}}
+            deck.append({**account, "label": theirs["label"], "sort_order": theirs["sort_order"]})
+        return {**raw, "accounts": deck + list(mine.values())}
+
+    def _fields(self, me, seen, account, now):
+        """The link fields of `account`, one of the finished state of the Mac `me`."""
+        if account["provider"] not in protocol.LINK_PROVIDERS or not account["saved"]:
+            return account_defaults()
+        key, theirs = seen.keys.get(account["id"]), seen.by_id.get(account["id"])
+        told = {**(theirs or account), "label": key[1] if key else account["label"]}
+        return seen.said(fixtures.link_fields(seen.world, me, told, now, minutes=self.engine.prefs.get("link_return_minutes")))
 
     def decorate(self, accounts, now, *, main=False):
-        scene = {a["id"]: a for a in self._scene(now)["accounts"]}
+        seen = self.seen
         for account in accounts:
-            shown = scene.get(self.ids.get(account["id"]))
-            account.update(account_defaults() if shown is None else {key: shown[key] for key in ACCOUNT_DEFAULTS})
-            if shown is not None and shown["remote"]:       # frozen in the demo's store (_state); shown as the deck has it
-                account.update({key: shown[key] for key in ("owner", "login_ends_at") if key in shown})
+            if self.role != "standalone":
+                account.update(self._fields(self.me, seen, account, now))
+            else:
+                copied = seen.world["connection"] == "copied" and account["owner"] == "moved"
+                account.update({**account_defaults(), "place_text": words.copied(fixtures.PRO) if copied else None})
+
+    def count_needs(self, state, now):
+        super().count_needs(state, now)
+        if self.role == "linked":       # the Main Mac's count is what its view will show
+            main = fixtures.MAIN_MAC
+            link = {**state["link"], "view": {"ref": fixtures.mac_ref(main), "name": self._called(main), "this": False,
+                                              "role": "main"}}
+            entry = next(mac for mac in state["link"]["macs"] if mac["role"] == "main")
+            entry["needs"] = needs.join(self.seen.raw["needs"], link, now=now, mine=state["needs"])["count"]
+            self.views = {**dict(list(self.views.items())[-3:]), state["rev"]: self.seen}
+
+    def main_view(self, own):
+        if self.role != "linked":
+            return super().main_view(own)
+        seen, now = self.views.get(own["rev"], self.seen), own["now"]
+        state, _picks = intel.enrich_state(copy.deepcopy(seen.raw), now=now, settings=own["settings"],
+                                           recommender_state=self.theirs.prefs.get("recommender_state"))
+        state["needs"] = copy.deepcopy(seen.raw["needs"])
+        for account in state["accounts"]:
+            account.update(self._fields(fixtures.MAIN_MAC, seen, account, now))
+        state["providers"]["claude_cli"]["pool"] = contract.terminal_pool(state["accounts"], now)
+        return fixtures.main_view(state, own, {identifier: seen.there.get(key) for key, identifier in seen.mine.items()})
+
+    # ---- what the Main Mac is asked (§5.3) ----
+    def deck_account(self, body, *, held=False):
+        if self.role != "linked":
+            return None
+        wanted = {body.get("id"), *(body["ids"] if isinstance(body.get("ids"), list) else ())} - {None}
+        world, mine = self.shared.world, self.ids()
+        for key, identifier in self.theirs.link.ids().items():
+            here = self._here(world, self._identity(key))
+            if identifier in wanted and not here or held and here and key[1] not in world["own"] and mine.get(key) in wanted:
+                return self._sayer()(key[1])
+        return None
+
+    def remote(self, name, body, *, query=False):
+        if not self.reachable():
+            main = self.main_name()
+            raise DeckError(words.setting_waits(main) if name == "settings" else words.unreachable(main), "network")
+        return self.theirs.link.serve(name, body, fixtures.mac_id(self.me))
+
+    # ---- a sign-in changes Macs ----
+    def _find(self, identifier):
+        """(identity, app, label in the world) of the account a state names so, on either Mac."""
+        theirs = self.theirs.link.ids() if self.theirs is not None else {}
+        for key, one in [*theirs.items(), *self.ids().items()]:
+            if one == identifier:
+                return self._identity(key), *key
+        raise DeckError("That account no longer exists.", "not_found")
+
+    def take(self, identity):
+        """The sign-in is on this Mac now. Each Mac of a demo has a row of every account it has had, frozen while the
+        sign-in is elsewhere."""
+        engine, row = self.engine, self._row(identity)
+        if (record := self.records.pop(row["id"], None)) is not None:
+            engine.vault.put(row["id"], record)
+        engine.store.update(row["id"], owner="v2")
+        engine.scheduler.request(row["id"], engine.clock())
+
+    def give(self, identity):
+        """The sign-in leaves this Mac; an app signed in to it here is signed out."""
+        engine, row = self.engine, self._row(identity)
+        if engine.active_identity.get(row["provider"]) == identity:
+            self._sign_out(row["provider"])
+        if not is_frozen(row):
+            self.records[row["id"]] = engine.vault.get(row["id"])
+            engine.store.update(row["id"], owner="moved")
+            engine.vault.remove(row["id"])
+            engine.scheduler.forget(row["id"])
+
+    def lose(self, identity, *, owner="moved"):
+        """Nobody has the sign-in any more: the account asks for a new one."""
+        engine, row = self.engine, self._row(identity)
+        if row is None:
+            return
+        self.records.pop(row["id"], None)
+        engine.vault.remove(row["id"])
+        engine.store.update(row["id"], owner=owner, credential_state="reauth_required", error_code="reauth_required",
+                            error="Sign in again to use this account.",
+                            flags={**row["flags"], "error_since": engine.clock(),
+                                   **({"health": "needs_signin"} if row["provider"] == "claude_cli" else {})})
+
+    def _sign_out(self, app):
+        paths = self.engine.paths
+        if app == "codex":
+            (Path(paths.codex_home) / "auth.json").unlink(missing_ok=True)
+        else:
+            Path(paths.claude_cli_credentials).unlink(missing_ok=True)
+            config = object_file(paths.claude_user_config, missing=True)
+            config.pop("oauthAccount", None)
+            atomic_write(paths.claude_user_config, json_bytes(config))
+        self.engine.sense_active()
+
+    def _link_borrow(self, body):
+        app, main = body.get("provider"), fixtures.MAIN_MAC
+        if app not in protocol.LINK_PROVIDERS:
+            raise DeckError("Choose Claude Code or Codex.", "invalid")
+        if body.get("again") is True:
+            self._works_again(self.me, app)
+        state = self.engine.snapshot()
+        offer = state["link"]["lend"][app]
+        wanted = body.get("account") or offer["pick"]
+        account = next((one for one in state["accounts"] if one["id"] == wanted), None)
+        if account is None:
+            raise DeckError(offer["why"] or "That account no longer exists.", "not_found" if wanted else "invalid")
+        if "use_here" not in account["link_actions"]:
+            raise DeckError(account["lend_block"] or account["place_text"] or "That account is on this Mac already.")
+        identity, _app, label = self._find(account["id"])
+        if self._row(identity) is None:
+            raise DeckError("This demo lends only the accounts it started with.", "unsupported")
+        world = self.shared.now()
+        old = self._find(body["swap_for"]) if body.get("swap_for") else next(
+            ((self._identity((app, one)), app, one) for one, seat in world["seats"].items()
+             if seat["holder"] == self.me and not seat.get("move") and (app, one) in self.ids()), None)
+        began = self.engine.clock()
+        self.theirs.link.give(identity)
+        self.shared.change(lambda world: world["seats"].update({label: {"holder": main, "move": {"to": self.me,
+                                                                                                    "began": began}}}))
+        self.shared.later(STEP_S, lambda: self._came(identity, app, label, old))
+        return {"move": fixtures.move_ref(label, main, self.me)}
+
+    def _came(self, identity, app, label, old):
+        """A borrowed sign-in is here: this Mac switches to it, and the one it takes the place of goes back."""
+        self.take(identity)
+        self.shared.change(lambda world: world["seats"].update({label: {"holder": self.me}}))
+        engine, row = self.engine, self._row(identity)
+        try:
+            plan = engine.action("switch-plan", {"provider": app, "id": row["id"]})["plan"]
+            engine.action("switch", {"provider": app, "id": row["id"], "plan_id": plan["plan_id"], "consent": "now"})
+        except DeckError as error:
+            engine.notice(str(error), "warning", sticky=False)
+        engine.store.add_alert(alerts.link_alert("moved_here", engine.clock(), account=row["id"], provider=app,
+                                                 me=self.name(), label=row["label"], main=self.main_name(),
+                                                 minutes=engine.prefs.get("link_return_minutes")))
+        if old is not None:
+            self.shared.later(STEP_S, lambda: self._goes_back(*old, instead=label))
+
+    def _goes_back(self, identity, app, label, instead=None):
+        began, main = self.engine.clock(), fixtures.MAIN_MAC
+        if not self._here(self.shared.world, identity):
+            return                      # it went meanwhile
+        if self.engine.runner.busy:     # a switch to the one that came is under way: it goes once that has ended
+            self.shared.later(1, lambda: self._goes_back(identity, app, label, instead))
+            return
+        self.shared.change(lambda world: world["seats"].update(
+            {label: {"holder": self.me, "move": {"to": main, "began": began}}}))
+        self.give(identity)
+
+        def arrive(world):
+            world["seats"].pop(label, None)
+            world["notices"] = [one for one in world["notices"]
+                                if one[0] not in ("recall", "keeping") or one[2]["label"] != label]
+            if instead:
+                world["notices"] = [one for one in world["notices"] if one[0] != "swap"] + [
+                    ("swap", app, {"main": main, "old": label, "new": instead})]
+
+        def back():
+            if not self.reachable():
+                self.shared.later(STEP_S, back)         # it is sent once the Main Mac can be reached
+                return
+            self.theirs.link.take(identity)
+            self.shared.change(arrive)
+        self.shared.later(STEP_S, back)
+
+    def _link_give_back(self, body):
+        identity, app, label = self._find(body.get("account"))
+        seat, anyway = self._seat(self.shared.now(), label), body.get("anyway") is True
+        if seat["holder"] != self.me or seat.get("own") or seat.get("move"):
+            raise DeckError(seen_said(self, f"This Mac has no sign-in of {label} to give back."))
+        if not self.reachable() and not anyway:
+            raise DeckError(words.unreachable(self.main_name()), "confirm_required")
+        if seat["in_use"] and not anyway:
+            self.shared.later(SESSION_S, lambda: self._goes_back(identity, app, label))
+            return {"waiting": seen_said(self, f"A {alerts.APP_NAMES[app]} session on {self.name()} is using {label}. "
+                                               "It goes back when that session ends; nothing is interrupted.")}
+        self._goes_back(identity, app, label)
+        return {"move": fixtures.move_ref(label, self.me, fixtures.MAIN_MAC)}
+
+    def _link_keep(self, body):
+        label = self._find(body.get("account"))[2]
+        if self._seat(self.shared.world, label)["holder"] != self.me or label not in self.shared.world["seats"]:
+            raise DeckError(seen_said(self, f"This Mac has no sign-in of {label} from {fixtures.MAIN_MAC} to keep."))
+        self.shared.change(lambda world: world["seats"][label].update(kept=body.get("keep") is True))
+
+    def _link_recall(self, body):
+        identity, _app, label = self._find(body.get("account"))
+        asked, main = body.get("on") is True, fixtures.MAIN_MAC
+        holder = self._seat(self.shared.world, label)["holder"]
+        if holder in (None, main):
+            raise DeckError(seen_said(self, f"No other Mac has {label}."))
+        self.shared.change(lambda world: world["seats"][label].update(recalled=asked))
+
+        def home():
+            self.take(identity)
+            self.shared.change(lambda world: world["seats"].pop(label, None))
+
+        def leave():                    # the session that used it there has ended
+            seat, began = self.shared.world["seats"].get(label, {}), self.engine.clock()
+            if seat.get("recalled") and not seat.get("move"):
+                self.shared.change(lambda world: world["seats"].update(
+                    {label: {"holder": holder, "move": {"to": main, "began": began}}}))
+                self.shared.later(STEP_S, home)
+        if asked:
+            self.shared.later(SESSION_S, leave)
+
+    def _works_again(self, mac, app):
+        if app not in protocol.LINK_PROVIDERS:
+            raise DeckError("Choose Claude Code or Codex.", "invalid")
+
+        def change(world):
+            world["macs"][mac]["unusable"] = tuple(one for one in world["macs"][mac]["unusable"] if one != app)
+            world["notices"] = [one for one in world["notices"] if (one[0], one[1]) != ("unusable", app)]
+        self.shared.change(change)
+
+    # ---- plans: what the owner confirms (§8.3) ----
+    def _plan(self, action, about=None, **fields):
+        engine = self.engine
+        plan = {"plan_id": f"{contract.PLAN_IDS[action]}_{secrets.token_hex(16)}",
+                "expires": engine.clock() + protocol.PLAN_TTL, **fields}
+        with engine.lock:
+            engine.plans[plan["plan_id"]] = {"purpose": action, "about": about, "expires": plan["expires"]}
+        return {"plan": self._sayer()(plan)}
+
+    def _confirmed(self, action, body, about=None):
+        """Refuses an action without the plan its owner saw; a plan is good once."""
+        engine, plan_id = self.engine, body.get("plan_id")
+        if plan_id is None:
+            raise DeckError(switching.CONFIRM_MESSAGE, "confirm_required")
+        with engine.lock:
+            entry = engine.plans.pop(plan_id, None) if isinstance(plan_id, str) else None
+        if not entry or engine.clock() >= entry["expires"] or (entry["purpose"], entry.get("about")) != (action, about):
+            raise DeckError(switching.STALE_PLAN_MESSAGE, "stale_plan")
+
+    def _told(self, labels):
+        ids = self.ids()
+        return [{"account": ids.get(key), "label": key[1], "provider": key[0]} for key in self.shared.known.values()
+                if key[1] in labels]
+
+    def _with(self, mac):
+        """(labels of the accounts `mac` has, refs of the open moves to or from it)."""
+        seats = self.shared.world["seats"].items()
+        return ([label for label, seat in seats if seat["holder"] == mac and not seat.get("move")],
+                [fixtures.move_ref(label, seat["holder"], seat["move"]["to"]) for label, seat in seats
+                 if seat.get("move") and mac in (seat["holder"], seat["move"]["to"])])
+
+    def _only_claimed(self, mac):
+        """What that Mac only says it has (the notice `claimed`): its Claude Code sign-ins come back here (§6.9)."""
+        said = {label for kind, _app, args in self.shared.world["notices"] if kind == "claimed" and args["mac"] == mac
+                for label in args["labels"]}
+        return [label for app, label in self.shared.known.values() if label in said and app == "claude_cli"]
+
+    def _linked_mac(self, body):
+        mac = next((mac for mac in self.shared.world["macs"] if fixtures.mac_ref(mac) == body.get("mac")), None)
+        if mac is None:
+            raise DeckError(words.GONE, "not_found")
+        return mac
+
+    def _link_remove_plan(self, body):
+        mac = self._linked_mac(body)
+        (holds, moves), back = self._with(mac), self._only_claimed(mac)
+        lately = [label for label in ("Gamma",) if mac == fixtures.PRO and label not in self.shared.world["seats"]]
+        return self._plan("link-remove-plan", mac, mac=fixtures.mac_ref(mac), moves=moves, back=self._told(back),
+                          holds=self._told([label for label in holds if label not in back]),
+                          lately=[{**one, "until": self.engine.clock() - 2 * DAY} for one in self._told(lately)])
+
+    def _link_remove(self, body):
+        mac = self._linked_mac(body)
+        self._confirmed("link-remove-plan", body, mac)
+        self._leave([mac], self._only_claimed(mac))
+        self.engine.store.event("link", seen_said(self, f"Removed {mac} from the link."))
+
+    def _leave(self, macs, back=(), *, owner="moved"):
+        """`macs` leave the link with what they have, but for `back`, which comes back here."""
+        seats = {label for label, seat in self.shared.world["seats"].items()
+                 if seat["holder"] in macs or (seat.get("move") or {}).get("to") in macs}
+        for identity, (_app, label) in self.shared.known.items():
+            if label in seats:
+                self.take(identity) if label in back else self.lose(identity, owner=owner)
+
+        def change(world):
+            world["seats"] = {label: seat for label, seat in world["seats"].items() if label not in seats} | {
+                label: {"holder": None} for label in seats if label not in back}
+            world["macs"] = {mac: said for mac, said in world["macs"].items() if mac not in macs}
+            world["notices"] = [one for one in world["notices"]
+                                if one[2].get("mac") not in macs and one[2].get("to") not in macs]
+        self.shared.change(change)
+
+    def _link_stop_plan(self, body):
+        world, macs, moves = self.shared.world, [], []
+        if world["macs"] and not any(kind == "relay_lost" and args["deleted"] for kind, _app, args in world["notices"]):
+            raise DeckError(seen_said(self, "Remove each Linked Mac first. Stop Linking is for a Main Mac on its own."))
+        for mac in world["macs"]:
+            holds, with_it = self._with(mac)
+            macs.append({"mac": fixtures.mac_ref(mac), "holds": self._told(holds)})
+            moves += with_it
+        return self._plan("link-stop-plan", macs=macs, moves=moves)
+
+    def _link_stop(self, body):
+        macs = list(self.shared.world["macs"])
+        if macs:
+            if body.get("plan_id") is None:
+                self._link_stop_plan({})        # says what no plan can help with
+            self._confirmed("link-stop-plan", body)
+            self._leave(macs, owner="v2")
+        for identity, (_app, label) in self.shared.known.items():
+            if label in self.shared.world["seats"]:     # nobody has it: it asks for a sign-in here (§6.8 X3)
+                self.lose(identity, owner="v2")
+        self._alone()
+
+    def _alone(self):
+        self.shared.change(lambda world: world.update(
+            linked=False, macs={}, seats={}, own={}, connection="off", heard=None, notices=[], requests=[], invite=None,
+            join=None, merge=None, unlinking=False, deliveries=[]))
+
+    def _link_forget_plan(self, body):
+        move = next((move for move in self.engine.snapshot()["link"]["moves"]
+                     if move["ref"] == body.get("move") and "forget" in move["actions"]), None)
+        if move is None:
+            raise DeckError("That move can’t be forgotten.", "not_found")
+        return self._plan("link-forget-plan", move["ref"], move=move["ref"], account=move["account"], label=move["label"],
+                          mac=move["to"], since=move["since"])
+
+    def _link_forget(self, body):
+        self._confirmed("link-forget-plan", body, body.get("move"))
+        for identity, (_app, label) in self.shared.known.items():
+            seat = self.shared.world["seats"].get(label, {})
+            if seat.get("move") and fixtures.move_ref(label, seat["holder"], seat["move"]["to"]) == body["move"]:
+                self.lose(identity)
+                self.shared.change(lambda world, label=label: world["seats"].update({label: {"holder": None}}))
+
+    def _link_merge_plan(self, body):
+        merge = self.engine.snapshot()["link"]["merge"]
+        if merge is None or merge["state"] != "ready":
+            raise DeckError("There is nothing to review on this Mac.", "not_found")
+        return self._plan("link-merge-plan", rows=merge["rows"])
+
+    def _link_merge(self, body):
+        self._confirmed("link-merge-plan", body)
+        outcomes, own = self.shared.world["merge"], self.shared.now()["own"]
+        self.shared.change(lambda world: world.update(merge_state="running"))
+
+        def put_away(labels):
+            for identity, (app, label) in list(self.shared.known.items()):
+                if label in labels:
+                    if outcomes.get(label, ("retired", None))[0] == "coming" and app == "claude_cli":
+                        self._to_the_main_mac(identity)
+                    self.give(identity)
+
+            def change(world):
+                world["own"] = {label: one for label, one in world["own"].items() if label not in labels}
+                if not world["own"]:
+                    world.update(merge=None, join=None, merge_state="ready")
+                    world["macs"][self.me]["review"] = False
+            self.shared.change(change)
+        busy = {label for label, one in own.items() if one.get("in_use")}
+        self.shared.later(STEP_S, lambda: put_away(set(own) - busy))
+        self.shared.later(SESSION_S, lambda: put_away(busy))        # once the sessions here that use them have ended
+
+    def _to_the_main_mac(self, identity):
+        """An account only this Mac had is on the Main Mac's list now."""
+        row, main = self._row(identity), self.theirs
+        cli, there = self.engine.providers["claude_cli"], main.providers["claude_cli"]
+        there.timelines.update(cli.timelines)
+        there.ids.update(cli.ids)
+        key = main.cli.save(self.engine.vault.get(row["id"]), source="demo")
+        main.store.update(key, label=row["label"])
+
+    # ---- linking and leaving ----
+    def _link_setup(self, body):
+        if self.role != "standalone":
+            raise DeckError(pairing.IS_SET_UP if self.role == "main" else pairing.IS_LINKED)
+        if self.shared.world["connection"] == "copied":
+            raise DeckError(pairing.IS_A_COPY.format(mac=fixtures.PRO))
+        carrier = body.get("carrier") if isinstance(body.get("carrier"), dict) else {}
+        if carrier.get("kind") == "relay":
+            address = crypto.relay_url(carrier.get("url"))
+            if address is None:
+                raise DeckError(pairing.BAD_RELAY)
+            if not str(body.get("setup_token") or "").strip():
+                raise DeckError(pairing.NO_TOKEN)
+        elif carrier.get("kind") == "folder":
+            path = carrier.get("path")
+            address = str(Path(path).expanduser()) if isinstance(path, str) and path.strip() else None
+            if address is None or not Path(address).is_absolute() or not Path(address).is_dir():
+                raise DeckError(pairing.BAD_FOLDER, "not_found")
+        else:
+            raise DeckError(pairing.BAD_CARRIER)
+        if self.me != fixtures.MAIN_MAC:        # it becomes the world's Main Mac, and keeps its name
+            self.shared.called[fixtures.MAIN_MAC], self.me = self._called(self.me), fixtures.MAIN_MAC
+        self._alone()
+        self.shared.change(lambda world: world.update(linked=True, at=self.me, connection="ok", heard=3,
+                                                      carrier=carrier["kind"], address=address))
+
+    def _link_relay_again(self, body):
+        world = self.shared.world
+        if world["carrier"] != "relay":
+            raise DeckError(pairing.ONLY_A_RELAY, "unsupported")
+        if not str(body.get("setup_token") or "").strip():
+            raise DeckError(pairing.NO_TOKEN)
+        if any(kind == "relay_lost" and args["deleted"] for kind, _app, args in world["notices"]):
+            raise DeckError(pairing.RELAY_DELETED)
+
+        def change(world):
+            world["connection"] = "ok"
+            world["notices"] = [one for one in world["notices"] if one[0] != "relay_lost"]
+            for mac in world["macs"].values():
+                mac.update(state="ok", heard=20)
+        self.shared.change(change)
+        return {"missing": []}
+
+    def _link_invite(self, body):
+        if len(self.shared.world["macs"]) >= protocol.MAX_LINKED:
+            raise DeckError(pairing.TOO_MANY)
+        ends = float(int(self.engine.clock()) + protocol.INVITE_TTL)
+        self.shared.change(lambda world: world.update(invite={
+            "state": "waiting", "ends": ends, "tries_left": protocol.CODE_TRIES, "joiner": None,
+            "text": pairing.INVITE_TEXTS["waiting"]}))
+
+        def answered(world):            # the invite was pasted on another Mac, which shows its code now
+            taken = {self._called(mac) for mac in (fixtures.MAIN_MAC, *world["macs"])}
+            joiner = next((mac for mac in (fixtures.PRO, fixtures.AIR, fixtures.MINI) if mac not in taken), None)
+            if joiner and world["invite"] and world["invite"]["state"] == "waiting":
+                world["invite"].update(state="code_needed", joiner=joiner, text=None)
+        self.shared.later(2 * STEP_S, lambda: self.shared.change(answered))
+        return {"text": INVITE, "expires_at": ends}
+
+    def _link_invite_cancel(self, body):
+        self.shared.change(lambda world: world.update(invite=None, join=None))
+
+    def _link_confirm(self, body):
+        invite = self.shared.world["invite"]
+        if invite is None or invite["state"] != "code_needed":
+            raise DeckError(pairing.NO_INVITE if invite is None else
+                            pairing.INVITE_TEXTS[invite["state"]].format(main=self._called(fixtures.MAIN_MAC)))
+        typed = normalize_code(body.get("code") or "")
+        if protocol.CODE.fullmatch(f"{typed[:4]}-{typed[4:]}") is None:
+            raise DeckError(pairing.NOT_A_CODE)
+        right = typed == normalize_code(fixtures.PAIRING_CODE)
+        left = invite["tries_left"] - (not right)
+
+        def change(world):
+            if right:
+                world["macs"][invite["joiner"]] = copy.deepcopy(fixtures.LINKED_MAC)
+                world["invite"] = None
+            else:
+                world["invite"]["tries_left"] = left
+                if not left:
+                    world["invite"].update(state="burned", text=pairing.BURNED.format(main=fixtures.MAIN_MAC))
+        self.shared.change(change)
+        if right:
+            self.engine.store.event("link", seen_said(self, f"Linked {invite['joiner']}."))
+        return {"ok": right, "tries_left": left}
+
+    def _link_join(self, body):
+        invite, world = str(body.get("invite") or "").strip(), self.shared.world
+        if self.role != "standalone":
+            raise DeckError(pairing.IS_MAIN if self.role == "main" else pairing.IS_LINKED)
+        if world["connection"] == "copied":
+            still = next((args["signed_in"] for kind, _app, args in world["notices"] if kind == "copied"), [])
+            if "codex" in still:
+                raise DeckError(pairing.QUIT_CODEX.format(mac=fixtures.PRO), "busy")
+            if still:
+                raise DeckError(pairing.SIGNING_OUT.format(mac=fixtures.PRO, app=alerts.APP_NAMES[still[0]]), "busy")
+        if not invite.startswith(protocol.INVITE_PREFIX):
+            raise DeckError(crypto.NOT_AN_INVITE)
+        if invite == FOLDER_INVITE and not body.get("folder"):
+            raise DeckError(pairing.NEED_FOLDER.format(name="AccountDeck2 Link 3f2a9c1e"), "not_found")
+        self.shared.change(lambda world: world.update(join="waiting"))
+
+        def welcomed(world):            # the Main Mac answered: this Mac shows the code to type there
+            if world["join"] == "waiting":
+                world["join"] = "show_code"
+        self.shared.later(STEP_S, lambda: self.shared.change(welcomed))
+        return {"state": "waiting"}
+
+    def _link_unlink(self, body):
+        if not self.reachable() and body.get("anyway") is not True:
+            raise DeckError(words.unreachable(self.main_name()), "confirm_required")
+        self.shared.change(lambda world: world.update(unlinking=True))
+
+        def done():
+            world, there = self.shared.now(), self.theirs.link
+            for identity, (_app, label) in list(self.shared.known.items()):
+                row = self._row(identity)
+                if row is None or label in world["own"]:
+                    continue            # this Mac's own accounts stay
+                if not self._here(world, identity):
+                    self.engine.store.remove(row["id"])         # the Main Mac's list goes with the link
+                elif self.reachable():
+                    self.give(identity)
+                    there.take(identity)
+                    self.engine.store.remove(row["id"])
+            self._alone()
+        self.shared.later(STEP_S, done)
+
+    def _link_copy_use_plan(self, body):
+        if self.shared.world["connection"] != "copied":
+            raise DeckError(words.NOT_COPIED)
+        off = [(row["provider"], self.shared.known.get(row["identity"], (None, row["label"]))[1])
+               for row in self.engine.store.accounts() if is_frozen(row) and row["provider"] in protocol.LINK_PROVIDERS]
+        return self._plan("link-copy-use-plan", mac=fixtures.PRO, was_main=True,
+                          keeps=self._told([label for app, label in off if app == "claude_cli"]),
+                          signin=self._told([label for app, label in off if app == "codex"]))
+
+    def _link_copy_use(self, body):
+        self._confirmed("link-copy-use-plan", body)
+        for row in self.engine.store.accounts():
+            if is_frozen(row) and row["provider"] in protocol.LINK_PROVIDERS:
+                self.take(row["identity"]) if row["provider"] == "claude_cli" else self.lose(row["identity"], owner="v2")
+        self._alone()
+
+    def _link_rename_mac(self, body):
+        name = body.get("name").strip() if isinstance(body.get("name"), str) else ""
+        if not 1 <= len(name) <= pairing.NAME_MAX:
+            raise DeckError(f"Give this Mac a name of up to {pairing.NAME_MAX} characters.")
+        self.shared.called[self.me] = name
+        self.shared.change(lambda world: None)
+
+    def _link_lend_again(self, body):
+        self._works_again(self._linked_mac(body), body.get("provider"))
+
+    def _link_retry(self, body):
+        was = self.shared.world["connection"]
+        if was in ("offline", "relay_lost"):    # it asks at once; whoever wasn't there still isn't
+            self.shared.change(lambda world: world.update(connection="connecting"))
+            self.shared.later(STEP_S, lambda: self.shared.change(lambda world: world.update(connection=was)))
+
+    def _link_dismiss(self, body):
+        kind = body.get("kind")
+        if kind not in ("swap", "restored", "removed", "claimed") or kind == "claimed" and self.role != "main":
+            raise DeckError("That line stays until what it says is settled.")
+
+        def change(world):
+            world["notices"] = [one for one in world["notices"] if one[0] != kind]
+            if kind == "removed":
+                world.update(connection="off", heard=None)
+        self.shared.change(change)
+
+
+def seen_said(link, text):
+    """`text` with the names given in the demo."""
+    return link._sayer()(text)
 
 
 # ---- the pending operation and the report ----
@@ -432,15 +1225,16 @@ class _Finished(Operation):
              ("capture", "saving", "Saving the current sign-in"), ("restore", "restoring", "Restoring the account"),
              ("launch", "launching", "Opening Claude"), ("verify", "verifying", "Checking the sign-in"))
 
-    def __init__(self, engine, report, *, account):
+    def __init__(self, engine, report, *, account, swap=None):
         super().__init__("switch", provider="claude", account=account, label=report["label"], consent="now",
                          steps=[(sid, text) for sid, _phase, text in self.STEPS])
-        self.engine, self.fixture = engine, report
+        self.engine, self.fixture, self.swap = engine, report, swap
 
     def run(self):
         for sid, phase, _text in self.STEPS:
             with self.step(sid, phase=phase, message=_text + "…", cancellable=False):
-                pass
+                if sid == "restore" and self.swap is not None:
+                    self.swap()         # Claude Desktop is signed in to the other account now: Undo has one to go back to
         fixture = self.fixture
         directory = Path(self.engine.paths.data_dir) / "logs" / "manifests"
         manifest = Manifest.start(self.id, "switch", directory=directory)
@@ -458,11 +1252,17 @@ class _Finished(Operation):
 # ---- the builder ----
 
 class _Builder:
-    def __init__(self, root, scenario, now, *, start, inline):
-        self.scenario, self.start, self.inline = scenario, start, inline
-        self.clock = DemoClock(now)
-        self.base = self.clock()
-        self.paths = Paths.synthetic(Path(root))
+    """Builds one Mac of a demo. A Linked Mac's scenario has two: the Mac it shows, and its Main Mac (`main_of` is the
+    builder of the first), which shares its clock, its link (`_Linked`) and the identities of its accounts."""
+
+    def __init__(self, root, scenario, now, *, start, inline, main_of=None):
+        self.scenario, self.start, self.inline, self.main_of = scenario, start, inline, main_of
+        self.name = scenario.partition("/")[0]          # an account has one identity on every Mac of the scenario
+        self.root, self.clock = Path(root), main_of.clock if main_of else DemoClock(now)
+        self.base = main_of.base if main_of else self.clock()
+        self.shared = main_of.shared if main_of else _Linked(self.name, self.clock, self.base)
+        self.records = {}                               # saved id -> the sign-in of an account that is on another Mac
+        self.paths = Paths.synthetic(self.root)
         self.spec = fixtures.example_state(scenario, self.base)
         self.accounts = self.spec["accounts"]
         for a in self.accounts:
@@ -483,7 +1283,7 @@ class _Builder:
 
     # -- identities --
     def _uuid(self, name):
-        return str(uuid.uuid5(NAMESPACE, f"{self.scenario}/{name}"))
+        return str(uuid.uuid5(NAMESPACE, f"{self.name}/{fixtures.there(name)}"))
 
     def _org(self, identity):
         return str(uuid.uuid5(NAMESPACE, identity + "/org"))
@@ -499,7 +1299,12 @@ class _Builder:
 
     # -- the world --
     def build(self):
-        diagnostics.setup(self.paths)
+        world, theirs = self.shared.world, None
+        if self.main_of is None:
+            diagnostics.setup(self.paths)
+            if world["linked"] and world["at"] != fixtures.MAIN_MAC:
+                theirs = _Builder(self.root / "main-mac", f"{self.name}/main", None, start=self.start,
+                                  inline=self.inline, main_of=self).build()
         signed_in = {p: (self.ids[a["id"]] if (a := self._active(p)) else None) for p in fixtures.PROVIDERS}
         if any(signed_in.values()):
             self._home(signed_in["claude"], signed_in["codex"])
@@ -512,12 +1317,15 @@ class _Builder:
             self._cli_live(self._active("claude_cli"))
         # `read-only`: another AccountDeck 2 holds the owner lock, so this one only shows usage.
         owner_lock = _UnheldLock() if self.scenario == "read-only" else None
-        engine = Engine(self.paths, owner_lock=owner_lock,
+        engine = (_MainMac if self.main_of else Engine)(self.paths, owner_lock=owner_lock,
                         providers={"claude": claude, "codex": codex, "claude_cli": cli}, procs=self.procs,
                         vault=Vault(self.paths.data_dir / "vault", protect=test_cipher),
                         status_sources=self._status_sources(), clock=self.clock, start=False, inline=self.inline,
                         mode="demo", update_fetch=self._update_fetch(), antigravity=self.agy)
         self.engine = engine
+        if theirs is not None:
+            theirs.outer = engine
+            engine.closers.append(theirs.stop)
         if self.gate is not None:
             self.gate.engine = engine
         try:
@@ -530,9 +1338,12 @@ class _Builder:
                 key = engine.store.find("claude_cli", self.ids[a["id"]])["id"]
                 self.keys[a["id"]] = key
                 self._state(engine, key, a)
-            if self.scenario in fixtures.LINK_SCENARIOS:
-                engine.link = _DemoLink(engine, self.scenario, self.keys)
-            self._settings(engine)
+            for a in self.accounts:
+                if a["provider"] in protocol.LINK_PROVIDERS and a.get("saved", True):
+                    self.shared.known[self.ids[a["id"]]] = a["provider"], a["label"]
+            self._settings(engine)              # before the link: on a Linked Mac it would ask the Main Mac
+            me = fixtures.MAIN_MAC if self.main_of else world["at"]
+            engine.link = _DemoLink(engine, self.shared, me, self.records, theirs)
             self._extras(engine)
             engine.sense_active()
             engine.bump()
@@ -764,14 +1575,17 @@ class _Builder:
                   "paused_until": a["paused_until"]}
         if a["imported_from"]:
             fields.update(imported_from=a["imported_from"], owner=a["owner"])
-        elsewhere = a["place"] not in (None, "here")    # link scenarios: another Mac holds its sign-in, so here it is
-        if elsewhere:                                   # frozen without one: never read or used
+        # Link scenarios: another Mac holds its sign-in, so here it is frozen without one, never read or used; and so
+        # is what came with a copy of another Mac.
+        elsewhere = a["place"] not in (None, "here") or a["owner"] == "moved"
+        if elsewhere:
             fields["owner"] = "moved"
         if a["error"]:
             flags["error_since"] = a["error"]["since"]
             fields.update(error=a["error"]["message"], error_code=a["error"]["code"])
         store.update(key, **fields)
         if elsewhere:
+            self.records[key] = engine.vault.get(key)   # for when the sign-in comes back here
             engine.vault.remove(key)
         for window in a["windows"]:
             if window["refilled"]:
@@ -851,7 +1665,7 @@ class _Builder:
             self._cli_live(alpha)
             engine.sense_active()
             engine.submit(CLISwitch(engine, keys["cli_beta"], kind="threshold",
-                reason="Alpha reached 95% of its 5-hour limit; switched terminals to Beta."))
+                reason=fixtures.AUTO_REASON))
             engine.runner.wait(10)
             engine.runner.dismiss_report()
         if self.scenario != "first-run":
@@ -860,6 +1674,8 @@ class _Builder:
             for notice in spec["notices"]:
                 engine.notice(notice["message"], notice["level"], sticky=notice["sticky"])
         for alert in reversed(spec["alerts"]):
+            if (alert["kind"], alert["window"]) == ("link", "copied"):
+                continue        # the alert engine raises it itself, from the state's link block (alerts.py)
             engine.store.add_alert({**{k: alert[k] for k in ("kind", "level", "title", "message", "at", "window")},
                                     "account": keys.get(alert["account"]), "snoozed_until": alert["snoozed_until"]})
         if spec["pending"] is not None:
@@ -868,10 +1684,22 @@ class _Builder:
             engine.submit(_Showcase(engine, frozen, account=account))
             self._settle(engine, frozen["phase"])
         if spec["report"] is not None:
-            engine.submit(_Finished(engine, spec["report"], account=keys.get(spec["report"]["account"])))
+            report, undo = spec["report"], (spec["report"].get("undo") or {}).get("account")
+            if undo in self.ids:        # the switch really leaves that account, so Undo has one to go back to
+                self._desktop(undo)
+            engine.submit(_Finished(engine, report, account=keys.get(report["account"]),
+                                    swap=lambda: self._desktop(report["account"])))
             engine.runner.wait(30)
         if self.scenario == "update-available":       # the real check, on the stand-in answer
             engine.action("check-update", {})
+
+    def _desktop(self, aid):
+        """Claude Desktop signed in to the account `aid` of the scenario, as a switch to it leaves the machine."""
+        codex = self._active("codex")
+        self._home(self.ids[aid], self.ids[codex["id"]] if codex else None)
+        if codex is None:
+            (Path(self.paths.codex_home) / "auth.json").unlink(missing_ok=True)
+        self.engine.sense_active()
 
     @staticmethod
     def _settle(engine, phase):
