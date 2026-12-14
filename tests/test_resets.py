@@ -614,8 +614,7 @@ class AutomaticResetTests(SyntheticTestCase):
         alert = engine.store.alerts()[0]
         self.assertEqual((alert["kind"], alert["level"], alert["account"], alert["title"], alert["message"]),
                          ("reset_confirmed", "good", self.alpha, f"Used a limit reset on {label}",
-                          "Every terminal account had 3% left or less. It refilled the weekly limit. None left on this "
-                          "account."))
+                          "It refilled the weekly limit. None left on this account."))
         self.assertEqual(engine.snapshot()["providers"]["claude_cli"]["auto_reset"]["last"]["account"], self.alpha)
         # Auto-switch waits for the reading that shows the room, and that reading settles the reset.
         self.assertIn("after its limit reset", cli_auto.paused(engine))

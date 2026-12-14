@@ -377,9 +377,8 @@ def _record(engine, op, report, automatic, now):
         engine.store.event("use-reset", text)
         held = (resets.view(op.row, now)["block"] or {}).get("available")
         more = "" if held is None else f" {held or 'None'} left on this account."
-        _alert(engine, "reset_confirmed", "good", key, f"Used a limit reset on {label}",
-               f"{automatic['why'][:1].upper()}{automatic['why'][1:]}. It refilled the {_names(automatic['limits'])}.{more}",
-               now)
+        _alert(engine, "reset_confirmed", "good", key, f"Used a limit reset on {label}",     # the event says why
+               f"It refilled the {_names(automatic['limits'])}.{more}", now)
         return
     if getattr(op, "unsure", False):
         # Not known whether it was used: `last` stays as marked, and the open request key holds everything back

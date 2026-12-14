@@ -678,7 +678,7 @@ def restarted_itself(reason, now, *, interrupted=None, stalled=None):
 def restarts_braked(reason, count, now):
     """After `count` restarts within an hour it stays as it is. The list of what needs the owner says the rest."""
     return _alert("service", None, None, "AccountDeck keeps getting stuck",
-                  "More › Diagnostics… in its window shows why.", now)
+                  "More\u00a0› Diagnostics… in its window shows why.", now)
 
 
 def port_moved(wanted, port, now):
