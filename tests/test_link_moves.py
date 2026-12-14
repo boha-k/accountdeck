@@ -676,6 +676,22 @@ class NeverTests(TwoMacsTestCase):
         self.assertEqual(rig.where(work)["on"], ["Main"])
         rig.nothing_lost()
 
+    def test_a_removed_macs_moves_make_no_row(self):
+        """M3 and §0A A18 point 2: the Main Mac answers a move of a Mac it removed `declined`, `removed`, and writes
+        nothing down. Such notes once made a database 41 MB bigger."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        main.link.store.update_peer(laptop.id, removed=main.clock())
+        known = len(main.tables().moves)
+        self.assertIn("move", rig.give_back(work))
+        laptop.turn()                           # its note leaves; that it was removed it hears later (step 5)
+        main.turn()
+        self.assertEqual(len(main.tables().moves), known)
+        self.assertEqual([(answer["outcome"], answer["reason"]) for answer in main.link.moves.answers(laptop.id)
+                          if answer["reason"] == "removed"], [("declined", "removed")])
+
     def test_a_power_cut_right_after_the_note_left(self):
         """N11: the note with the sign-in has left, and the power goes. What made it `sent` is on the disk before
         (core.full_sync), so the Main Mac doesn't start with its own copy back."""

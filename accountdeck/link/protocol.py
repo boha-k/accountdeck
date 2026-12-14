@@ -33,6 +33,7 @@ HEX32 = re.compile(r"[0-9a-f]{32}")             # group, Mac and move ids (16 ra
 HEX16 = re.compile(r"[0-9a-f]{16}")             # one-time key, request and invite ids (8 random bytes)
 INVITE_MEMBER = re.compile(r"invite-[0-9a-f]{16}")      # a joining Mac's relay member, until it is a peer
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+FINGERPRINT = re.compile(r"[0-9a-f]{8}|[0-9a-f]{64}")      # of a sign-in: Codex's 8 hex, Claude Code's a whole SHA-256
 INVITE_PREFIX = "AD2LINK1-"      # an invite's text starts so; it is a secret, never in the state or a log (§4.6)
 INVITE_TEXT = re.compile(r"AD2LINK1-[0-9A-Z]{20,}")     # what diagnostics redacts as <invite>
 CODE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}")    # the pairing code as shown: Crockford base32
@@ -154,6 +155,25 @@ RETIRED_DAYS = 7                 # a sign-in that was put away is kept this long
 RETURN_MINUTES = (10, 240)       # the setting link_return_minutes
 DECK_ALERTS, DECK_EVENTS = 50, 12
 
+# What one note may carry (§0A A18 point 2): what an honest Mac sends, and some room. A note that says more is dropped
+# whole, as one of a wrong type is. Texts have no control character and encode as UTF-8 (half of a surrogate pair
+# doesn't, and would break every page that shows it).
+TEXT_MAX = 256                   # a label, an e-mail, a plan, an organisation, a reason, an action, a version
+NAME_MAX = 60                    # a Mac's name (pairing.clean_name cuts one to this)
+ID_MAX = 128                     # an account's identity, or its row id
+MESSAGE_MAX = 1024               # a sentence for the owner: an error, why a lend can't be
+LIST_MAX = 32                    # any list that has no number of its own
+ANSWERS_MAX = HOLDINGS_MAX = READINGS_MAX = 64
+ACCOUNTS_MAX = 512               # the deck's accounts, the epochs that a ctl lists, the items of Needs you
+MACS_MAX = 2 * MAX_LINKED
+ALERTS_MAX, EVENTS_MAX = DECK_ALERTS + 14, DECK_EVENTS + 20
+# Inside an object whose shape isn't checked here (a reading's usage, a request's body, the deck's settings), and in
+# keys that a newer build may add: texts of FREE_TEXT_MAX (a tab and a new line allowed), FREE_ITEMS_MAX in any list or
+# object, FREE_DEPTH_MAX deep, numbers as "num" has them.
+FREE_TEXT_MAX, FREE_ITEMS_MAX, FREE_DEPTH_MAX = 4096, 512, 8
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
+FREE_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
 
 class ProtocolError(ValueError):
     """A payload that does not follow §4.5: the note is dropped whole. `code` is what link.note_dropped logs
@@ -190,7 +210,8 @@ def short_ref(kind, value):
 
 # ---- payload shapes (§4.5, §4.7, §5.1) ----
 # A rule is a kind name (below), a tuple of allowed values, a dict (an object: a key ending in "?" may be missing,
-# which means its empty value) or a one-item list (a list of that rule). A kind ending in "?" also allows null.
+# which means its empty value) or a list: [rule] of at most LIST_MAX items, [rule, n] of at most n. A kind ending in
+# "?" also allows null.
 
 def _b64(value, size=None):
     try:
@@ -204,12 +225,58 @@ def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and -SEQ_MAX <= value <= SEQ_MAX
 
 
+def _text(value, most, control=CONTROL, least=1):
+    """A text from another Mac that can be kept and shown: `least` to `most` characters, none of `control`, and it
+    encodes as UTF-8."""
+    if not isinstance(value, str) or not least <= len(value) <= most or control.search(value):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def printable(text, most, otherwise):
+    """What a Mac says of itself (its name, its version) as one line of printable characters, at most `most` of them,
+    or `otherwise` when nothing is left: cut to size, not refused (§0A A18 points 2 and 6; pairing.clean_name does the
+    same)."""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
+    return text[:most].strip() or otherwise
+
+
+# What a Mac says of itself is cleaned in the note, in its place, before anything reads it: an honest Mac's name may be
+# longer than NAME_MAX, and its notes must not be dropped for that. What is longer than FREE_TEXT_MAX, or no text, is.
+CLEANED = {"name": (NAME_MAX, "Another Mac"), "version": (TEXT_MAX, "?")}
+
+
+def _free(value, depth=0):
+    """Whether something whose shape isn't checked here stays within FREE_*."""
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, (int, float)):
+        return _number(value)
+    if isinstance(value, str):
+        return _text(value, FREE_TEXT_MAX, FREE_CONTROL, least=0)
+    if depth >= FREE_DEPTH_MAX or not isinstance(value, (dict, list)) or len(value) > FREE_ITEMS_MAX:
+        return False
+    if isinstance(value, dict):
+        return all(_text(key, TEXT_MAX, least=0) and _free(item, depth + 1) for key, item in value.items())
+    return all(_free(item, depth + 1) for item in value)
+
+
 _KINDS = {
-    "str": lambda v: isinstance(v, str) and v != "",
+    "str": lambda v: _text(v, TEXT_MAX),
+    "name": lambda v: _text(v, NAME_MAX),
+    "version": lambda v: _text(v, TEXT_MAX),
+    "any": lambda v: True,
+    "id": lambda v: _text(v, ID_MAX),
+    "message": lambda v: _text(v, MESSAGE_MAX),
+    "fingerprint": lambda v: isinstance(v, str) and FINGERPRINT.fullmatch(v) is not None,
     "int": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= SEQ_MAX,
     "num": _number,                             # this also refuses nan and the infinities
     "bool": lambda v: isinstance(v, bool),
-    "dict": lambda v: isinstance(v, dict),
+    "dict": lambda v: isinstance(v, dict) and _free(v),
     "hex32": lambda v: isinstance(v, str) and HEX32.fullmatch(v) is not None,
     "hex16": lambda v: isinstance(v, str) and HEX16.fullmatch(v) is not None,
     "sha256": lambda v: isinstance(v, str) and SHA256_HEX.fullmatch(v) is not None,
@@ -220,31 +287,32 @@ _KINDS = {
     "minutes": lambda v: isinstance(v, int) and not isinstance(v, bool) and RETURN_MINUTES[0] <= v <= RETURN_MINUTES[1],
 }
 
-BASE = {"pv": "int", "app": "str", "mac": "hex32", "name": "str"}
+BASE = {"pv": "int", "app": "version", "mac": "hex32", "name": "name"}
 OTK = {"id": "hex16", "pub": "bytes32"}
 ECHO = {"ctl": "int", "deck": "int"}
 PRESENCE = {"watching": "bool", "idle_s": "num?"}
 # `idle`: a return that nobody asked for, after link_return_minutes without a session; the Main Mac's alert says so.
-MOVE = {"id": "hex32", "kind": MOVE_KINDS, "provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?",
-        "epoch": "int", "swap_for": "str?", "fingerprint": "str?", "otk": "hex16", "sealed": "b64", "idle?": "bool"}
+MOVE = {"id": "hex32", "kind": MOVE_KINDS, "provider": LINK_PROVIDERS, "identity": "id", "main_id": "id?",
+        "epoch": "int", "swap_for": "id?", "fingerprint": "fingerprint?", "otk": "hex16", "sealed": "b64",
+        "idle?": "bool"}
 ANSWER = {"id": "hex32", "outcome": OUTCOMES, "reason": MOVE_REASONS + (None,), "epoch": "int"}
 ACCOUNT_STATE = {"ref": "hex16", "holder": "hex32?", "epoch": "int", "status": DECK_STATUSES}
 # The last four only for a sign-in of the Linked Mac's own ("adopted"), which the Main Mac may not know. An empty one is
 # sent as null: the kind "str" refuses an empty text, and then the whole note is dropped.
-HOLDING = {"provider": LINK_PROVIDERS, "identity": "str", "main_id": "str?", "epoch": "int", "status": HOLDING_STATUSES,
+HOLDING = {"provider": LINK_PROVIDERS, "identity": "id", "main_id": "id?", "epoch": "int", "status": HOLDING_STATUSES,
            "keep": "bool", "idle_s": "num", "login_ends_at": "num?", "health": "str?",
            "label?": "str", "email?": "str?", "plan?": "str?", "org?": "str?"}
-READING = {"main_id": "str", "at": "num", "usage": "dict?", "credential": "dict?", "error": "dict?"}
+READING = {"main_id": "id", "at": "num", "usage": "dict?", "credential": "dict?", "error": "dict?"}
 REQUEST = {"id": "hex16", "action": "str", "body": "dict"}
-RESULT = {"id": "hex16", "ok": "bool", "body": "dict?", "error": "str?", "code": "str?"}
-RECALL = {"main_id": "str", "provider": LINK_PROVIDERS, "identity": "str", "at": "num"}
+RESULT = {"id": "hex16", "ok": "bool", "body": "dict?", "error": "message?", "code": "str?"}
+RECALL = {"main_id": "id", "provider": LINK_PROVIDERS, "identity": "id", "at": "num"}
 # Every ctl carries what is still open (latest-wins snapshots, §1): what only one direction or one moment uses may be
 # missing, which means empty. `deck_seq` (from the Main Mac): the number of the newest deck it sent this Mac, by which a
 # Linked Mac knows whether the one it has is the current one (§6.11).
 CTL = {**BASE, "pv_range": "range", "hello": "hex32", "hello_echo": "hex32?", "floor": "int", "echo": ECHO,
        "deck_seq?": "int", "otk": OTK, "presence": PRESENCE, "kind?": MAC_KINDS + (None,), "needs?": "int",
-       "review?": "bool", "moves": [MOVE],
-       "answers": [ANSWER], "accounts?": [ACCOUNT_STATE], "holdings": [HOLDING], "readings?": [READING],
+       "review?": "bool", "moves": [MOVE, MOVES_MAX], "answers": [ANSWER, ANSWERS_MAX],
+       "accounts?": [ACCOUNT_STATE, ACCOUNTS_MAX], "holdings": [HOLDING, HOLDINGS_MAX], "readings?": [READING, READINGS_MAX],
        "requests?": [REQUEST], "results?": [RESULT], "recall?": [RECALL], "removed?": "bool", "unlinked?": "bool"}
 
 # The deck (§5.1): what a Linked Mac's merge relies on is checked here; each raw account's own fields are the
@@ -256,29 +324,31 @@ ACCOUNT_LINK = {"ref": "hex16", "holder": "hex32?", "status": DECK_STATUSES, "ep
                 "dead?": "bool", "keep": "bool", "recall": "num?", "returns_at": "num?", "lend_block": "str?"}
 # `link` is there exactly for the apps whose sign-ins move (`check` sees to it). Antigravity's accounts are inside its
 # provider block.
-DECK_ACCOUNT = {"id": "str", "provider": ("claude", *LINK_PROVIDERS), "label": "str", "claude_ref?": "hex16",
+DECK_ACCOUNT = {"id": "id", "provider": ("claude", *LINK_PROVIDERS), "label": "str", "claude_ref?": "hex16",
                 "link?": ACCOUNT_LINK}
-DECK_HOLD = {"account": "str", "provider": LINK_PROVIDERS, "in_use": "bool", "kept": "bool"}
-DECK_MAC = {"mac": "hex32", "name": "str", "role": PEER_ROLES, "kind": MAC_KINDS + (None,), "app": "str?",
+DECK_HOLD = {"account": "id", "provider": LINK_PROVIDERS, "in_use": "bool", "kept": "bool"}
+DECK_MAC = {"mac": "hex32", "name": "name", "role": PEER_ROLES, "kind": MAC_KINDS + (None,), "app": "version?",
             "heard": "num?", "there?": "bool?", "holds": [DECK_HOLD]}
-LEND = {"pick": "str?", "why": "str?"}
-DECK = {**BASE, "rev": "int", "at": "num", "main": {"mac": "hex32", "name": "str", "kind": MAC_KINDS + (None,)},
-        "ready": "bool", "settings": "dict", "accounts": [DECK_ACCOUNT],
+LEND = {"pick": "id?", "why": "message?"}
+DECK = {**BASE, "rev": "int", "at": "num", "main": {"mac": "hex32", "name": "name", "kind": MAC_KINDS + (None,)},
+        "ready": "bool", "settings": "dict", "accounts": [DECK_ACCOUNT, ACCOUNTS_MAX],
         "providers": {"claude": "dict", "claude_cli": "dict", "codex": "dict", "antigravity": "dict"},
-        "pending": "dict?", "report": "dict?", "recovery": "dict", "needs": {"count": "int", "items": ["dict"]},
-        "alerts": ["dict"], "events": ["dict"], "banners": ["dict"], "macs": [DECK_MAC],
+        "pending": "dict?", "report": "dict?", "recovery": "dict",
+        "needs": {"count": "int", "items": ["dict", ACCOUNTS_MAX]}, "alerts": ["dict", ALERTS_MAX],
+        "events": ["dict", EVENTS_MAX], "banners": ["dict"], "macs": [DECK_MAC, MACS_MAX],
         "lend": {"claude_cli": LEND, "codex": LEND}, "in_use": "hex32", "recommender": "dict"}
 
 # Pairing (§4.7). `main` in welcome step 2 is the Main Mac's peer row as the joining Mac stores it.
-PEER_INFO = {"mac": "hex32", "name": "str", "x25519": "bytes32", "ed25519": "bytes32", "pv_range": "range",
-             "app": "str"}
+PEER_INFO = {"mac": "hex32", "name": "name", "x25519": "bytes32", "ed25519": "bytes32", "pv_range": "range",
+             "app": "version"}
 JOIN = {1: {**BASE, "step": (1,), "x25519": "bytes32", "ed25519": "bytes32", "token_sha256": "sha256",
             "commit": "sha256", "pv_range": "range"},
         2: {**BASE, "step": (2,), "nonce": "bytes32"}}
 WELCOME = {1: {**BASE, "step": (1,), "nonce": "bytes32"},
-           # Step 2 also carries `proof` (§4.7), left out here on purpose: a note that fails this check is only dropped,
-           # but a welcome without the right proof has to end the join at once, so pairing.py looks at it itself.
-           2: {**BASE, "step": (2,), "main": PEER_INFO, "settings": "dict", "otk": OTK, "return_minutes": "minutes"}}
+           # Step 2 also carries `proof` (§4.7), not checked here on purpose: a note that fails this check is only
+           # dropped, but a welcome without the right proof has to end the join at once, so pairing.py looks at it itself.
+           2: {**BASE, "step": (2,), "main": PEER_INFO, "settings": "dict", "otk": OTK, "return_minutes": "minutes",
+               "proof?": "any?"}}
 
 
 def check(slot, payload):
@@ -302,8 +372,6 @@ def check(slot, payload):
     else:
         shape = CTL if slot == "ctl" else DECK
     _check(payload, shape, "payload")
-    if slot == "ctl" and len(payload["moves"]) > MOVES_MAX:
-        raise ProtocolError(f"more than {MOVES_MAX} moves at once", "payload.moves")
     if slot == "deck":
         for index, account in enumerate(payload["accounts"]):
             if ("link" in account) != (account["provider"] in LINK_PROVIDERS):
@@ -316,16 +384,27 @@ def _check(value, rule, path):
     if isinstance(rule, dict):
         if not isinstance(value, dict):
             raise ProtocolError("must be an object", path)
+        known = set()
         for key, inner in rule.items():
             name = key[:-1] if key.endswith("?") else key
+            known.add(name)
             if name not in value:
                 if name != key:
                     continue
                 raise ProtocolError(f"missing {name!r}", path)
+            cleaned = CLEANED.get(inner.removesuffix("?")) if isinstance(inner, str) else None
+            if cleaned and isinstance(value[name], str) and len(value[name]) <= FREE_TEXT_MAX:
+                value[name] = printable(value[name], *cleaned)
             _check(value[name], inner, f"{path}.{name}")
+        added = {name: item for name, item in value.items() if name not in known}     # a newer build's: not read
+        if len(added) > LIST_MAX or not _free(added):
+            raise ProtocolError("has more than this build reads", path)
     elif isinstance(rule, list):
         if not isinstance(value, list):
             raise ProtocolError("must be a list", path)
+        most = rule[1] if len(rule) > 1 else LIST_MAX
+        if len(value) > most:
+            raise ProtocolError(f"more than {most} at once", path)
         for index, item in enumerate(value):
             _check(item, rule[0], f"{path}[{index}]")
     elif isinstance(rule, tuple):

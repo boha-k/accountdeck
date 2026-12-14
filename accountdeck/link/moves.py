@@ -252,6 +252,7 @@ class Moves:
         # since when each is asked for here (awake seconds).
         self._lock, self._listed, self._offers, self._since = threading.Lock(), {}, {}, {}
         self._heard = {}                        # {Mac: its answers}, of which some may have to wait for a lock
+        self._unwritten = {}                    # {removed Mac: {move id: epoch}}: answered "removed", never written down
         self._held_there = {}                   # {Mac: {(app, identity)}}: the sign-ins its own last ctl says it has
         self._key, self._key_lock = None, threading.Lock()      # `receive_key`
         self._silent = float("-inf")            # nothing of Claude Code starts by itself before (NO_ANSWER_PAUSE)
@@ -1086,6 +1087,7 @@ class Moves:
                 if name not in self._listed[peer]:
                     self._offers.pop(name, None)
                     self._since.pop(name, None)
+                    self._unwritten.get(peer, {}).pop(name, None)
             for move in moves:
                 self._offers[move["id"]] = {**move, "giver": peer}
                 self._since.setdefault(move["id"], now)
@@ -1107,6 +1109,11 @@ class Moves:
         move = self.store.move(name)
         if move is None:
             reason = self._refuses(peer, offer)
+            if reason == "removed":             # M3: its notes make no row (§0A A18 point 2); every start answers anew
+                if name not in self._unwritten.setdefault(peer, {}):
+                    self._unwritten[peer][name] = offer["epoch"]
+                    self._changed()
+                return
             if reason is None:
                 try:
                     self._may_move(provider, identity, peer=peer, move=name)
@@ -1648,8 +1655,10 @@ class Moves:
                    and move["state"] in ("took", "declined")]
         listed = self._listed.get(peer)
         chosen = decided[-protocol.MOVES_MAX:] if listed is None else [move for move in decided if move["id"] in listed]
+        removed = [{"id": name, "outcome": "declined", "epoch": epoch, "reason": "removed"} for name, epoch in
+                   self._unwritten.get(peer, {}).items() if listed is None or name in listed]
         return [{"id": move["id"], "outcome": move["state"], "epoch": move["epoch"],
-                 "reason": move["reason"] if move["state"] == "declined" else None} for move in chosen]
+                 "reason": move["reason"] if move["state"] == "declined" else None} for move in chosen] + removed
 
     def _works(self, row):
         """This Mac's own sign-in of the account works, as far as it knows."""

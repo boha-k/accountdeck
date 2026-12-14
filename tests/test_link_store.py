@@ -3,6 +3,7 @@ accounts' own, what a database put back can bring back, and the rules LinkStore 
 link: a note is accepted once, a move is decided once and goes one way, a take is one commit, and what must go on
 counting after a link has ended does."""
 import base64
+import copy
 import gzip
 import sqlite3
 import time
@@ -404,3 +405,160 @@ class LinkStoreRuleTests(SyntheticTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+KEY = base64.b64encode(b"k" * 32).decode()
+MAC_A, MAC_B = "0a" * 16, "0b" * 16
+
+
+def full_ctl():
+    """A ctl with every key that one may carry, each with a value an honest Mac sends."""
+    return {**protocol.base(mac=MAC_B, name="MacBook Pro", app="2.4.0"), "pv_range": [1, 1], "hello": "0d" * 16,
+            "hello_echo": "0e" * 16, "floor": 7, "echo": {"ctl": 7, "deck": 1}, "deck_seq": 2,
+            "otk": {"id": "0f" * 8, "pub": KEY}, "presence": {"watching": True, "idle_s": 1.5}, "kind": "laptop",
+            "needs": 1, "review": False, "removed": False, "unlinked": False,
+            "moves": [{"id": "c3" * 16, "kind": "lend", "provider": "codex", "identity": "acct-1", "main_id": "ab" * 16,
+                       "epoch": 3, "swap_for": "cd" * 16, "fingerprint": "0123abcd", "otk": "0e" * 8, "sealed": KEY,
+                       "idle": False}],
+            "answers": [{"id": "c4" * 16, "outcome": "declined", "reason": "busy", "epoch": 3}],
+            "accounts": [{"ref": "0c" * 8, "holder": MAC_A, "epoch": 3, "status": "lent"}],
+            "holdings": [{"provider": "claude_cli", "identity": "uuid-1", "main_id": "ab" * 16, "epoch": 3,
+                          "status": "adopted", "keep": False, "idle_s": 1.0, "login_ends_at": 5.0, "health": "ok",
+                          "label": "Work", "email": "w@example.test", "plan": "max", "org": "org-1"}],
+            "readings": [{"main_id": "ab" * 16, "at": 1.0, "usage": {"five_hour": {"utilization": 12.0}},
+                          "credential": {"state": "fresh"}, "error": None}],
+            "requests": [{"id": "1a" * 8, "action": "rename", "body": {"id": "ab" * 16, "label": "Home"}}],
+            "results": [{"id": "1b" * 8, "ok": False, "body": None, "error": "Try again.", "code": "busy"}],
+            "recall": [{"main_id": "ab" * 16, "provider": "codex", "identity": "acct-1", "at": 2.0}]}
+
+
+def full_deck():
+    link = {"ref": "0c" * 8, "holder": MAC_B, "status": "lent", "epoch": 3, "sure": True, "dead": False, "keep": False,
+            "recall": None, "returns_at": 9.0, "lend_block": None}
+    return {**protocol.base(mac=MAC_A, name="Mac Studio", app="2.4.0"), "rev": 3, "at": 1.5, "ready": True,
+            "main": {"mac": MAC_A, "name": "Mac Studio", "kind": "desktop"}, "settings": {"cli_threshold": 90},
+            "accounts": [{"id": "ab" * 16, "provider": "claude_cli", "label": "Work", "claude_ref": "0d" * 8,
+                          "link": link}, {"id": "acc_1", "provider": "claude", "label": "Desk"}],
+            "providers": {"claude": {}, "claude_cli": {"accounts": []}, "codex": {}, "antigravity": {}},
+            "pending": None, "report": None, "recovery": {}, "needs": {"count": 1, "items": [{"kind": "added"}]},
+            "alerts": [{"kind": "ghost"}], "events": [{"text": "Work went to MacBook Pro."}], "banners": [],
+            "macs": [{"mac": MAC_B, "name": "MacBook Pro", "role": "linked", "kind": "laptop", "app": "2.4.0",
+                      "heard": 1.0, "there": True,
+                      "holds": [{"account": "ab" * 16, "provider": "claude_cli", "in_use": True, "kept": False}]}],
+            "lend": {"claude_cli": {"pick": "ab" * 16, "why": None}, "codex": {"pick": None, "why": "Nothing to lend."}},
+            "in_use": MAC_A, "recommender": {}}
+
+
+def fields(value, rule, at=()):
+    """(where, its value, its rule) for every value of a note that `rule` names, down to each field."""
+    if isinstance(rule, dict) and isinstance(value, dict):
+        for key, inner in rule.items():
+            name = key.removesuffix("?")
+            if name in value:
+                yield at + (name,), value[name], inner
+                yield from fields(value[name], inner, at + (name,))
+    elif isinstance(rule, list) and isinstance(value, list):
+        for index, item in enumerate(value):
+            yield at + (index,), item, rule[0]
+            yield from fields(item, rule[0], at + (index,))
+
+
+def where(at):
+    return "payload" + "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in at)
+
+
+def changed(payload, at, value):
+    payload = copy.deepcopy(payload)
+    inside = payload
+    for part in at[:-1]:
+        inside = inside[part]
+    inside[at[-1]] = value
+    return payload
+
+
+def wrong_type(value):
+    if isinstance(value, bool):
+        return 1
+    if isinstance(value, (int, float)):
+        return str(value)
+    return 5 if isinstance(value, str) else [] if value is None or isinstance(value, dict) else {}
+
+
+class NoteLimitTests(unittest.TestCase):
+    """§0A A18 point 2: everything a note carries has a limit, and a note that breaks one is dropped whole."""
+    NOTES = (("ctl", full_ctl, protocol.CTL), ("deck", full_deck, protocol.DECK))
+    TEXTS = {"str": protocol.TEXT_MAX, "id": protocol.ID_MAX, "message": protocol.MESSAGE_MAX}
+
+    def refused(self, slot, payload):
+        with self.assertRaises(protocol.ProtocolError) as caught:
+            protocol.check(slot, payload)
+        return caught.exception.path
+
+    def test_every_field_of_a_wrong_type(self):
+        """The review broke the type check on purpose, and no test noticed."""
+        for slot, make, shape in self.NOTES:
+            good = make()
+            self.assertIs(protocol.check(slot, copy.deepcopy(good)) is not None, True)
+            for at, value, _rule in fields(good, shape):
+                with self.subTest(slot=slot, field=where(at)):
+                    self.assertEqual(self.refused(slot, changed(good, at, wrong_type(value))), where(at))
+
+    def test_every_text_has_a_length_and_is_whole(self):
+        for slot, make, shape in self.NOTES:
+            good = make()
+            for at, value, rule in fields(good, shape):
+                kind = rule.removesuffix("?") if isinstance(rule, str) else None
+                if kind not in self.TEXTS or not isinstance(value, str):
+                    continue
+                for bad in ("x" * (self.TEXTS[kind] + 1), "\ud800", "a\x07b", "two\nlines", ""):
+                    with self.subTest(slot=slot, field=where(at), bad=bad[:12]):
+                        self.assertEqual(self.refused(slot, changed(good, at, bad)), where(at))
+                with self.subTest(slot=slot, field=where(at), bad="just so long"):
+                    protocol.check(slot, changed(good, at, "x" * self.TEXTS[kind]))
+
+    def test_what_a_mac_says_of_itself_is_cut_to_size(self):
+        """Its name and its version are cleaned in their place (§0A A18 point 6), never dropped for their length."""
+        note = changed(full_ctl(), ("name",), "Büro\n" + "x" * 500 + "\ud800")
+        self.assertEqual(protocol.check("ctl", note)["name"], "Büro " + "x" * 55)
+        for bad in ("x" * (protocol.FREE_TEXT_MAX + 1), 5, None):
+            self.assertEqual(self.refused("ctl", changed(full_ctl(), ("name",), bad)), "payload.name")
+
+    def test_every_list_has_a_count(self):
+        counted = {"moves": protocol.MOVES_MAX, "answers": protocol.ANSWERS_MAX, "accounts": protocol.ACCOUNTS_MAX,
+                   "holdings": protocol.HOLDINGS_MAX, "readings": protocol.READINGS_MAX, "requests": protocol.LIST_MAX,
+                   "results": protocol.LIST_MAX, "recall": protocol.LIST_MAX}
+        for name, most in counted.items():
+            with self.subTest(name):
+                note = full_ctl()
+                protocol.check("ctl", changed(note, (name,), note[name] * most))
+                self.assertEqual(self.refused("ctl", changed(note, (name,), note[name] * (most + 1))), f"payload.{name}")
+        deck = full_deck()
+        for at, most in ((("accounts",), protocol.ACCOUNTS_MAX), (("macs",), protocol.MACS_MAX),
+                         (("alerts",), protocol.ALERTS_MAX), (("events",), protocol.EVENTS_MAX),
+                         (("needs", "items"), protocol.ACCOUNTS_MAX), (("macs", 0, "holds"), protocol.LIST_MAX)):
+            with self.subTest(where(at)):
+                inside = deck
+                for part in at:
+                    inside = inside[part]
+                self.assertEqual(self.refused("deck", changed(deck, at, inside[:1] * (most + 1))), where(at))
+
+    def test_what_isnt_read_here_has_limits_too(self):
+        """A request's body, a reading, the deck's settings, and a key that a newer build adds."""
+        deep = {}
+        for _ in range(protocol.FREE_DEPTH_MAX):
+            deep = {"in": deep}
+        for at, bad in ((("requests", 0, "body"), {"label": "\ud800"}),
+                        (("requests", 0, "body"), {"label": "x" * (protocol.FREE_TEXT_MAX + 1)}),
+                        (("requests", 0, "body"), {"bell": "\x07"}),
+                        (("requests", 0, "body"), {str(n): n for n in range(protocol.FREE_ITEMS_MAX + 1)}),
+                        (("requests", 0, "body"), deep),
+                        (("readings", 0, "usage"), {"used": float("nan")}),
+                        (("readings", 0, "usage"), {"\ud800": 1}),
+                        (("added_in_2_5",), "\ud800"),
+                        (("moves", 0, "added_in_2_5"), "x" * (protocol.FREE_TEXT_MAX + 1))):
+            with self.subTest(where(at)):
+                path = self.refused("ctl", changed(full_ctl(), at, bad))
+                self.assertEqual(path, where(at[:-1]) if at[-1] == "added_in_2_5" else where(at))
+        note = changed(full_ctl(), ("requests", 0, "body"), {"text": "one\ttwo\nthree"})
+        self.assertIsNotNone(protocol.check("ctl", note))       # a free text may have a tab and a new line
+
