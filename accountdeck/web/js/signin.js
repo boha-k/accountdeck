@@ -130,7 +130,7 @@
     const item = current(flow);
     flow.begun = false;
     if (!item) {
-      flow.end = [{ good: true, text }];
+      flow.end = [{ good: true, text, email }];
       aloud(mask(text));
     } else if (email && item.email ? same(email, item.email) : right) {
       flow.results[item.id] = 'renewed';
@@ -222,7 +222,10 @@
     const many = queue.length > 1;
     const title = many ? S().renewTitle : queue.length ? t(W().again, { label: mask(queue[0].label) }) : t(W().add, { app: AD.copy.app[provider] });
     if (flow.end) {                                                  // a step of its own: the focus goes to Done
-      return flow.end.length ? { title, step: '', body: steps(flow.end.map(({ good, text }) => ({ icon: good ? 'check' : 'clock', tone: good ? 'good' : null, text }))), actions: [{ text: S().done, default: true }] } : null;
+      // A new account a Linked Mac adds waits on the Main Mac until the owner accepts it there (SPEC §0A A18 point 1 f).
+      const waits = (email) => !!email && ctx.me.role === 'linked' && AD.model.accounts(provider, ctx.mine).some((one) => AD.model.waits(one) && same(one.email, email));
+      const said = ({ text, email }) => (waits(email) ? `${text} ${t(W().addedWaits, { main: ctx.main })}` : text);
+      return flow.end.length ? { title, step: '', body: steps(flow.end.map((one) => ({ icon: one.good ? 'check' : 'clock', tone: one.good ? 'good' : null, text: said(one) }))), actions: [{ text: S().done, default: true }] } : null;
     }
     if (flow.asks) return question(flow, () => { flow.asks = false; AD.sheet.redraw(); return false; });
 

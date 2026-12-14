@@ -572,7 +572,8 @@
         claude: 'Claude closes and opens again with the sign-in it had before.',
         antigravity: 'agy gets its earlier sign-in back once its Terminal window is closed. If you have signed in already, the account is saved.'
       },
-      keepWaiting: 'Keep Waiting', stopOk: 'Stop Signing In'
+      keepWaiting: 'Keep Waiting', stopOk: 'Stop Signing In',
+      addedWaits: '{main} uses it once you accept it there.'
     },
 
     // Google's terms, once, before the first Save, Add or Switch in Antigravity.
@@ -794,7 +795,11 @@
       useKeepsOne: '{label} works on this Mac.', useKeeps: '{names} work on this Mac.',
       useSigninOne: '{label} asks for a sign-in.', useSignin: '{names} ask for a sign-in.',
       useMain: 'The Macs that were linked to {mac} have to be linked again.',
-      useOk: 'Use Them Here'
+      useOk: 'Use Them Here',
+      addedGo: 'What {mac} added and you haven’t accepted goes with it: {names}.',
+      addedStay: 'What {mac} added and you accepted stays here: {names}.',
+      addedWait: 'What another Mac added and you haven’t accepted goes on waiting here: {names}.',
+      oneMore: 'one more account', nMore: '{n} more accounts', nAccounts: '{n} accounts'
     },
 
     settings: {

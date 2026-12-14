@@ -64,6 +64,22 @@
     return [said(of('claude_cli'), L.lostClaude, L.lostClaudeMany), said(of('codex'), L.lostCodex, L.lostCodexMany)].filter(Boolean);
   }
 
+  /** Accounts another Mac added, by the e-mail the provider showed: never by a label alone, which that Mac chose (SPEC
+   * §0A A21). Those the provider hasn't named yet are counted. */
+  function whose(rows) {
+    const L = words();
+    const known = rows.map((one) => one.email).filter(Boolean);
+    const rest = rows.length - known.length;
+    const unnamed = known.length ? (rest === 1 ? L.oneMore : t(L.nMore, { n: rest })) : rest === 1 ? AD.copy.needs.someAccount : t(L.nAccounts, { n: rest });
+    return list(rest ? [...known, unnamed] : known);
+  }
+
+  /** What that Mac added: what you haven't accepted goes with it, the rest stays (SPEC §0A A18 point 1 g). */
+  function added(rows, about) {
+    const L = words();
+    const [go, stay] = [rows.filter((one) => one.accepted !== true), rows.filter((one) => one.accepted === true)];
+    return [go.length ? line(t(L.addedGo, { ...about, names: whose(go) })) : null, stay.length ? line(t(L.addedStay, { ...about, names: whose(stay) })) : null];
+  }
 
   const open = (refs, ctx) => (refs || []).map((ref) => (ctx.mine.link.moves || []).find((move) => move.ref === ref)).filter(Boolean);
 
@@ -75,7 +91,7 @@
         const one = ctx.mine.link.macs.find((item) => item.ref === mac);
         if (!one) return null;
         const about = { mac: one.name };
-        const { holds = [], lately = [], back = [] } = plan;
+        const { holds = [], lately = [], back = [], brought = [] } = plan;
         const going = open(plan.moves, ctx).filter((move) => move.kind === 'lend' && !holds.some((held) => held.account === move.account));
         const lost = [
           some(labels(holds), L.removeHeld, L.removeHeldMany, about),
@@ -89,6 +105,7 @@
             lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
             lately.length ? line([t(L.removeLately, { ...about, names: list(labels(lately)) }), ...ifLost(lately, about)].join(' ')) : null,
             line(some(labels(back), L.removeBackOne, L.removeBack, about)),
+            ...added(brought, about),
           ],
           actions: [safe(), risky(t(L.removeOk, about), send)],
         };
@@ -173,9 +190,11 @@
 
   // ---- Stop Linking --------------------------------------------------------------------------------------------
 
-  /** The end of a link, on the Main Mac: once no Linked Mac is left, or when the relay has deleted it under them. */
+  /** The end of a link, on the Main Mac: once no Linked Mac is left, or when the relay has deleted it under them. A plan
+   * says what that costs, and which accounts another Mac added go on waiting here (SPEC §0A A21 point 3). */
   function stopLinking() {
-    if (AD.app.context.mine.link.macs.some((mac) => !mac.this)) return stopUnder();
+    const { mine } = AD.app.context;
+    if (mine.link.macs.some((mac) => !mac.this) || (mine.accounts || []).some(AD.model.waits)) return stopUnder();
     return AD.sheet.open((ctx) => {
       const L = words();
       const { role, setup } = ctx.mine.link;
@@ -198,9 +217,16 @@
         const held = (one) => [some(labels(one.holds), L.stopHeldOne, L.stopHeld, { mac: one.name }), ...ifLost(one.holds || [], { mac: one.name })];
         const lost = [...macs.flatMap(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: move.to }))].filter(Boolean);
         const names = macs.map((one) => one.name);
+        const carrier = ctx.mine.link.setup.carrier === 'folder' ? L.stopFolder : L.stopRelay;
+        const waits = plan.waiting || [];
         return {
-          view: 'link-stop', title: L.stopTitle,
-          body: [line(t(L.stopGone, { main: ctx.me.name })), lost.length ? callout(lost.join(' '), 'bad', 'alert') : null, line(some(names, L.stopThenOne, L.stopThen, { mac: names[0] }))],
+          view: 'link-stop', title: L.stopTitle, ...(macs.length ? {} : { size: 'alert' }),
+          body: [
+            line(macs.length ? t(L.stopGone, { main: ctx.me.name }) : t(L.stopLead, { main: ctx.me.name, carrier })),
+            lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
+            line(waits.length ? t(L.addedWait, { names: whose(waits) }) : null),
+            line(some(names, L.stopThenOne, L.stopThen, { mac: names[0] })),
+          ],
           actions: [safe(), risky(L.stopOk, send)],
         };
       },
