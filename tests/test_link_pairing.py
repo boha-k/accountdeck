@@ -28,22 +28,26 @@ from unittest import mock
 import uuid
 
 from tests.helpers import SyntheticTestCase
+from tests.link_rig import RigTestCase
 from tests.test_antigravity_store import FakeSecurity
 
 from accountdeck import contract, core, diagnostics, procs
 from accountdeck.config import Settings
 from accountdeck.core import DB_FILE, RESTORED as DB_RESTORED, DeckError, Store, Vault, is_frozen
-from accountdeck.link import crypto, keyring, pairing, protocol
+from accountdeck.link import crypto, keyring, merge, pairing, protocol
 from accountdeck.link.carrier import Carrier, CarrierError, FolderCarrier, InboxItem, MemoryCarrier, MemoryHub
 from accountdeck.link.fake_relay import FakeRelay
 from accountdeck.link.keyring import HeldMark, Keyring, KeyringDoc, LedgerDoc, NoteCounter, OutMark, PeerMark, account_ref
+from accountdeck.link.moves import REVIEW, Moves
 from accountdeck.link.pairing import Pairing
 from accountdeck.link.relay import RelayCarrier
+from accountdeck.link.service import LinkService
 from accountdeck.link.store import LinkStore
 from accountdeck.platform import hwid, keychain
 from accountdeck.platform.keychain import KeychainError
 
 SETUP, RELAY = "made-up-setup-token", {"kind": "relay", "url": "https://relay.example.test"}
+WAITING = {"state": "waiting", "outcomes": {}}             # the merge plan P7 writes on a new Linked Mac (§7.4 K1)
 MOVE, OTHER, HW = "c3" * 16, "d4" * 16, "5f" * 32
 # The two keychain items, made from keyring.py's docstring by a separate script. The second may come out of another zlib
 # in other bytes, so it is only read; both must always be readable: they are what a later version finds.
@@ -1219,6 +1223,81 @@ class PairingTests(LinkTestCase):
                     mac.keyring.record(mac.store)
                     self.assertEqual(mac.keyring.check(mac.store).data, "current")
                 self.assertEqual([row["holder"] for row in mac.store.accounts()], [mac.identity().mac])
+
+    def test_a_new_linked_mac_has_its_merge_plan_from_the_write_of_its_role(self):
+        """§7.4 K1: P7 writes the plan, `waiting`, in the set_meta that writes the role, so in its transaction, also on a
+        Mac with no account of its own: the owner sees and confirms it there too. The Main Mac has none."""
+        writes, real = [], LinkStore.set_meta
+
+        def set_meta(store, **values):
+            writes.append((store, values))
+            return real(store, **values)
+
+        air = self.mac("MacBook Air")
+        air.deck.save_account("codex", "acct-1", "Work", "work@example.test")         # a sign-in of its own
+        with mock.patch.object(LinkStore, "set_meta", set_meta):
+            self.link()                                 # the MacBook Pro has no account of its own
+            self.link(air)
+        for mac in (self.pro, air):
+            self.assertEqual(mac.store.meta("merge"), WAITING)
+            self.assertEqual([(values["role"], values.get("merge")) for store, values in writes
+                              if store is mac.store and "role" in values], [("linked", WAITING)])
+        self.assertEqual([row["status"] for row in air.store.accounts()], ["unmerged"])
+        self.assertEqual([values["role"] for store, values in writes if store is self.main.store and "role" in values],
+                         ["main"])
+        self.assertNotIn("merge", self.main.store.all_meta())
+
+    def test_a_join_cut_short_in_p7_leaves_its_role_and_its_plan_together(self):
+        """§7.4 K1: the power goes at each write to the new Mac's link tables in the turn that takes the welcome, one
+        after another, the plan's own among them, and then right after their commit. After it the database has neither
+        the role nor the plan, or both."""
+        dead, real, cuts = RuntimeError("power cut"), LinkStore._write, []
+
+        def welcome(n):
+            """A Main Mac and a new Mac of their own (a relay group takes 9 Macs at most), the welcome on its way."""
+            self.relay = Relay(self.clock, self.wires)
+            self.main, mac = self.mac(f"Mac Studio {n}"), self.mac(f"Mac {n}")
+            _text, code = self.to_code(joiner=mac)
+            self.main.pairing.confirm(code)
+            return mac
+
+        def after_the_power_cut(mac):
+            mac.connect(None)
+            mac.deck.close()
+            mac.open()                                  # what the disk holds when the power is back
+            return mac.store.all_meta()
+
+        for n in range(200):
+            mac, keys = welcome(n), []
+
+            def write(store, sql, params=(), mac=mac, n=n):
+                if store is mac.store:
+                    keys.append(params[0] if sql.startswith("INSERT OR REPLACE INTO link_meta") else None)
+                    if len(keys) == n + 1:
+                        raise dead
+                return real(store, sql, params)
+
+            with mock.patch.object(LinkStore, "_write", write):
+                try:
+                    mac.turn()
+                except RuntimeError as error:
+                    self.assertIs(error, dead)
+                else:
+                    break                               # past its last write: P7 ran to its end
+            meta = after_the_power_cut(mac)
+            cuts.append((keys[-1], meta.get("role")))
+            with self.subTest(write=n, key=keys[-1]):
+                self.assertIn((meta.get("role"), meta.get("merge")), [(None, None), ("linked", WAITING)])
+        else:
+            self.fail("P7 never ran to its end")
+        self.assertEqual((mac.store.role(), mac.store.meta("merge")), ("linked", WAITING))
+        self.assertIn(("role", None), cuts)
+        self.assertIn(("merge", None), cuts)            # the plan's own write cut: the role went with it
+        mac = welcome("after")
+        with mock.patch.object(Mac, "after_forget", side_effect=dead), self.assertRaises(RuntimeError):
+            mac.turn()                                  # the first step after the commit
+        meta = after_the_power_cut(mac)
+        self.assertEqual((meta.get("role"), meta.get("merge")), ("linked", WAITING))
 
     def test_the_relay_is_set_up_again_from_the_keychain(self):
         air = self.mac("MacBook Air")
@@ -2984,6 +3063,34 @@ class RestoreTests(LinkTestCase):
         self.main.deck.remove(self.main.deck.find("codex", "Removed")["id"])
         self.main.pairing.setup(RELAY, SETUP)                                       # its sign-in has come, the other's not
         self.assertEqual(list(self.main.keyring.load_ledger().out), [removed])
+
+
+class ReviewTests(RigTestCase):
+    """§7.4 K1 on the made-up Macs of tests/link_rig.py, with the real LinkService, whose ctl says `review` while the plan
+    waits, and the real Moves, which read it on the Main Mac. RigLink's ctl says nothing of it."""
+    service = LinkService
+
+    def test_a_mac_whose_plan_waits_is_lent_nothing_until_it_is_confirmed(self):
+        """A lend to it is refused, "Review this Mac’s accounts first.", and goes once the owner has confirmed the plan
+        there."""
+        rig = self.rig(moves=Moves)
+        main, air = rig.mac("Main"), rig.mac("Air")
+        main.add("claude_cli", "home@example.test", live=True)
+        work = main.add("claude_cli", "work@example.test")
+        rig.link(main, air, review=True)                # the Air has no account of its own: its plan has no rows
+        self.assertIn(air.link.store.meta("merge")["state"], ("waiting", "ready"))
+        self.assertIs(main.link.store.peer(air.id)["info"]["review"], True)        # its ctl said so
+        self.assertEqual(rig.lend(work, air), {"refused": REVIEW})
+        rig.run()
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        merge.confirm(air.link, merge.rows(air.link, air.link.deck))       # as the owner does on the Air
+        rig.run()
+        self.assertIs(main.link.store.peer(air.id)["info"]["review"], False)
+        self.assertIn("move", rig.lend(work, air))
+        rig.run()
+        air.tick()
+        self.assertEqual(rig.where(work)["on"], ["Air"])
+        rig.nothing_lost()
 
 
 class RealKeychainTests(unittest.TestCase):

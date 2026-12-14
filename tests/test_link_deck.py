@@ -423,7 +423,7 @@ class ActionTests(RigTestCase):
         main, laptop = rig.mac("Main"), rig.mac("Laptop")
         main.add("claude_cli", "home@example.test", live=True)
         laptop.add("claude_cli", "solo@example.test")
-        rig.link(main, laptop)
+        rig.link(main, laptop, review=True)
         for mac in (main, laptop):
             mac.tick()
         rig.run()

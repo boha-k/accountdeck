@@ -343,7 +343,7 @@ class MergeTests(RestoreTestCase):
         main.add(provider, HOME, live=True)
         main.add(provider, WORK)
         work, solo = laptop.add(provider, WORK), laptop.add(provider, SOLO)
-        rig.link(main, laptop)
+        rig.link(main, laptop, review=True)
         for mac in (main, laptop):
             mac.tick()
         rig.run()

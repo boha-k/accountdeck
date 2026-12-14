@@ -799,6 +799,10 @@ class Pairing:
         written. An account `before` names has its row from the start: at a new epoch when it is usable here, else as
         nobody's, at the epoch it had.
 
+        A new Linked Mac gets its merge plan here, `waiting`, with the role (§7.4 K1): the owner sees and confirms it
+        also when this Mac has no account of its own, and until then this Mac takes no account from the Main Mac. From
+        the first ctl on, that says `review`.
+
         Right after the transaction the caller lets Moves.after_forget() delete the put-away Codex sign-in of each
         delivery that forget_link() has closed here, as Forget This Move does (§6.11; N60, §0A A19): the Main Mac may
         have taken that very one, and an Unlink before the next start would bring it back. It writes into the vault, so
@@ -813,7 +817,8 @@ class Pairing:
         store.forget_link()
         store.set_meta(group=group, role=role, mac=identity.mac, name=service.name(), main=main, carrier=carrier,
                        status="active", created=service.engine.clock(), seq_block=before.seq_block or None,
-                       ledger=max(before.ledger, store.ledger()) + 1)
+                       ledger=max(before.ledger, store.ledger()) + 1,
+                       merge={"state": "waiting", "outcomes": {}} if role == "linked" else None)
         marks, retired, stale = {**before.out, **before.held}, {}, []
         for item in away or ():
             account = item["provider"], item["identity"]

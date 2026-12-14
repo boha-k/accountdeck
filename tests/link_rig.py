@@ -1711,11 +1711,15 @@ class Rig:
                 mac.awake += seconds
 
     # ---- the link between the Macs ----
-    def link(self, main, *others, carrier="memory"):
+    def link(self, main, *others, carrier="memory", review=False):
         """Links the Macs as their owner does, by the real pairing: sets linking up on `main` the first time, then an
-        invite, a join and the code for each of the others, until each Mac has heard the other one's first notes.
+        invite, a join and the code for each of the others, until each Mac has heard the other one's first notes. Then
+        the owner confirms the merge plan on each new Mac, as shown there once it has the Main Mac's first deck, and the
+        notes that follow travel (§7.4 K1 to K3). Until then its ctl says `review`, and the Main Mac lends it nothing.
 
-        `carrier`: "memory"; "folder", the folder `rig.shared`; "relay", a FakeRelay on this computer, over HTTP."""
+        `carrier`: "memory"; "folder", the folder `rig.shared`; "relay", a FakeRelay on this computer, over HTTP.
+        `review`: True leaves each plan waiting for the owner, for tests of the review itself."""
+        from accountdeck.link import merge                  # here, not at the top: only `link` confirms a plan
         pairing = main.link.pairing
         if main.link.store.role() == "standalone":
             self._open_link(carrier)
@@ -1728,6 +1732,11 @@ class Rig:
             self.run()
             if not (answer["ok"] and main.link.fresh(mac.id) and mac.link.fresh(main.id)):
                 raise AssertionError(self._told(f"{main.name} and {mac.name} did not link", []))
+            if not review:
+                if not isinstance(mac.link.deck, dict):
+                    raise AssertionError(self._told(f"{mac.name} has no deck from {main.name} to show its plan", []))
+                merge.confirm(mac.link, merge.rows(mac.link, mac.link.deck))
+                self.run()
 
     def _open_link(self, carrier):
         if carrier not in CARRIERS:

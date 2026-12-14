@@ -15,6 +15,7 @@ import uuid
 from accountdeck import core
 from accountdeck.core import DeckError, FileTransaction, is_frozen, json_bytes, read_json
 from accountdeck.link import crypto, protocol, service
+from accountdeck.link.moves import _Queue
 from accountdeck.link.store import LinkStore
 from accountdeck.platform import credstore, keychain
 from accountdeck.providers import claude_cli, codex
@@ -33,6 +34,7 @@ class SmallMoves(NoMoves):
         self.service, self.store, self.engine, self.vault = service, service.store, service.engine, service.engine.vault
         self.mac = Rig._open.mac_at(self.engine.paths.data_dir)        # the made-up Mac: the rig's, not the service's
         self.listed = {}                            # peer -> the ids its newest ctl offered
+        self.queue = _Queue(self.engine)            # the real one: a merge plan's turn runs on it (link/merge.py)
 
     def receive_key(self):
         path = next(self.vault.root.glob("link-otk-*"), None)
