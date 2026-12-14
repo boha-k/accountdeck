@@ -3225,7 +3225,7 @@ class CopiedSeamTests(RigTestCase):
     pass runs once F1 and F2 are done, and it is `copied.tick` alone; a start that finds Use Them Here decided finishes
     it; a login that turns up there is judged on the move thread when Claude Code's mutex is held."""
 
-    def copy(self):
+    def copy(self, provider="claude_cli"):
         """A copy of the Laptop, which uses Work that the Main Mac lent it: (rig, Main, Laptop, Work, Air)."""
         rig = self.rig(moves=Moves)
         main, laptop = rig.mac("Main"), rig.mac("Laptop")
@@ -3233,7 +3233,7 @@ class CopiedSeamTests(RigTestCase):
         for mac in (main, laptop):
             mac.tick()
         rig.run()
-        work = main.add("claude_cli", WORK)
+        work = main.add(provider, WORK)
         self.assertIn("move", rig.lend(work, laptop))
         rig.run()
         laptop.tick()
@@ -3276,3 +3276,59 @@ class CopiedSeamTests(RigTestCase):
             self.assertTrue(air.engine.runner.wait(30))
             moves.queue.ask(lambda tell: tell(True), None)          # the job queued before it has run
         self.assertEqual(judged, [("codex", {"tokens": {}}), ("claude_cli", {"credentials": {}})])
+
+    def test_use_them_here_runs_on_the_move_thread(self):
+        """Ask 3 (§0A A32 point 4): Use Them Here is a job of the move queue, so it never runs beside F3 and F4."""
+        rig, main, laptop, work, air = self.copy()
+        air.tick()
+        moves, ran = air.link.moves, []
+        with mock.patch("accountdeck.link.copied.copy_use",
+                        side_effect=lambda one: ran.append(one.queue.runs_on is not None)):
+            moves.copy_use()
+        self.assertEqual(ran, [True])
+
+    def test_a_switch_waits_while_a_copy_signs_out(self):
+        """Ask 7 (§6.11): until F3 or F4 has taken the copied login out of the app, a switch there is refused; then it
+        goes. Nothing of it is put away as a login typed by hand: a copy writes nothing in the link it came with."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, air = self.copy()
+                with mock.patch("accountdeck.link.copied.tick"):
+                    air.tick()                  # F1 and F2 at the start, F3 and F4 not yet
+                home = air.add(provider, HOME)
+                report = air.confirm("switch", id=air.account(home, provider)["id"])
+                app = "Claude Code" if provider == "claude_cli" else "Codex"
+                self.assertEqual((report["outcome"], report["error"]["message"]),
+                                 ("failed", f"AccountDeck is still signing {app} out. Try again in a minute."))
+                self.assertNotEqual(air.live(provider), home.identity)
+                air.tick()
+                air.use(home, provider)
+                rig.nothing_lost()
+        self.assertFalse(air.link.moves.leaves_typed("claude_cli", air.account(work)))
+
+    def test_an_add_on_a_copy_is_its_own(self):
+        """Ask 10 (§6.11): Add on a copy for an account that came with it is this Mac's own sign-in, saved into its row,
+        which loses the mark. The Laptop goes on with its own."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, air = self.copy(provider)
+                air.tick()
+                mine = air.sign_in(WORK, provider=provider)
+                for _ in range(3):
+                    air.tick()
+                row = air.account(work, provider)
+                self.assertEqual((row["owner"], row["flags"].get("copied")), ("v2", None))
+                self.assertEqual((rig.where(mine)["on"], rig.where(work)["on"]), (["Air"], ["Laptop"]))
+                rig.nothing_lost()
+
+    def test_a_save_on_a_copy_knows_at_once(self):
+        """Ask 10: a window's sign-in on a copy is judged before the save answers, as a switch asks Claude under the
+        mutex: once it answers, the login is in its row, and the window may let its own copy go."""
+        rig, main, laptop, work, air = self.copy()
+        air.tick()
+        mine, login = rig.authority.sign_in("claude_cli", WORK)
+        rig.stored(login[0])
+        key = air.engine.cli.save(profile(*login, air.clock()), source="enrollment")
+        self.assertEqual((key, air.account(work)["owner"]), (air.account(work)["id"], "v2"))
+        self.assertEqual((rig.where(mine)["on"], rig.where(work)["on"]), (["Air"], ["Laptop"]))
+        rig.nothing_lost()

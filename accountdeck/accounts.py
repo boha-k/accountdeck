@@ -20,7 +20,7 @@ import time
 
 from . import diagnostics, intel
 from .contract import ERROR_CODES, PROVIDER_FAILURES, UNSAVED_IDS
-from .core import DeckError, FrozenAccountError, is_frozen, placing_link
+from .core import DeckError, FrozenAccountError, copied_link, is_frozen, placing_link
 from .platform.facts_mac import remove_work_directory
 from .platform.keychain import KeychainError
 from .providers import CredentialState, OutcomeLog
@@ -151,6 +151,11 @@ class AccountService:
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason="gone",
                             acct=existing and diagnostics.account_ref(existing["id"]))
             raise DeckError(GIVEN_AWAY, "read_only")
+        # On a copied Mac a sign-in made here for an account that came with the copy is this Mac's own (§6.11).
+        link = copied_link(self.link) if is_frozen(existing) and provider == "codex" else None
+        if link is not None and link.moves.turned_up("codex", profile, signed_in=source == "enrollment", now=True):
+            self._changed()
+            return existing["id"]
         if is_frozen(existing):
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason=existing["owner"],
                             acct=diagnostics.account_ref(existing["id"]))

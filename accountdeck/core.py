@@ -420,7 +420,15 @@ def placing_link(link):
     tests that has none of their state doesn't). None otherwise: the sign-in is saved as 2.3 did."""
     if not getattr(getattr(link, "moves", None), "places", False):
         return None
-    return link if link.store.role() != "standalone" else None
+    # A copied Mac's database names the link it came with, in which it never speaks (§6.11): its sign-ins are its own.
+    return link if link.store.role() != "standalone" and not getattr(link, "copied", False) else None
+
+
+def copied_link(link):
+    """`link`, an engine's LinkService or None, while this Mac is a copy whose owner hasn't decided yet (§6.11): a login
+    for an account whose row came frozen with the copy is the copy's to judge (Moves.turned_up), not refused. None
+    otherwise."""
+    return link if getattr(link, "copied", False) and getattr(link, "moves", None) is not None else None
 
 
 class FrozenAccountError(DeckError):

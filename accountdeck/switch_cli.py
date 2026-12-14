@@ -298,6 +298,9 @@ def perform(service, key):
     with service.mutex, ExitStack() as locks:
         # An open Add terminal account window does not stop it: that sign-in has its own folder and Keychain
         # item (CLIAccounts.begin_enrollment).
+        moves = getattr(getattr(service.engine, "link", None), "moves", None)
+        if moves is not None and (busy := moves.signing_out("claude_cli")):
+            raise DeckError(busy, "busy")       # a copied Mac: F3 takes the copied login out first (§6.11)
         service.unmoved(key)
         service.steady()
         locks.enter_context(service.key_lock(key))
@@ -315,7 +318,6 @@ def perform(service, key):
             raise DeckError("Your terminals already use this account.", "invalid")
         outgoing_row = service.store.find("claude_cli", live_identity) if live_identity else None
         held = outgoing_row["id"] if outgoing_row else None
-        moves = getattr(getattr(service.engine, "link", None), "moves", None)
         # A login typed by hand that can't be saved as its account's: the switch puts it away and goes on (§6.14).
         typed = held is not None and moves is not None and moves.leaves_typed("claude_cli", outgoing_row)
         if held and not typed:

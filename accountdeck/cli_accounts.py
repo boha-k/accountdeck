@@ -9,7 +9,7 @@ import uuid
 
 from . import diagnostics, intel
 from .cli_locks import credential_locks
-from .core import DeckError, OwnerLock, is_frozen, placing_link
+from .core import DeckError, OwnerLock, copied_link, is_frozen, placing_link
 from .link.protocol import MOVE_RETRIES, MOVE_TIMEOUT, PROVEN_FOR
 from .providers.claude_cli import expires, fingerprint, login_end, object_file, oauth, plan_of, profile
 from .platform.facts_mac import remove_work_directory
@@ -523,6 +523,11 @@ class CLIAccounts:
         self.guard()
         with self.mutex:
             old = self.store.find("claude_cli", incoming["identity"])
+            # On a copied Mac a sign-in made here for an account that came with the copy is this Mac's own (§6.11).
+            link = copied_link(getattr(self.engine, "link", None)) if is_frozen(old) else None
+            if link is not None and link.moves.turned_up("claude_cli", incoming, signed_in=source == "enrollment",
+                                                         now=True):
+                return old["id"]
             if is_frozen(old):
                 self.engine.notice("This terminal account's sign-in belongs to another computer, so it was not saved here.", "warning")
                 self.require_local(old["id"])

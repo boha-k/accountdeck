@@ -2492,9 +2492,20 @@ class Moves:
         return copied.copy_plan(self)
 
     def copy_use(self) -> None:
-        """Use Them Here, C1 to C4; C5 runs from `tick`."""
+        """Use Them Here, C1 to C4, on the move thread (§6.11, §0A A32 point 4), so never beside F3 and F4: `busy` when
+        that thread can't take it now. C5 runs from `tick`."""
         from . import copied
-        return copied.copy_use(self)
+        if self.queue.ask(lambda tell: tell(copied.copy_use(self) or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def signing_out(self, provider):
+        """The words for a switch of `provider` on a copied Mac while F3 or F4 isn't done with it: the next pass takes
+        the copied login out of the app first (§6.11). None otherwise."""
+        from . import copied
+        if not copied.signing_out(self, provider):
+            return None
+        from .pairing import SIGNING_OUT
+        return SIGNING_OUT.format(app=APPS[provider])
 
     def copy_away(self) -> list:
         """J1, for P7's join: [{"move", "provider", "identity", "fingerprint", "spent"}] of each `link-retired` written."""
@@ -3328,9 +3339,11 @@ class Moves:
     def leaves_typed(self, provider, row):
         """A switch away from the live login of `row`'s account puts it away (§6.14, §0A A11): it can't be saved as the
         account's, because the row is frozen here (on the Main Mac another Mac holds the account) or a move of the
-        account is open. Only while linked: a standalone Mac refuses that switch as 2.3 does."""
+        account is open. Only while linked: a standalone Mac refuses that switch as 2.3 does, and so does a copied Mac,
+        whose moves never write in the link it came with (§6.11)."""
         return row is not None and self.store.role() != "standalone" and (
-            is_frozen(row) or self.store.open_move(provider, row["identity"]) is not None)
+            is_frozen(row) or self.store.open_move(provider, row["identity"]) is not None) and (
+            not self.service.keyring.copied(self.store))
 
     def put_typed_away(self, provider, record):
         """The switch's step before it writes anything (§6.14): a retire in `freezing` with the login's fingerprint and

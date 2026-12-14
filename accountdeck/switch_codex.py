@@ -172,6 +172,8 @@ class CodexSwitch(Operation):
                     raise DeckError("This account's sign-in belongs to another computer.", "read_only")
                 if moving(engine, self.account):
                     raise DeckError(ON_THE_MOVE, "busy")
+                if moves is not None and (busy := moves.signing_out("codex")):
+                    raise DeckError(busy, "busy")   # a copied Mac: F4 takes the copied login out first (§6.11)
                 with self.step("wait", phase="waiting_idle", message="Waiting for Codex sessions to close…"):
                     allowed = set(self.token.pairs)
                     while True:
