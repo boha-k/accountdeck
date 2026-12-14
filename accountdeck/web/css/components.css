@@ -1922,3 +1922,9 @@ a.btn:hover { text-decoration: none; }
 .picker__popup > .name { flex-shrink: 1; min-width: 0; line-height: normal; }   /* a button's line-height of 1 would clip g, y, p */
 .picker--narrow .picker__macs { display: none; }
 .picker--narrow .picker__popup { display: inline-flex; }
+
+/* The pop-up's menu: every name and its word stand whole. A long name wraps, even one without a space, and its word
+   follows it, whole (DESIGN §0 point 26). */
+.menu--macs .menu__item { padding-block: 4px; white-space: normal; }
+.menu--macs .menu__label { overflow: visible; overflow-wrap: anywhere; }
+.menu--macs .menu__word { white-space: nowrap; }

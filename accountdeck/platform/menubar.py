@@ -394,14 +394,16 @@ def _ring_view(state, main):
 
 
 def _needing(state) -> int:
-    """How many things need the owner on any linked Mac: the server's counts, never counted here (P9 §7). While two Macs
-    can't talk the other one's count is left out, as the window's picker leaves it out: what needs doing about the gap
-    stands in the list of the Mac that must update, and a Linked Mac's view of its Main Mac says it again (DESIGN §0
-    point 25)."""
+    """How many things need the owner on any linked Mac: the server's counts, never counted here (P9 §7), as the window
+    counts them in every view, its picker (`asks` in macs.js) and the line under the name: this Mac's, and each other
+    Mac's that it can talk to. A Mac that can't be reached has no number there: neither what it last said nor that it
+    can't be reached is counted (its view's line says when it was last heard; on a Linked Mac `link_down` stands in that
+    view, not in this Mac's own list). Nor is the count of a Mac this one can't talk to because of its version: what
+    needs doing about the gap stands in the list of the Mac that must update (DESIGN §0 points 24 to 26)."""
     macs = [m for m in _link(state).get("macs") or () if isinstance(m, dict)]
     if _role(state) in ("main", "linked") and macs:
         return sum(m["needs"] for m in macs if _num(m.get("needs")) and m["needs"] > 0
-                   and (m.get("this") is True or m.get("state") != "update_needed"))
+                   and (m.get("this") is True or m.get("state") == "ok"))
     count = _list(state).get("count")
     return count if _num(count) and count > 0 else 0
 

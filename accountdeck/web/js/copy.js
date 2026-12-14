@@ -214,6 +214,8 @@
       restoredTitle: 'AccountDeck’s data on {mac} was restored from a copy',
       restoredDetail: 'It still held {label}, which is on {other}. That old sign-in was put away.',
       restoredSeveral: 'It still held {names}. Those old sign-ins were put away.',
+      restoredSignin: '{label} needs a new sign-in. The one in the copy was out of date.',
+      restoredSigninSeveral: '{names} need new sign-ins. The ones in the copy were out of date.',
       recallTitle: '{main} asked for {label} back',
       recallDetail: 'It goes back when no session here uses it.',
       keepingTitle: '{label} is almost out',

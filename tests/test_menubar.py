@@ -211,6 +211,27 @@ class WhatTheMenuSays(unittest.TestCase):
         _menu, _engine, _bar, items, _targets = bar_on("link-added")
         self.assertIn("Lambda · added on MacBook Pro", [text for text, _ in lines(items)])
 
+    def test_a_mac_that_cant_be_reached_is_not_counted(self):
+        """The dot and the tooltip count as the window does (DESIGN §0 point 26): a Mac that can't be reached has no number
+        there, in the picker or in the line under its name, so neither what it last said nor that it can't be reached is
+        counted. The page check that sets the two side by side is check-e4's `together`."""
+        def gone(name, needs):
+            def change(own):
+                next(mac for mac in own["link"]["macs"] if mac["name"] == name).update(state="offline", needs=needs)
+            return change
+
+        def said(scenario, change):
+            menu, *_ = bar_on(scenario, change=change)
+            return menubar.ring_for(menu.state, NOW, menu.main).dot, menubar.tooltip(menu.state, NOW, menu.main)
+
+        # On the Main Mac, MacBook Air last said that one thing needs the owner there, and nothing else does.
+        dot, tip = said("link-main", gone("MacBook Air", 1))
+        self.assertEqual((dot, tip.startswith("1 thing needs you")), (False, False), tip)
+        # A Linked Mac whose Main Mac can't be reached: its view of that Mac counts two things the deck last held and
+        # `link_down`, that it can't be reached. Only the one thing in this Mac's own list counts.
+        dot, tip = said("link-offline", gone("Mac Studio", 3))
+        self.assertEqual((dot, tip.split(".")[0]), (True, "1 thing needs you"), tip)
+
     def test_antigravity_says_how_much_is_left(self):
         # Its rows have no `provider` of their own (contract.py): without one the menu read no number and no sign-in.
         _menu, _engine, _bar, items, _targets = bar_on("typical")

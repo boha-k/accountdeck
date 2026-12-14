@@ -861,11 +861,20 @@ def _ghost(app, mac, label, holder, uses, **_):
     return f"{app} on {mac} had gone back to an old sign-in of {label}{place}. {then}"
 
 
-def _restored(labels, other, **_):
+def _restored(labels, other, signin=(), **_):
+    """With the args of the link's notice `restored`: `labels`, the old sign-ins the restore put away, and `signin`, the
+    accounts that ask for a new sign-in because the one in the copy was out of date (§0A A31 point 2). Either list may be
+    empty, not both; a notice without `signin` reads as before it had one. The page says the same (`needs.restored*`)."""
+    away = asks = None
     if len(labels) > 1:
-        return f"It still held {_names(labels)}. Those old sign-ins were put away."
-    return (f"It still held {_names(labels)}, which {f'is on {other}' if other else 'has moved since'}. "
-            "That old sign-in was put away.")
+        away = f"It still held {_names(labels)}. Those old sign-ins were put away."
+    elif labels:
+        away = (f"It still held {_names(labels)}, which {f'is on {other}' if other else 'has moved since'}. "
+                "That old sign-in was put away.")
+    if signin:
+        asks = (f"{_names(signin)} need new sign-ins. The ones in the copy were out of date." if len(signin) > 1
+                else f"{_names(signin)} needs a new sign-in. The one in the copy was out of date.")
+    return _said(away, asks)
 
 
 def _claimed(main, mac, labels, **_):

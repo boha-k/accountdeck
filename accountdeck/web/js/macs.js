@@ -45,7 +45,7 @@
 
   // From four Macs on, for three in a narrow window, and wherever the segments can't show every word whole: one button
   // with a menu. Its word stands whole; its name is the one thing that may end in an ellipsis. Its count is about the
-  // other Macs.
+  // other Macs. In its menu every name and word stands whole: a long name wraps there (DESIGN §0 point 26).
   function popup(ctx) {
     const P = AD.copy.picker;
     const { mac, macs } = ctx;
@@ -55,7 +55,7 @@
       text: one.name, word: word(one, ctx), icon: one.kind, radio: true, checked: one.ref === mac.ref, hint: `⌥⌘${i + 1}`,
       count: one.ref === mac.ref ? 0 : asks(one), say: say(one, ctx), run: () => { AD.app.look(one.ref); },
     }));
-    const node = button(el('span', { class: 'name', title: mac.name }, mac.name), (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label }),
+    const node = button(el('span', { class: 'name', title: mac.name }, mac.name), (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label, className: 'menu--macs' }),
       { popup: true, haspopup: 'menu', icon: mac.kind, className: 'picker__popup', label: [`${P.label}: ${say(mac, ctx)}`, others].filter(Boolean).join('. '), attrs: { id: 'macs' } });
     if (word(mac, ctx)) node.insertBefore(marked(mac, ctx), node.lastChild);
     if (elsewhere) node.append(count(elsewhere));
@@ -161,8 +161,12 @@
     const { link } = ctx.mine;
     const coming = (link.moves || []).find((move) => move.kind === 'lend' && move.provider === ctx.app && move.state === 'moving');
     if (coming) return waiting(t(AD.copy.card.switching, { label: coming.label }));
-    // Two versions that can't talk: the deck's reason would be that the Main Mac can't be reached (review M4).
-    if (ctx.behind) return el('p', 'hero__lead', t(AD.copy.list.updateFirst, { mac: ctx.behind.name }));
+    // Two versions that can't talk: the deck's reason would be that the Main Mac can't be reached (review M4). While the
+    // list shown has the item about it, the item says it, with its button: the card only says that none is in use here
+    // (one reason, in one place: DESIGN §0 point 26).
+    if (ctx.behind) {
+      return ctx.needs.items.some((item) => item.kind === 'link_version') ? null : el('p', 'hero__lead', t(AD.copy.list.updateFirst, { mac: ctx.behind.name }));
+    }
     const given = (link.lend || {})[ctx.app];
     if (!given) return null;
     const best = given.pick && account(ctx.app, given.pick, ctx.state);

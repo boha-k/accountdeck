@@ -182,8 +182,12 @@
     swap: ({ args }) => [say(NOTE.swapped[0], args), say(NOTE.swapped[1], args)],
     restored: ({ args }) => {
       const [label, ...more] = args.labels || [];
-      if (!label && args.text) return split(args.text);                // "those old sign-ins" says nothing without them
-      return [say(N.restoredTitle, args), (!more.length && say(N.restoredDetail, { label, other: args.other })) || tell(N.restoredSeveral, { names: together(args.labels) })];
+      const asks = (args.signin || []).filter(Boolean);                 // what asks for a sign-in: the copy's was out of date
+      if (!label && !asks.length && args.text) return split(args.text); // "those old sign-ins" says nothing without them
+      // What was put away first, then what asks; a list that is empty says nothing.
+      const away = label ? (!more.length && say(N.restoredDetail, { label, other: args.other })) || tell(N.restoredSeveral, { names: together(args.labels) }) : null;
+      const signin = asks.length > 1 ? say(N.restoredSigninSeveral, { names: together(asks) }) : asks.length ? say(N.restoredSignin, { label: asks[0] }) : null;
+      return [say(N.restoredTitle, args), [away, signin].filter(Boolean).join(' ') || null];
     },
     removed: ({ args }) => [args.main ? t(N.removedTitle, args) : N.removedHere, N.removedDetail],
     slowed: ({ args }) => [say(args.main ? N.slowedTitle : N.slowedOthers, { main: args.main, clock: clock(args.until) }), N.slowedDetail],

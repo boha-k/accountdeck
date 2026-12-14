@@ -56,12 +56,12 @@
   /** Open a menu from `anchor` (a button with haspopup: 'menu'); a second click on it closes the menu again. Entries: '-'
    * for a line, or {text, run, disabled, destructive, checked, radio, icon, word, hint, count, say}; empty ones are left
    * out. `checked` makes it a choice (with `radio`: one of several), `word` stands in grey after the text, `hint` at the
-   * right edge, `say` replaces what VoiceOver reads. `label` names the menu. */
-  function show(anchor, entries, { label } = {}) {
+   * right edge, `say` replaces what VoiceOver reads. `label` names the menu; `className` is added to its own. */
+  function show(anchor, entries, { label, className } = {}) {
     const again = open && open.anchor() === anchor;
     close();
     if (again) return;
-    const node = AD.dom.el('div', { class: 'menu', role: 'menu', 'aria-label': label || anchor.getAttribute('aria-label') || anchor.textContent, on: { keydown: onKey } },
+    const node = AD.dom.el('div', { class: ['menu', className], role: 'menu', 'aria-label': label || anchor.getAttribute('aria-label') || anchor.textContent, on: { keydown: onKey } },
       entries.filter(Boolean).map(line));
     (anchor.closest('dialog') || document.body).append(node);      // a modal sheet makes everything outside it inert
     place(anchor, node);
