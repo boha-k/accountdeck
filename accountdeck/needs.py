@@ -876,14 +876,15 @@ def _from_the_deck(view):
     """The Main Mac's own items, as far as this build knows them: that Mac may run a newer one. What its list says about
     the Mac you sit at is left out: this Mac's own list says it, with the button. Not so `claimed`, which only the Main
     Mac knows. A button that only works there stays, for the page to draw off and to say where it works (DESIGN §5.1).
-    Without a fresh word from the Main Mac nobody knows whether a job still runs; while the two can't talk, no deck is
-    shown at all."""
+    Without a fresh word from the Main Mac nobody knows whether a job still runs, and its readings are old only because
+    nothing came, which the item about that says (`stale` would say it in the present tense); while the two can't talk,
+    no deck is shown at all."""
     apart = view.connection.get("state") == "update_needed"
     for item in _rows(_dict(view.state.get("needs")).get("items")) if not apart else ():
         key, kind, level, provider = (_text(item.get(part)) for part in ("key", "kind", "level", "provider"))
         known = kind in KINDS and level in LEVELS and KINDS[kind] in (None, level) and provider in (None, *APPS)
         if (key is None or not known or (view.ref and key.endswith(f":{view.ref}") and kind != "claimed")
-                or (view.silent and (level == "wait" or kind == "reconfirm"))):
+                or (view.silent and (level == "wait" or kind in ("reconfirm", "stale")))):
             continue
         yield _item(kind, _dict(item.get("args")), key=key, level=level, provider=provider, account=item.get("account"),
                     actions=[_again(button, button["where"]) for button in _rows(item.get("actions"))

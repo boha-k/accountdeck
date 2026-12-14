@@ -795,6 +795,15 @@ class NeedsTests(unittest.TestCase):
                              now=NOW)
         self.assertEqual((self.blue(theirs), self.blue(self.join(theirs))), (["link_version"], ["signins_end"]))
 
+    def test_a_silent_main_macs_old_readings_are_said_once(self):
+        old = account("Alpha", active=True, last_good_at=NOW - HOUR)
+        theirs = needs.build(state(old, account("Beta", last_good_at=NOW - DAY)), now=NOW)
+        kinds = lambda block: [item["kind"] for item in block["items"]]                       # noqa: E731
+        offline = {"connection": {"state": "offline", "heard_at": NOW - HOUR}, "remote_actions": False}
+        # Heard from: its own word that the readings are old. Silent: they are old because nothing came (review P2).
+        self.assertEqual((kinds(theirs), kinds(self.join(theirs)), kinds(self.join(theirs, **offline))),
+                         (["stale"], ["stale"], ["link_down"]))
+
     def test_the_main_macs_list_while_the_link_has_trouble(self):
         theirs = self.main_macs_list()
         # No fresh word from it: none of its buttons is the way on, and whether its jobs still run, nobody knows.

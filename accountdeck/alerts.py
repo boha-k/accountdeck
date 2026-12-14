@@ -801,7 +801,7 @@ def restarted_itself(reason, now, *, interrupted=None, stalled=None):
 def restarts_braked(reason, count, now):
     """After `count` restarts within an hour it stays as it is. The list of what needs the owner says the rest."""
     return _alert("service", None, None, "AccountDeck keeps getting stuck",
-                  "More\u00a0› Diagnostics… in its window shows why.", now)
+                  "More\u00a0› Diagnostics in its window shows why.", now)
 
 
 def port_moved(wanted, port, now):
@@ -844,7 +844,7 @@ def _swap_title(label, leave, pays=False, **_):
 def _swap_blocked(label, main, leave, reachable, why, pays=False, **_):
     """With the args of the link's notice `keeping`: `why` is what a Main Mac that is `reachable` says when it has none to
     give (cli_policy.LEND_WHY). `leave` is cli_policy's; `pays` is cli_auto.pays: it goes on, with real money."""
-    then = ("spends real money" if pays else f"keeps using {label} up to 99%" if leave == "threshold" else
+    then = ("spends real money" if pays else f"keeps using {label} until 1% is left" if leave == "threshold" else
             "has no other account to go on with")
     return _said(why if reachable else f"{main} can’t be reached, so", f"Claude Code here {then}.",
                  pays and f"To stop it, turn {label}’s usage credits off on claude.ai under Settings › Usage.")

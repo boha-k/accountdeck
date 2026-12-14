@@ -539,7 +539,7 @@ class AlertTests(RoleTestCase):
             "MacBook Pro removed Work", "The Claude Code account is gone from AccountDeck, with its sign-in. If that wasn’t "
             "you, remove MacBook Pro in Settings › Macs."))
         self.assertEqual((link["swap_blocked"]["title"], link["swap_blocked"]["message"]), (
-            "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work up to 99%."))
+            "Work is almost out", "Mac Studio can’t be reached, so Claude Code here keeps using Work until 1% is left."))
         self.assertEqual(alerts.link_alert("swap_blocked", NOW, **{**words, "leave": "out", "pays": True})["message"],
                          "Mac Studio can’t be reached, so Claude Code here spends real money. To stop it, turn Work’s usage "
                          "credits off on claude.ai under Settings › Usage.")
