@@ -277,7 +277,14 @@
       useHere: 'Use Them Here…',
       claimedTitle: '{mac} says it has {names}',
       claimedOne: '{main} put its own sign-in for it away. If that’s wrong, remove {mac} in Settings › Macs.',
-      claimedMany: '{main} put its own sign-ins for them away. If that’s wrong, remove {mac} in Settings › Macs.'
+      claimedMany: '{main} put its own sign-ins for them away. If that’s wrong, remove {mac} in Settings › Macs.',
+      // E4, from P9's hand-over (P9-contract §9): an account a Linked Mac brought waits for the owner (SPEC §0A A18).
+      addedTitle: '{mac} added {email}',
+      addedDetail: '{main} doesn’t use it until you accept it. If you don’t know this account, remove {mac} in Settings › Macs.',
+      // With no Mac left to remove (SPEC §0A A21 point 4).
+      addedDetailAlone: '{main} doesn’t use it until you accept it. If you don’t know this account, remove it.',
+      someMac: 'Another Mac', someAccount: 'an account',
+      useItHere: 'Use It Here'
     },
 
     list: {
@@ -342,7 +349,9 @@
       incomplete: 'Its sign-in is incomplete', missing: 'Its saved sign-in is missing',
       onPC: 'Still on the PC', moved: 'Moved to Mac',
       resetsOn: '{resets} on {label}',
-      terminals: 'terminals', terminalsOn: '{mac}’s terminals', appOn: '{app} on {mac}'
+      terminals: 'terminals', terminalsOn: '{mac}’s terminals', appOn: '{app} on {mac}',
+      // E4: an account another Mac added, until it is accepted at the Main Mac (SPEC §0A A18 point 1).
+      addedOn: 'Added on {mac}', addedOnSome: 'Added on another Mac', useItHereSay: 'Use {label} here'
     },
 
     menu: {
@@ -717,9 +726,7 @@
       unlinkOk: 'Unlink',
       removeTitle: 'Remove {mac}?',
       removeLead: '{mac} will no longer show or change this deck.',
-      removeHeld: '{label} is on {mac} now and can’t come back by itself. Here it will show Sign In Again. If {mac} is lost, also end that session in {where}.',
-      whereClaude: 'your Claude account settings',
-      whereCodex: 'your ChatGPT account settings',
+      removeHeld: '{label} is on {mac} now and can’t come back by itself. Here it will show Sign In Again.',
       setupTitle: 'Set up linking',
       setupLead: 'The Macs pass sealed notes through a carrier you choose. It can’t read them or change them.',
       relay: 'Your relay',
@@ -740,7 +747,52 @@
       forgetEffect: '{label} shows Sign In Again on this Mac. If {mac} has it, it keeps working there until you remove {mac}.',
       forgetOk: 'Forget Move',
       removeOk: 'Remove {mac}',
-      done: 'Linked. Pick a Mac at the top right to see it and change things on it.'
+      done: 'Linked. Pick a Mac at the top right to see it and change things on it.',
+      // E4: the words the sheets needed besides the mock's.
+      theMain: 'the Main Mac', otherMac: 'the other Mac',
+      againMissing: 'The relay doesn’t know {names} any more. Unlink there, then link again.',
+      codeTry: '1 try left',
+      codeWrong: 'That code doesn’t match.',
+      newInvite: 'Make a New Invite',
+      sayCode: 'Code {code}',
+      joinCopied: 'The sign-ins that came with the copy stay off on this Mac. They keep working on {mac}. If {mac} is gone, cancel and choose Use Them Here.',
+      joinCopiedUnknown: 'The sign-ins that came with the copy stay off on this Mac. They keep working on the other Mac. If it’s gone, cancel and choose Use Them Here.',
+      reviewMatchOne: '1 sign-in on this Mac is for an account {main} already has. It is put away here; unlink within 7 days and it comes back.',
+      reviewMoves: '{names} are only on this Mac. Their sign-ins go to {main}.',
+      reviewSignin: '{label} has no working sign-in here or on {main}. It asks for a sign-in.',
+      reviewSignins: '{names} have no working sign-in here or on {main}. They ask for a sign-in.',
+      reviewRunningMove: 'Claude Code is running here with {label}. Nothing is interrupted: {label}’s sign-in goes to {main} when that session ends.',
+      unlinking: 'Unlinking from {main}',
+      unlinkBackMany: '{names} go back to {main} first.',
+      unlinkKeepMany: 'If {main} can’t be reached, this Mac keeps {names} as its own accounts. They are still the only sign-ins; {main} shows them as Sign In Again.',
+      unlinkInUse: 'A session uses {label} here, so this Mac keeps it as its own account.',
+      unlinkInUseMany: 'Sessions use {names} here, so this Mac keeps them as its own accounts.',
+      unlinkPutAwayOne: '1 sign-in put away when you linked comes back to this Mac.',
+      unlinkPutAwaySome: 'Any sign-ins put away when you linked come back to this Mac.',
+      unlinkAnyway: 'Unlink Anyway',
+      removeHeldMany: '{names} are on {mac} now and can’t come back by themselves. Here they will show Sign In Again.',
+      removeMoving: '{label} was on its way to {mac}. Here it will show Sign In Again.',
+      removeLately: 'In the last 30 days {mac} also had {names}.',
+      // What the owner can do at the provider if that Mac is lost (SPEC §0A A20): each app in its own sentence, Claude's first.
+      lostClaude: 'If {mac} is lost, also end that session in your Claude account settings.',
+      lostClaudeMany: 'If {mac} is lost, also end those sessions in your Claude account settings.',
+      lostCodex: 'If {mac} is lost, ChatGPT can’t end just that sign-in. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      lostCodexMany: 'If {mac} is lost, ChatGPT can’t end just those sign-ins. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      removeBackOne: '{label} comes back to this Mac: {mac} only said it had it.',
+      removeBack: '{names} come back to this Mac: {mac} only said it had them.',
+      forgetEffectHere: '{label} shows Sign In Again on this Mac. If {mac} has it, it keeps working there.',
+      stopGone: 'The relay has deleted this link. {main} works on its own again, and every account it has stays here.',
+      stopHeldOne: '{label} is on {mac} and can’t come back by itself. Here it will show Sign In Again.',
+      stopHeld: '{names} are on {mac} and can’t come back by themselves. Here they will show Sign In Again.',
+      stopThenOne: 'The relay can’t tell {mac}. Choose Unlink there, then Unlink Anyway.',
+      stopThen: 'The relay can’t tell {names}. On each of them, choose Unlink, then Unlink Anyway.',
+      useTitle: 'Use {mac}’s sign-ins here?', useTitleCopied: 'Use the copied sign-ins here?',
+      useOnly: 'Choose this only if {mac} no longer runs AccountDeck.',
+      useTwice: 'A sign-in that moved between Macs after this copy was made may then work on two Macs, until this Mac is linked again.',
+      useKeepsOne: '{label} works on this Mac.', useKeeps: '{names} work on this Mac.',
+      useSigninOne: '{label} asks for a sign-in.', useSignin: '{names} ask for a sign-in.',
+      useMain: 'The Macs that were linked to {mac} have to be linked again.',
+      useOk: 'Use Them Here'
     },
 
     settings: {
@@ -806,7 +858,19 @@
       version: 'Version {version}', build: 'Build {commit}, installed {date}', buildChanged: 'Build {commit} with uncommitted changes, installed {date}',
       checkAuto: 'Check for updates automatically', checkAutoHint: 'Asks GitHub every 5 minutes. It sends only its version number.', checkNow: 'Check Now',
       upToDate: 'AccountDeck is up to date.', quit: 'Quit AccountDeck 2…',
-      signOut: 'Change accounts here, never with /login or /logout in Claude Code or Log Out in Claude: those can end a sign-in for good.'
+      signOut: 'Change accounts here, never with /login or /logout in Claude Code or Log Out in Claude: those can end a sign-in for good.',
+      // E4
+      notesHere: 'Alerts about {me} that need you now always show here too.',
+      macVersion: 'AccountDeck {version}',
+      unlinkAnyway: 'Unlink Anyway…',
+      copiedLead: 'This Mac was set up from {mac}. A sign-in works on one Mac at a time, so the ones from {mac} are off here until you choose.',
+      copiedLeadUnknown: 'This Mac was set up from another Mac. A sign-in works on one Mac at a time, so the copied ones are off here until you choose.',
+      copiedGone: 'If {mac} is gone', copiedGoneHint: 'This Mac keeps the copied sign-ins, without a link.',
+      copiedRuns: 'If {mac} still runs AccountDeck', copiedRunsHint: 'Link this Mac to your Main Mac. The copied sign-ins keep working on {mac}.',
+      // An account another Mac added waits for the owner on the Main Mac (SPEC §0A A18 point 1h).
+      acceptNew: 'Ask me here before this Mac uses an account that another Mac added',
+      acceptNewHint: 'When it’s off, an account another Mac adds is used at once. Turn it off only if nobody else can get at your other Macs.',
+      acceptNewThere: 'Ask me on {main} before it uses an account that another Mac added'
     },
 
     // The menu bar item and its menu (native). One section per Mac, in the picker's order. A line per app: what it
@@ -855,7 +919,18 @@
       giveBack: 'Give Back {label}',
       keep: 'Keep {label} Here',
       askBack: 'Ask {mac} for {label} Back',
-      noSwitching: '{main} can’t be reached'
+      noSwitching: '{main} can’t be reached',
+      // E4: the menu's words besides the mock's (P9 contract §9, DESIGN §6.3).
+      tipNeedsOne: '1 thing needs you',
+      useHere: 'Use {mac}’s Sign-Ins Here…',
+      useHereCopied: 'Use the Copied Sign-Ins Here…',
+      join: 'Link to a Main Mac…',
+      updateNeeded: '{mac} · Update needed',
+      updateMac: 'Update AccountDeck on {mac}…',
+      endInWindow: 'To end it now, use AccountDeck’s window.',
+      // An account another Mac added, by its e-mail: only on the Main Mac, both or neither (P9 contract §7, §9).
+      accept: 'Use {email} Here ({app})',
+      removeAdded: 'Remove {email} ({app})…'
     },
 
     welcome: {

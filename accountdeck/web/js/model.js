@@ -146,8 +146,12 @@
   function way(account, ctx) {
     if (account.active || account.saved === false || signedOut(account, ctx)) return null;
     if (ctx.own && SHARED.has(account.provider) && (account.link_actions || []).includes('use_here')) return 'borrow';
-    return account.switchable ? 'switch' : null;
+    return account.switchable && !waits(account) ? 'switch' : null;
   }
+
+  /** E4: an account another Mac added, which no switch goes to until the owner accepts it at the Main Mac (SPEC §0A A18,
+   * A21: anything but `accepted` true waits). */
+  const waits = (account) => !!account.brought && account.brought.accepted !== true;
 
   /** The choices of the list's sort button, in the order of AD.copy.list.sorts. */
   const SORTS = ['room', 'weekly', 'session', 'fable', 'reset', 'manual'];
@@ -184,5 +188,5 @@
     }) || null;
   }
 
-  AD.model = { OUT, SHARED, SORTS, limits, tightest, shown, tone, accounts, inUse, signedOut, way, ranked, best };
+  AD.model = { OUT, SHARED, SORTS, limits, tightest, shown, tone, accounts, inUse, signedOut, way, waits, ranked, best };
 })();

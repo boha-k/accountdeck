@@ -78,6 +78,7 @@
    * already: {text, signIn: signing in again mends it}, or null. */
   function obstacle(account, ctx) {
     const R = AD.copy.row;
+    if (toAccept(account, ctx)) return { text: addedOn(account, ctx) };                  // E4 (A18)
     if (account.active || account.saved === false || account.switchable || account.health === 'on_hold' || AD.model.signedOut(account, ctx)) return null;
     if (borrowed(account, ctx)) return account.lend_block && !ctx.linkDown ? { text: account.lend_block } : null;
     if (account.place_text && !account.place) return { text: account.place_text };       // it came here with a copied Mac
@@ -86,6 +87,14 @@
     if (account.owner === 'moved') return { text: R.moved };
     if (importing(account, ctx)) return { text: R.importing };
     return { text: account.provider === 'antigravity' ? R.missing : R.incomplete, signIn: true };
+  }
+
+  // E4: an account another Mac added waits for the owner at the Main Mac (SPEC §0A A18 point 1); the Mac that brought it
+  // borrows it as any other.
+  const toAccept = (account, ctx) => AD.model.waits(account) && !account.active && !borrowed(account, ctx);
+  function addedOn(account, ctx) {
+    const mac = ((ctx.mine.link || {}).macs || []).find((one) => one.ref === account.brought.mac);
+    return mac ? t(AD.copy.row.addedOn, { mac: mac.name }) : AD.copy.row.addedOnSome;
   }
 
   // Claude Desktop turns the PC's sign-ins into its own when it is opened; until then there is nothing to do with one.
@@ -159,6 +168,11 @@
       if (borrowed(account, ctx)) return null;                        // renewed where the deck is kept: the picker marks that Mac
       const there = onlyThere(account.provider, ctx);
       return button(R.signIn, () => signIn(account), { disabled: ctx.off || !!there, title: there, label: t(R.signInSay, { label: name }) });
+    }
+    if (toAccept(account, ctx)) {                                      // E4: in place of Switch, never blue (A18)
+      const there = ctx.away ? t(AD.copy.picker.doThere, { mac: ctx.mac.name }) : null;
+      return button(AD.copy.needs.useItHere, () => ctx.action('link-accept', { provider: account.provider, ids: [account.id] }),
+        { disabled: ctx.off || !!there, title: there, label: t(R.useItHereSay, { label: name }) });
     }
     if (!AD.model.way(account, ctx)) return null;
     return button(R.switch, () => switchTo(account, ctx), { disabled: cut(account, ctx), label: t(R.switchSay, { what: target(account, ctx), label: name }) });

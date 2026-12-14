@@ -259,7 +259,9 @@
       IN_TAB ? browserNotes() : null,
       row(S().quiet, S().quietHint, el('div', 'stepper', hours ? [time(S().quietFrom, 0), '–', time(S().quietTo, 1)] : null,
         toggle(S().quiet, !!hours, (on) => set({ quiet_hours: on ? quiet : null })))),
-    ], onOff(ctx, 'alerts_enabled', S().alerts, S().alertsHint, { shared: true }), { note: S().notesWhere });
+    ], onOff(ctx, 'alerts_enabled', S().alerts, S().alertsHint, { shared: true }),
+    // E4: a Linked Mac always shows its own critical alerts (SPEC §0A A14 point 9).
+    { note: ctx.me.role === 'linked' ? `${S().notesWhere} ${t(S().notesHere, { me: ctx.me.name })}` : S().notesWhere });
   }
 
   // macOS decides whether they may be shown, and the menu bar item is what sends them.

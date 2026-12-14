@@ -124,6 +124,8 @@
       const values = { ...args, names: together(args.labels) };
       return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedOne, N.claimedMany), values)];
     },
+    // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose.
+    added: ({ args }) => [t(N.addedTitle, { mac: args.mac || N.someMac, email: args.email || N.someAccount }), tell(args.mac ? N.addedDetail : N.addedDetailAlone, args)],
     unusable: (item) => {
       const { from: main, to: mac, label } = item.args;
       return [say(N.unusableTitle, { app: app(item), main, mac }), tell(N.unusableDetail, { label, main })];
@@ -207,13 +209,15 @@
     sign_in: 'signInAgain', renew: 'renew', cancel: 'cancel', finish: 'finish', switch: 'switch', switch_now: 'switchNow', undo: 'undo',
     use_reset: 'useReset', recover: 'recover', check_again: 'checkAgain', resume: 'resume', status_page: 'statusPage', try_again: 'tryAgain',
     dismiss: 'dismiss', hide: 'hide', diagnostics: 'diagnostics', update: 'update', review: 'review', forget: 'forget',
-    open_settings: 'openMacs', relay_again: 'relayAgain', use_here: 'useHere',
+    open_settings: 'openMacs', relay_again: 'relayAgain', use_here: 'useHere', accept: 'useItHere',
   };
 
   function named({ id }, item) {
     if (id === 'renew') return item.args.n === 1 ? N.renewOne : t(N.renew, { n: item.args.n });
     if (id === 'give_back') return AD.copy.hero.giveBack;
     if (id === 'stop') return AD.copy.settings.stop;
+    if (id === 'join') return AD.copy.settings.joinDo;
+    if (id === 'remove') return AD.copy.menu.remove;
     return N[BUTTONS[id]] || null;
   }
 
@@ -227,6 +231,7 @@
 
   function press({ type, name, args, where }, ctx) {
     const here = ctx.away && where === 'here';
+    if (name === 'link-give-back') return AD.app.run('give-back', args);      // E4: it may ask first (58, 59)
     if (type === 'action') return ctx.action(name, args, here ? { here } : undefined);
     if (type === 'settings') return AD.api.settings(args);
     return type === 'pane' ? AD.app.run('settings', name) : AD.app.run(name, here ? { ...args, here } : args);

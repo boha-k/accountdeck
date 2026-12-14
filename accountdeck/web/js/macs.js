@@ -196,13 +196,15 @@
   // ---- Give Back -------------------------------------------------------------------------------------------
 
   /** At once, unless a session uses the account here or the Main Mac is away: then it asks first. */
-  function giveBack({ provider, id }) {
+  function giveBack({ provider, id, account: named }) {
     const ctx = AD.app.context;
-    const one = account(provider, id, ctx.mine);
+    // Needs you hands over the action's body: only the account.
+    const one = provider ? account(provider, id, ctx.mine) : (ctx.mine.accounts || []).find((row) => row.id === named && AD.model.SHARED.has(row.provider));
     if (!one) return false;
+    id = one.id;
     const S = AD.copy.sheet;
     const words = { label: mask(one.label), main: ctx.main, me: ctx.me.name };
-    const busy = about(t(S.giveBackBusy, words), provider);
+    const busy = about(t(S.giveBackBusy, words), one.provider);
 
     const ask = (text, ...actions) => AD.sheet.open({ view: 'give-back', size: 'alert', title: t(S.giveBackTitle, words), body: el('p', null, text), actions });
     const away = () => ask(t(S.giveBackOffline, words), { text: S.cancel, default: true },
@@ -226,6 +228,54 @@
 
   AD.app.command('borrow', { run: borrow, off: (ctx) => offHere(ctx) || (ctx.linkDown && t(AD.copy.needs.linkDownTitle, { main: ctx.main })) });
   AD.app.command('give-back', { run: giveBack, off: offHere });
+
+  // ---- Opened from the menu bar or a notification ----------------------------------------------------------
+
+  // The address can say what to open on, after the token (menubar.dashboard_url): `mac`, the Mac to look at; `need` and
+  // `press`, an item of that Mac's list and the id of its button; `settings`. It is read once, here before app.js takes
+  // the token at the start and again when an open window is sent a new one, and then taken out of the address. Only a
+  // button that opens a sheet is pressed, and only one that is on: nothing happens before the owner answers there.
+  const OPENED_MS = 15000;                    // how long a look waits for its Mac's state
+  let wanted = null;
+
+  function fromAddress(started) {
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const look = { mac: params.get('mac'), need: params.get('need'), press: params.get('press'), settings: params.get('settings') };
+    if (!look.mac && !look.need && !look.settings) return;
+    wanted = { ...look, at: Date.now() };
+    // At the start app.js takes the token and the whole address with it; later, or without a token, nobody else does.
+    if (!started || !params.get('token')) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+
+  function opened(ctx) {
+    if (!wanted || !ctx.state) return;
+    if (Date.now() - wanted.at > OPENED_MS) {
+      wanted = null;
+      return;
+    }
+    const look = wanted;
+    if (look.mac && ctx.linked && ctx.mac.ref !== look.mac) {
+      if (!ctx.macs.some((one) => one.ref === look.mac)) wanted = null;
+      else AD.app.look(look.mac);
+      return;
+    }
+    if (ctx.loading) return;
+    wanted = null;
+    if (look.settings) {
+      AD.app.run('settings');
+      return;
+    }
+    const item = look.need && ctx.needs.items.find((one) => one.key === look.need);
+    const action = item && (item.actions || []).find((one) => one.id === look.press);
+    if (action && action.type === 'sheet') AD.needs.press(look.need, look.press);
+  }
+
+  fromAddress(true);
+  window.addEventListener('hashchange', () => {
+    fromAddress(false);
+    if (AD.app.context) opened(AD.app.context);
+  });
+  AD.app.watch('opened from the menu bar', opened);
 
   AD.macs = { ...AD.macs, foot, entries, after, about };
 })();
