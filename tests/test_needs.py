@@ -11,13 +11,13 @@ from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
 from accountdeck import alerts, contract, needs
 from accountdeck.engine import STALL_READ
+from accountdeck.link.protocol import REMOTE_ACTIONS
 
 NOW = 1_797_000_000.0
 HOUR, DAY = 3600, 86400
 STUDIO, BOOK, AIR = "Mac Studio", "MacBook Pro", "MacBook Air"
 REFS = {STUDIO: "mac_5d0001", BOOK: "mac_b00002", AIR: "mac_a10003"}
-BLUE = {"copied", "recover", "all_out", "link_down", "link_version", "signins_end"}     # whose button may be the blue one
-AWAITED = ("link-dismiss", "link-lend-again", "hide-stopped")               # actions the service still gets (SPEC §8.3)
+BLUE = {"recover", "all_out", "link_down", "link_version", "signins_end"}        # whose button may be the blue one
 # (app, account) of the items `every_item` lists, by key or kind; both are None for the rest.
 ABOUT = {
     ("claude_cli", None): "all_out runway stopped outage degraded stale unusable delivery by_hand swap",
@@ -59,6 +59,13 @@ def linked(role, *, this=True, macs=(BOOK,), **parts):
             "view": {"ref": REFS[seen], "name": seen, "this": this, "role": "main" if seen == STUDIO else "linked"},
             "connection": {"state": "ok", "heard_at": NOW - 5}, "remote_actions": role == "linked", "macs": rows,
             "moves": [], "requests": [], "join": None, "merge": None, "notice": [], "slowed_until": None, **parts}
+
+
+def on_a_copy(**args):
+    """The `link` block on a Mac whose data came from the MacBook Pro: that of a Mac without a link (SPEC §8.1)."""
+    return {**linked("linked"), "role": "standalone", "this_mac": {"name": AIR, "ref": None}, "main": None, "macs": [],
+            "view": {"ref": None, "name": AIR, "this": True, "role": "standalone"}, "remote_actions": False,
+            "connection": {"state": "copied", "heard_at": None}, "notice": [told("copied", mac=BOOK, **args)]}
 
 
 def told(kind, *actions, provider=None, account=None, **args):
@@ -158,8 +165,9 @@ def every_item():
         ("keychain", "keychain", {"mac": BOOK, "text": "About keys_missing."},
          [press("open_settings", "pane", "macs", "here")],
          studio(told("keys_missing", "open_macs", mac=BOOK, waiting=True))),
-        ("copied", "copied", {"mac": BOOK, "text": "About copied."}, [press("use_here", "sheet", "link-copy-use", "there")],
-         book(told("copied", mac=BOOK))),
+        ("copied", "copied", {"mac": BOOK, "signed_in": ["codex"], "text": "About copied."},
+         [press("use_here", "sheet", "link-copy-use", "there"), press("join", "sheet", "link-join", "there")],
+         state(link=on_a_copy(signed_in=["codex"]))),
         ("recover", "recover:claude",
          {"from": "Alpha", "to": "Beta", "title": "A title", "text": "A message.", "reason": "Claude is open."},
          [press("recover", "sheet", "recover", provider="claude")],
@@ -256,8 +264,9 @@ def every_item():
          [press("try_again", "action", "link-borrow", "there", provider="claude_cli", again=True)],
          book(refused)),
         ("keeping", "keeping:claude_cli:alpha",
-         {"label": "Alpha", "main": STUDIO, "reachable": True, "why": "None has room.", "text": "About keeping."}, [],
-         book(told("keeping", why="None has room.", reachable=True, **held))),
+         {"label": "Alpha", "main": STUDIO, "reachable": True, "why": "None has room.", "leave": "out", "pays": True,
+          "text": "About keeping."}, [],
+         book(told("keeping", why="None has room.", reachable=True, leave="out", pays=True, **held))),
         ("move_unknown", "move_unknown:mv_1", {"label": "Beta", "mac": BOOK, "since": NOW - HOUR, "heard_at": NOW - 5},
          [press("forget", "sheet", "forget-move", "there", move="mv_1")],
          main(moves=[move(STUDIO, account="beta", label=None, actions=["forget"])])),
@@ -367,9 +376,9 @@ class NeedsTests(unittest.TestCase):
     def checked(self, block):
         """The list, after the contract had its say."""
         found = contract._Report()
-        with mock.patch.object(contract, "ACTIONS", (*contract.ACTIONS, *AWAITED)):
-            contract._check_needs(block, found)
+        contract._check_needs(block, found)
         self.assertEqual(found.items, [])
+        self.assertLessEqual(len(self.blue(block)), 1)
         json.dumps(block, allow_nan=False)
         return block
 
@@ -380,7 +389,8 @@ class NeedsTests(unittest.TestCase):
         return [item["kind"] for item in self.items(given)]
 
     def blue(self, block):
-        return [item["kind"] for item in block["items"] if any(button["primary"] for button in item["actions"])]
+        """The kind of the item for each button that is lit."""
+        return [item["kind"] for item in block["items"] for button in item["actions"] if button["primary"]]
 
     def test_every_item_with_the_key_values_and_buttons_the_surfaces_build_on(self):
         about = {name: pair for pair, names in ABOUT.items() for name in names.split()}
@@ -395,9 +405,11 @@ class NeedsTests(unittest.TestCase):
                 self.assertEqual(self.blue(block), [kind] if buttons and kind in BLUE else [])
                 for button in item["actions"]:
                     self.assertIn((button["type"], button["name"]), needs.BUTTONS[button["id"]])
+                    if button["type"] == "action" and button["where"] == "any":     # the Main Mac refuses any other
+                        self.assertIn(button["name"], REMOTE_ACTIONS)
         self.assertEqual({kind for kind, *_ in every_item()}, set(needs.KINDS))
         actions = {name for does in needs.BUTTONS.values() for type_, name in does if type_ == "action"}
-        self.assertLessEqual(actions - set(contract.ACTIONS), set(AWAITED))
+        self.assertLessEqual(actions, set(contract.ACTIONS))
 
     def test_the_order_the_count_and_the_one_blue_button(self):
         accounts = [account("Alpha", "claude", active=True), account("Beta", "claude"), account("Gamma"),
@@ -411,8 +423,10 @@ class NeedsTests(unittest.TestCase):
             ("bad", "recover"), ("bad", "notice"), ("warn", "signed_out"), ("warn", "signins_end"),
             ("wait", "switching"), ("info", "paused"), ("info", "demo"), ("good", "switched")])
         self.assertEqual((block["count"], self.blue(block)), (4, ["recover"]))      # a job, news, a result: nobody needed
-        copied = linked("linked", notice=[told("copied", mac=BOOK)])
-        self.assertEqual(self.blue(needs.build({**given, "link": copied}, now=NOW)), ["copied"])
+        # `copied` has two ways on, and the owner reads both: neither is lit, also when nothing else in the list is.
+        block = self.checked(needs.build({**given, "link": on_a_copy()}, now=NOW))
+        self.assertEqual((block["items"][0]["kind"], self.blue(block)), ("copied", ["recover"]))
+        self.assertEqual(self.blue(needs.build(state(link=on_a_copy()), now=NOW)), [])
         given.update(recovery=None, banners=[])
         self.assertEqual(self.blue(needs.build(given, now=NOW)), ["signins_end"])
         for said, level, count in (("info", "info", 0), ("good", "good", 0), ("warning", "warn", 1),
@@ -516,11 +530,14 @@ class NeedsTests(unittest.TestCase):
                     {"active": False}, {"last_good_at": NOW - 600}, {"last_good_at": None}, {"live_expired": True},
                     {"paused_until": NOW + 60}, {"refreshing": True}, *({"credential": {"state": known}} for known in (
                         "expired", "access_expired", "web_only", "reauth_required")))),
-                # AccountDeck's own checks, less what another item says. A Linked Mac often uses no account at all.
+                # AccountDeck's own checks, less what another item says. A Linked Mac often uses no account at all, and
+                # on a copied Mac AccountDeck signed Claude Code out itself.
                 (["signed_out"], checks(alpha, beta, failed="account.beta",
                                         terminal={"signin_due": [due("Beta", 0, "needs_signin")]})),
                 (["health"], checks(alpha, failed="cc.signed_out")),
                 ([], checks(failed="cc.signed_out", link=linked("linked"))),
+                (["copied"], checks(alpha, failed="cc.signed_out", link=on_a_copy())),
+                (["copied", "health"], checks(alpha, failed="vault", link=on_a_copy())),
                 (["damaged"], checks(failed="db", service={"db": {"quick_check": {"result": "damaged"}}})),
                 (["stuck"], checks(failed="service.ticks", service={"watchdog": {"state": "braked"}},
                                    alerts=[alert("service", title=title) for title in needs.TOLD_LIVE[:1]])),
@@ -579,14 +596,12 @@ class NeedsTests(unittest.TestCase):
         self.assertEqual(self.items(state(*desktop, report=report(outcome="cancelled"))), [])       # the owner stopped it
         # The terminals switch many times a day, in a second or two: only one that hangs or fails is news.
         terminals = {"provider": "claude_cli", "account": "beta"}
-        done = {"id": "n_1", "level": "good", "message": "Terminals now use Beta. Open terminals follow.", "at": NOW,
-                "sticky": True}
         failed = report(**terminals, outcome="failed")
         for kinds, parts in (([], {"pending": pending(**terminals, started=NOW - 2)}),
                              (["switching"], {"pending": pending(**terminals, started=NOW - 20)}),
                              (["switching"], {"pending": pending(started=NOW - 2)}),            # any other app
                              ([], {"pending": pending(kind="remove", started=NOW - 2)}),
-                             ([], {"report": report(**terminals), "notices": [done]}),
+                             ([], {"report": report(**terminals)}),
                              (["switch_failed"], {"report": failed}),
                              # One cut short in Claude Desktop speaks for that app's failed switch, not the terminals'.
                              (["recover"], {"report": report(outcome="failed"), "recovery": {"pending": True}}),
@@ -638,6 +653,20 @@ class NeedsTests(unittest.TestCase):
         # Accounts of the deck in a Linked Mac's own list are the Main Mac's business.
         away = account("Beta", "codex", remote=True, credential={"state": "reauth_required"})
         self.assertEqual(self.items(state(away, link=linked("linked"))), [])
+
+    def test_what_the_words_of_a_link_notice_go_by(self):
+        """SPEC §8.1. A value another build leaves out, or has in its own way, is the harmless one."""
+        for kind, said, args in (
+                ("copied", {}, {"signed_in": []}), ("copied", {"signed_in": "codex"}, {"signed_in": []}),
+                ("copied", {"signed_in": ["claude_cli", "hal", None, "codex"]}, {"signed_in": ["claude_cli", "codex"]}),
+                ("keeping", {}, {"main": STUDIO, "leave": None, "pays": False}),
+                ("keeping", {"leave": "threshold", "pays": False}, {"leave": "threshold", "pays": False}),
+                ("keeping", {"leave": "out", "pays": True}, {"leave": "out", "pays": True}),
+                ("keeping", {"leave": "login"}, {"leave": "login", "pays": False}),
+                ("keeping", {"leave": "refilled", "pays": "no"}, {"leave": None, "pays": False})):
+            with self.subTest(kind, said=said):
+                (item,) = self.items(state(link=linked("linked", notice=[told(kind, **said)])))
+                self.assertEqual({name: item["args"][name] for name in args}, args)
 
     def test_a_mac_that_is_silent_for_days_while_it_holds_an_account(self):
         alerted = alert("link", title=f"{AIR} hasn't been heard from in 3 days", window="mac_quiet")

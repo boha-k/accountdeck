@@ -66,14 +66,14 @@ BUTTONS = {
     "review": (("sheet", "switch"), ("sheet", "import"), ("sheet", "merge")), "forget": (("sheet", "forget-move"),),
     "give_back": (("action", "link-give-back"),), "open_settings": (("pane", "macs"),),
     "relay_again": (("sheet", "link-setup"),), "stop": (("sheet", "link-stop"),),
-    "use_here": (("sheet", "link-copy-use"),),
+    "use_here": (("sheet", "link-copy-use"),), "join": (("sheet", "link-join"),),
 }
 SHEETS = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "sheet"}))
 PANES = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "pane"}))
 # The one blue button of the whole list is the first of these: the kinds whose button puts the thing right at once, or
-# is the only way on.
-BLUE = {"copied": "use_here", "recover": "recover", "all_out": "use_reset", "link_down": "try_again",
-        "link_version": "update", "signins_end": "renew"}
+# is the only way on. Not `copied`, which has two: the riskier one must not be the one that is lit (SPEC §0A A15).
+BLUE = {"recover": "recover", "all_out": "use_reset", "link_down": "try_again", "link_version": "update",
+        "signins_end": "renew"}
 
 APPS = ("claude_cli", "codex", "claude", "antigravity")           # the design's order of the apps
 COMPANY = {"claude_cli": "anthropic", "claude": "anthropic", "codex": "openai", "antigravity": "google"}
@@ -82,9 +82,7 @@ SHORT_JOB = 5           # a job over this soon is no news: a terminal switch tak
 USE_IT_LEFT = 30        # as the alert has it (alerts.USE_IT_LEFT)
 # Service alerts whose matter the state shows live, as `stuck` and `damaged`: the alert itself stays for days after.
 TOLD_LIVE = ("AccountDeck keeps getting stuck", "AccountDeck found damage in its database")
-# How switch_cli's notice about a terminal switch that worked begins. It makes no item: the card has changed, and that
-# is the report (DESIGN §4.6); with auto-switch there are many a day, and each stays until dismissed.
-TERMINALS_SWITCHED = "Terminals now use "
+LEAVE = ("threshold", "out", "login")       # why a borrowed account has to be left, as cli_policy has it
 NOTICE_LEVELS = {"info": "info", "good": "good", "warning": "warn", "critical": "bad"}
 # On a Linked Mac a link notice stands in this Mac's own list. These are about the Main Mac, so they stand in its list
 # instead, and the last two in both (SPEC §8.6).
@@ -98,8 +96,12 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _list(value):
+    return value if isinstance(value, list) else []
+
+
 def _rows(value):
-    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+    return [row for row in _list(value) if isinstance(row, dict)]
 
 
 def _text(value):
@@ -129,6 +131,7 @@ class _View:
         self.link = _dict(state.get("link"))
         self.role, self.linked = self.link.get("role"), self.link.get("role") == "linked"
         self.connection = _dict(self.link.get("connection"))
+        self.copied = self.connection.get("state") == "copied"      # this data came from another Mac (SPEC §6.11)
         self.silent = self.link.get("remote_actions") is False      # on a Linked Mac: no fresh word from the Main Mac
         self.macs = [mac for mac in _rows(self.link.get("macs")) if _text(mac.get("name"))]
         self.others = [mac for mac in self.macs if mac.get("this") is not True]
@@ -549,8 +552,8 @@ def _itself(view):
     """What is wrong with AccountDeck: each thing once, in its plainest words."""
     watchdog, db = _dict(view.service.get("watchdog")), _dict(view.service.get("db"))
     said = {f"account.{a['id']}" for provider in APPS for a in _refused(view, provider)}
-    if view.linked:
-        said.add("cc.signed_out")           # a Linked Mac that uses no account is its everyday state
+    if view.linked or view.copied:          # everyday on a Linked Mac; on a copied one the item `copied` says it
+        said.add("cc.signed_out")
     if watchdog.get("state") == "braked":
         said.add("service.ticks")
         yield _item("stuck", {"at": _num(_dict(watchdog.get("last")).get("at"))}, actions=[_diagnostics()])
@@ -604,8 +607,8 @@ def _notices(view):
         key, message, level = _text(notice.get("id")), _text(notice.get("message")), _text(notice.get("level"))
         if key is None or message is None or notice.get("sticky") is not True:      # a passing one is the page's toast
             continue
-        if message == view.report.get("summary") or (level == "good" and message.startswith(TERMINALS_SWITCHED)):
-            continue                                     # the report of the same job, or the card, already says it
+        if message == view.report.get("summary"):        # the report of the same job already says it
+            continue
         parts = SENTENCE.fullmatch(message.strip())
         title, rest = parts.groups() if parts else (message.strip(), None)
         yield _item("notice", {"title": title.removesuffix("."), "text": rest, "at": _num(notice.get("at"))},
@@ -664,7 +667,7 @@ def _moves(view):
     there, and joins these only once it can be forgotten."""
     for move in _rows(view.link.get("moves")):
         ref, other = _text(move.get("ref")), view.mac(move.get("to"))
-        forget = "forget" in move["actions"] if isinstance(move.get("actions"), list) else False
+        forget = "forget" in _list(move.get("actions"))
         if (ref is None or move.get("state") != "unknown" or view.me is None or view.mac(move.get("from")) != view.me
                 or (move.get("kind") == "deliver" and not forget)):
             continue
@@ -699,9 +702,8 @@ def _quiet_macs(view):
 
 def _holds(mac, view):
     """The labels of the accounts a Mac holds; its `holds` lists {"account": id, …}, or labels."""
-    rows = mac.get("holds") if isinstance(mac.get("holds"), list) else []
     labels = [view.by_id.get(_text(row.get("account")), {}).get("label") if isinstance(row, dict) else _text(row)
-              for row in rows]
+              for row in _list(mac.get("holds"))]
     return [label for label in labels if label]
 
 
@@ -739,23 +741,25 @@ def _link_news(view):
         if view.connection.get("state") == state and all(notice.get("kind") != kind for notice in notices):
             notices = [*notices, {"kind": kind, "text": view.connection.get("text")}]
     for notice in notices:
-        kind, told, names = _text(notice.get("kind")), _dict(notice.get("args")), notice.get("actions")
+        kind, told = _text(notice.get("kind")), _dict(notice.get("args"))
         if kind is None or (view.linked and kind not in IN_BOTH and view.joined != (kind in OF_THE_MAIN_MAC)):
             continue
         app, account, text = _app(notice.get("provider")), _text(notice.get("account")), _text(notice.get("text"))
         label = _text(told.get("label")) or view.by_id.get(account, {}).get("label")
-        labels = [name for name in told["labels"] if _text(name)] if isinstance(told.get("labels"), list) else []
+        labels = [name for name in _list(told.get("labels")) if _text(name)]
         main = None if view.role == "main" else view.mac(told.get("main")) or view.main
         about = {"provider": app, "account": account,
-                 "actions": [_link_button(name, notice, view) for name in (names if isinstance(names, list) else [])]}
+                 "actions": [_link_button(name, notice, view) for name in _list(notice.get("actions"))]}
         one = _key(app, account or label)                       # there is at most one of a kind for each account
         if kind == "keys_missing":
             # `waiting`: the keychain is locked, so nothing can be read, switched or saved until it is open.
             yield _item("keychain" if told.get("waiting") is True else "link_keys",
                         {"mac": view.mac(told.get("mac")) or view.me, "text": text}, **about)
-        elif kind == "copied":              # with its button, whatever the notice names: only the owner can decide
-            yield _item("copied", {"mac": view.mac(told.get("mac")), "text": text},
-                        actions=[_button("use_here", "sheet", "link-copy-use", "there")])
+        elif kind == "copied":              # with both ways on, whatever the notice names: only the owner can decide
+            yield _item("copied", {"mac": view.mac(told.get("mac")), "text": text,
+                                   "signed_in": [name for name in _list(told.get("signed_in")) if _app(name)]},
+                        actions=[_button("use_here", "sheet", "link-copy-use", "there"),
+                                 _button("join", "sheet", "link-join", "there")])
         elif kind == "relay_lost":
             yield _item("relay_lost", {"main": main, "deleted": told.get("deleted") is True, "text": text}, **about)
         elif kind == "claimed":
@@ -767,8 +771,10 @@ def _link_news(view):
             yield _item("unusable", {"from": giver, "to": taker, "label": label, "text": text}, **about,
                         key=_key("unusable", app, view.ref if view.linked else _ref_of((giver, taker), view)))
         elif kind == "keeping":
+            leave = told.get("leave") if told.get("leave") in LEAVE else None
             yield _item("keeping", {"label": label, "main": main, "reachable": told.get("reachable") is True,
-                                    "why": _text(told.get("why")), "text": text}, key=_key("keeping", one), **about)
+                                    "why": _text(told.get("why")), "leave": leave, "pays": told.get("pays") is True,
+                                    "text": text}, key=_key("keeping", one), **about)
         elif kind == "deliver":
             yield _item("delivery", {"label": label, "main": main, "me": view.me, "text": text},
                         key=_key("delivery", one), **about)
@@ -874,7 +880,7 @@ def build(state, *, now):
     if _dict(link.get("view")).get("this") is False:    # the Main Mac's view on a Linked Mac: its list came in the deck
         return join(state.get("needs"), link, now=now)
     view, sources = _View(state, now), SOURCES
-    if view.connection.get("state") == "copied":        # this data is another Mac's, and so are its moves and its Macs
+    if view.copied:         # the moves and the Macs in it are the business of the Mac it was copied from
         sources = [source for source in SOURCES if source is _link_news or source not in OF_THE_LINK]
     return _listed(_gather(sources, view))
 
