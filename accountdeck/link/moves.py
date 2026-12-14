@@ -979,7 +979,7 @@ class Moves:
         self._may_move(provider, identity, peer=main, move=move and move["id"])
         record = self.vault.get(row["id"])
         if provider == CODEX:
-            if row["credential_state"] == "reauth_required":
+            if row["credential_state"] == "reauth_required" or reason in BY_ITSELF and self._refused(row):
                 raise _Wait(SIGN_IN_FIRST)
             return record
         if record["health"] != "ok":
@@ -1588,7 +1588,7 @@ class Moves:
             self.vault.remove(spare)
         flags, digest = dict(row["flags"]), None
         if provider == CODEX:
-            for part in ("codex_live", "codex_users", "refresh_attempt", "refresh_failures", "error_since"):
+            for part in ("codex_live", "codex_users", "refresh_attempt", "refresh_failures", "error_since", "refused"):
                 flags.pop(part, None)
             self.vault.put(EPOCH + key, {"v": 1, "epoch": epoch})
             self.vault.put_guarded(key, record, "live", codex.identity_key, codex.freshness)
@@ -2008,7 +2008,13 @@ class Moves:
     def _works(self, row):
         """This Mac's own sign-in of the account works, as far as it knows."""
         return row is not None and not is_frozen(row) and row["credential_state"] != "reauth_required" and (
-            row["flags"].get("health", "ok") != "needs_signin")
+            row["flags"].get("health", "ok") != "needs_signin") and not self._refused(row)
+
+    @staticmethod
+    def _refused(row):
+        """The provider refused a look at the Codex sign-in in this Mac's own auth.json although its access token had
+        more than an hour left (accounts.py notes when): it is dead as far as this Mac knows (SPEC §0A A28 point 7)."""
+        return row["provider"] == CODEX and row["flags"].get("refused") is not None
 
     def holdings(self):
         """A Linked Mac: what it holds, as ctl.holdings items (protocol.HOLDING), by its rows. An account whose move is

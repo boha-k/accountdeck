@@ -1422,6 +1422,71 @@ class CodexUnusableTests(TwoMacsTestCase):
         rig.nothing_lost()
 
 
+class RefusedLookTests(TwoMacsTestCase):
+    """§0A A28 point 7: the provider refuses a look at the Codex sign-in in this Mac's own auth.json, which AccountDeck
+    never renews."""
+
+    def lent(self):
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live("codex"), work.identity)
+        rig.authority.refuse(work.identity, "Laptop")
+        return rig, main, laptop, work
+
+    @staticmethod
+    def look(mac, who):
+        """The read of the account that the scheduler makes, now."""
+        mac.engine.accounts.read(mac.account(who, "codex")["id"], active_identity={"codex": who.identity})
+        return [one["health"] for one in mac.link.moves.holdings()]
+
+    def test_with_hours_left_on_its_access_token_it_is_dead_here(self):
+        """Nothing sends it back by itself, and the Laptop's notes say it is dead, until a look works. A sign-in that
+        comes by a move again is judged anew."""
+        rig, main, laptop, work = self.lent()
+        self.assertEqual(self.look(laptop, work), ["needs_signin"])
+        self.assertEqual(rig.give_back(work, reason="idle"), {"waiting": "It needs a new sign-in."})
+        rig.authority.accept(work.identity, "Laptop")
+        self.assertEqual(self.look(laptop, work), ["ok"])
+        rig.authority.refuse(work.identity, "Laptop")
+        self.assertEqual(self.look(laptop, work), ["needs_signin"])
+        rig.authority.accept(work.identity, "Laptop")
+        self.assertIn("move", rig.give_back(work))      # by hand: no look of the Laptop's since
+        rig.run()
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.lend(work, laptop)
+        rig.run()
+        self.assertEqual([one["health"] for one in laptop.link.moves.holdings()], ["ok"])
+        rig.nothing_lost()
+
+    def test_with_an_hour_or_less_left_it_says_nothing(self):
+        """Codex renews that one itself."""
+        for left in (1800, -3600):
+            with self.subTest(left=left):
+                rig, main, laptop, work = self.lent()
+                laptop.skew = laptop.account(work, "codex")["expires_at"] - left - laptop.clock()
+                self.assertEqual(self.look(laptop, work), ["ok"])
+
+    def test_the_main_mac_s_own(self):
+        """The Main Mac names nobody for an account whose sign-in in its own auth.json is refused. Once Codex there has
+        another account, that one's reading is judged as any saved sign-in's."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)
+        rig.run()
+        main.use(work, "codex")
+        rig.authority.refuse(work.identity, "Main")
+        self.look(main, work)
+        ref = protocol.account_ref("codex", work.identity)
+        self.assertEqual([(one["holder"], one["status"]) for one in main.link.moves.accounts_for(laptop.id)
+                          if one["ref"] == ref], [(None, "signin")])
+        main.type_login("codex", "other@example.test")
+        self.look(main, work)
+        self.assertNotIn("refused", main.account(work, "codex")["flags"])
+
+
 class LastCopyTests(TwoMacsTestCase):
     """§0A A27 point 1 (the code review's F2): the `link-out` of a lend or return that wasn't taken goes only once its
     sign-in is back in its row; else what would have been put back is put away first. T6 offers it to the Main Mac

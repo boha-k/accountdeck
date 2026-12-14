@@ -24,7 +24,7 @@ from .core import DeckError, FrozenAccountError, is_frozen, placing_link
 from .platform.facts_mac import remove_work_directory
 from .platform.keychain import KeychainError
 from .providers import CredentialState, OutcomeLog
-from .providers.codex import REFUSED_LOOK, fingerprint, freshness, identity_key, refresh_due, token_state
+from .providers.codex import HOUR, REFUSED_LOOK, fingerprint, freshness, identity_key, refresh_due, token_state
 from .resets import offer as offer_resets_read
 
 HEALTH_MESSAGES = {
@@ -41,7 +41,8 @@ FRESH_MARGIN = 180
 ACTIVE_TOUCH = 3600.0       # how often an active account's `last_active_at` is renewed
 # The flags a usage read owns. It merges only these into the stored flags, so a save or a rename
 # made while the read ran is never overwritten by the read's older copy.
-READ_FLAGS = ("checked", "outcomes", "error_since", "session_expires_at", "refresh_attempt", "refresh_failures")
+READ_FLAGS = ("checked", "outcomes", "error_since", "session_expires_at", "refresh_attempt", "refresh_failures",
+              "refused")
 RENEWAL_UNCLEAR = ("A renewal of this Codex login gave no clear answer, so its refresh token may be used up and is "
                    "not sent again. Sign in again to repair this account.")
 SIGN_IN_FIRST = "Sign in again before switching to this account."
@@ -438,6 +439,13 @@ class AccountService:
         self._record("codex", key, reading.outcomes, now)
         remaining = token_state(profile, now).remaining
         flags["expires_in"] = None if remaining is None else round(remaining)
+        # AccountDeck never renews the login in Codex's own auth.json. A look refused although its access token has more
+        # than an hour left says that sign-in is dead (SPEC §0A A28 point 7), until a look works again; one refused once
+        # the token has run out says nothing, as Codex renews that one itself. Any other account is judged as before.
+        if not active or reading.usage is not None or reading.error is None and reading.meta.get("hollow"):
+            flags.pop("refused", None)
+        elif getattr(reading.error, "kind", None) in REFUSED_LOOK and remaining is not None and remaining > HOUR:
+            flags["refused"] = now
         if active:
             credential = "live"
         elif renewal == "spent":
