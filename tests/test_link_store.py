@@ -2,6 +2,7 @@
 accounts' own, what a database put back can bring back, and the rules LinkStore keeps for every other part of the
 link: a note is accepted once, a move is decided once and goes one way, a take is one commit, and what must go on
 counting after a link has ended does."""
+import base64
 import gzip
 import sqlite3
 import time
@@ -12,7 +13,7 @@ from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 from accountdeck import core
 from accountdeck.core import FrozenAccountError, Store
 from accountdeck.link import protocol
-from accountdeck.link.store import LINK_TABLES, LinkStore
+from accountdeck.link.store import LINK_TABLES, TYPED, LinkStore
 
 MAIN, PRO = "a1" * 16, "b2" * 16
 MOVE, OTHER_MOVE = "c3" * 16, "d4" * 16
@@ -226,8 +227,8 @@ class LinkStoreRuleTests(SyntheticTestCase):
                 link.set_move(MOVE, state)
         self.assertTrue(self.take(OTHER_MOVE))
         self.assertEqual([m["id"] for m in link.moves(open_only=True)], [OTHER_MOVE])
-        self.assertEqual(link.set_account("codex", "acct-1", status="held", epoch=3)["epoch"], 3)
-        self.assertEqual(link.set_account("codex", "acct-1", epoch=2)["epoch"], 3)     # an epoch never goes down
+        row = link.set_account("codex", "acct-1", status="held", holder=PRO, epoch=3)
+        self.assertEqual(link.set_account("codex", "acct-1", status="signin", holder=None, epoch=2), row)    # older news
         account = link.set_account("codex", "acct-1", epoch=protocol.SEQ_MAX, back="own", resume=True, keep=None)
         self.assertEqual((account["epoch"], account["back"]), (protocol.SEQ_MAX, "own"))     # a note's highest one fits
         self.assertIs(account["resume"], True)
@@ -238,8 +239,8 @@ class LinkStoreRuleTests(SyntheticTestCase):
 
     def give(self, move, identity, *states, **known):
         """A move by which this Mac gives `identity` away, taken through `states`."""
-        self.link.add_move(move, **{"kind": "lend", **known}, provider="codex", identity=identity, giver=PRO,
-                           receiver=MAIN, epoch=4, side="giver", state="freezing")
+        self.link.add_move(move, **{"kind": "lend", "receiver": MAIN, **known}, provider="codex", identity=identity,
+                           giver=PRO, epoch=4, side="giver", state="freezing")
         for state in states:
             self.link.set_move(move, state)
 
@@ -248,6 +249,7 @@ class LinkStoreRuleTests(SyntheticTestCase):
         self.give(sent, "acct-2", "sent")
         self.give(freezing, "acct-3")
         link.set_meta(group="0e" * 16, role="linked", mac=PRO, main=MAIN, status="leaving", seq_block=2_000_000)
+        link.set_meta(resume={"codex": "acc_1"}, copied={"mac": "MacBook Pro", "decided": True})
         link.set_account("codex", "acct-1", status="held", holder=PRO, epoch=3)
         link.bump_ledger()
         link.raise_epoch_floor(7)
@@ -255,7 +257,7 @@ class LinkStoreRuleTests(SyntheticTestCase):
         self.assertEqual({move["id"]: (move["state"], move["reason"]) for move in link.moves()},
                          {MOVE: ("declined", "forgotten"), sent: ("forgotten", None), freezing: ("aborted", None)})
         self.assertEqual(link.moves(open_only=True), [])     # an open one would block its account in the next link
-        self.assertEqual(link.all_meta(), {"ledger": 1, "epoch_floor": 7})
+        self.assertEqual(link.all_meta(), {"ledger": 1, "epoch_floor": 7, "resume": {"codex": "acc_1"}})
         self.assertEqual((link.role(), link.peers(removed=True), link.accounts()), ("standalone", [], []))
 
     def test_an_epoch_is_never_given_twice(self):
@@ -269,31 +271,66 @@ class LinkStoreRuleTests(SyntheticTestCase):
                 raise KeyError("crash")
         self.assertEqual((link.epoch_floor(), link.next_epoch()), (9, 10))
 
-    def test_which_sign_ins_this_mac_gave_away(self):
+    def test_which_login_is_a_ghost(self):
         link = self.link
-        link.note_move(MOVE, fingerprint="came")
-        self.give("a7" * 16, "acct-2", "sent", "took", fingerprint="untouched")
-        self.give("b8" * 16, "acct-2", "sent", "took", fingerprint="rebuilt", spent="its spent one")
-        for number, (kind, *states) in enumerate((("lend", "sent", "took"), ("lend", "sent", "forgotten"),
-                                                  ("retire", "retired"), ("lend", "aborted"),
-                                                  ("lend", "sent", "returned"), ("lend", "sent"))):
+        link.note_move(MOVE, fingerprint="came", spent="spent elsewhere")
+        ends = (("lend", "sent", "took"), ("lend", "sent", "forgotten"), ("retire", "retired"), ("lend", "aborted"),
+                ("lend", "sent", "returned"), ("lend", "sent"))
+        for number, (kind, *states) in enumerate(ends):
             move = f"{number:032x}"
-            self.give(move, "acct-2", kind=kind, fingerprint=f"old-{number}")
-            fresh = {**link.move(move), "spent": f"old-{number}", "fingerprint": f"new-{number}"}
+            self.give(move, "acct-2", kind=kind, fingerprint=f"old-{number}", spent=[f"older-{number}"])
+            fresh = {**link.move(move), "spent": [f"older-{number}", f"old-{number}"], "fingerprint": f"new-{number}"}
             link.note_move(move, spent=f"old-{number}")      # it is sealed fresh
+            link.note_move(move, spent=[f"old-{number}"])
             self.assertEqual((link.note_move(move, fingerprint=f"new-{number}"), link.move(move)), (fresh, fresh))
             for state in states:
                 link.set_move(move, state)
-        # Not those of a give that came to nothing: that sign-in is this Mac's own again.
-        self.assertEqual(link.given("codex", "acct-2"), {"untouched", "rebuilt", "its spent one"} | {
-            f"{age}-{n}" for age in ("old", "new") for n in (0, 1, 2, 5)})
+        # A give that came to nothing leaves the sign-in here, but what it had used up before is used up.
+        known = {f"{age}-{n}" for n in range(len(ends)) for age in ("older", "old", "new")} - {"new-3", "new-4"}
+        self.assertEqual(link.given("codex", "acct-2"), known)
+        self.assertEqual({link.ghost_of("codex", fingerprint) for fingerprint in known}, {"acct-2"})
+        for not_one in ("new-3", "new-4", "old", "came", "spent elsewhere"):
+            self.assertIsNone(link.ghost_of("codex", not_one))
+        self.assertIsNone(link.ghost_of("claude_cli", "old-0"))
         self.assertFalse(link.taken("came"))                 # not decided yet
         link.set_move(MOVE, "took")
         self.assertEqual((link.taken("came"), link.taken("new-0")), (True, False))
-        self.assertEqual(link.given("codex", "acct-1"), set())          # this Mac took that one
         for move in (MOVE, "0a" * 16):                       # a decided move stays as it was decided
             with self.assertRaises(ValueError):
                 link.note_move(move, fingerprint="other")
+
+    def test_what_may_wait_beside_an_open_move(self):
+        link, (delivery, typed, other) = self.link, (f"{n:032x}" for n in range(3))
+        self.give(delivery, "acct-1", kind="deliver")        # a new sign-in made here meanwhile (§6.5)
+        self.give(typed, "acct-1", kind="retire", reason=TYPED)      # a login typed by hand that Codex leaves (§6.14)
+        for kind in ("lend", "return", "retire", "deliver"):         # not even a second delivery
+            with self.subTest(kind), self.assertRaises(ValueError):
+                self.give(other, "acct-1", kind=kind)
+        self.assertEqual([link.open_move("codex", "acct-1")["id"], *(m["id"] for m in link.waiting("codex", "acct-1"))],
+                         [MOVE, delivery, typed])
+        with self.assertRaises(ValueError):                  # it doesn't overtake the other one
+            link.set_move(delivery, "sent")
+        link.set_move(MOVE, "declined")
+        self.assertIsNone(link.open_move("codex", "acct-1"))
+        link.set_move(delivery, "sent")
+        self.assertEqual(link.open_move("codex", "acct-1")["id"], delivery)
+        link.set_move(typed, "retired")
+        self.assertEqual(link.waiting("codex", "acct-1"), [])
+
+    def test_a_note_brings_only_so_many_moves(self):
+        """Each id is a row for DECIDED_DAYS, so a note with more is dropped whole."""
+        key = base64.b64encode(b"k" * 32).decode()
+        note = {**protocol.base(mac=MAIN, name="Mac Studio", app="2.4.0"), "pv_range": [1, 1], "hello": "0d" * 16,
+                "hello_echo": None, "floor": 7, "echo": {"ctl": 7, "deck": 0}, "otk": {"id": "0f" * 8, "pub": key},
+                "presence": {"watching": True, "idle_s": 1.5}, "answers": [], "holdings": [], "moves": [
+                    {"id": f"{number:032x}", "kind": "lend", "provider": "codex", "identity": "acct-1", "main_id": None,
+                     "epoch": 3, "swap_for": None, "fingerprint": None, "otk": "0e" * 8, "sealed": key}
+                    for number in range(protocol.MOVES_MAX)]}
+        self.assertIs(protocol.check("ctl", note), note)
+        note["moves"].append({**note["moves"][0], "id": "ff" * 16})
+        with self.assertRaises(protocol.ProtocolError) as caught:
+            protocol.check("ctl", note)
+        self.assertEqual((caught.exception.path, caught.exception.code), ("payload.moves", "payload"))
 
     def test_a_sign_in_put_away_is_never_sent(self):
         link, retire = self.link, "e5" * 16
@@ -304,6 +341,10 @@ class LinkStoreRuleTests(SyntheticTestCase):
         self.give("f6" * 16, "acct-2")
         with self.assertRaises(ValueError):                  # only a retire ends so: a lend would have kept its copy
             link.set_move("f6" * 16, "retired")
+        itself = "0b" * 16                                   # Add on the Main Mac, of an account that is elsewhere
+        self.give(itself, "acct-4", kind="deliver", receiver=PRO)
+        with self.assertRaises(ValueError):
+            link.set_move(itself, "sent")
         with self.assertRaises(ValueError):                  # and no other Mac can ask for one
             link.add_move("a7" * 16, kind="retire", provider="codex", identity="acct-3", giver=MAIN, receiver=PRO,
                           epoch=4, side="receiver", state="taking")

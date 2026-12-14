@@ -12,7 +12,9 @@ What each column holds:
   steps taken, which tell a data folder put back from a copy, §6.11), epoch_floor (the highest epoch known, §6.1) and
   seq_block (the highest note number that may be used, §4.3). The first two stay when a link ends. On a Linked Mac deck
   {"heard", "payload"}, the last one, and merge {"state", "outcomes"} (§7.4). left {"why", "main", "at"}: what a Mac
-  that is not linked any more still says about it.
+  that is not linked any more still says about it. copied {"mac", "at", "hw", "cleaned", "live", "decided"}: this data
+  folder came from another Mac, and the owner has not decided yet (§6.11); resume {<app>: <account id>}: the sign-ins
+  that go back into Claude Code and Codex after they decided. It outlives the link too.
 - link_peers: each Mac this one exchanges notes with (on the Main Mac every Linked Mac, on a Linked Mac the Main
   Mac). x25519 and ed25519 are 32-byte public keys; removed marks Remove This Mac or Unlink (the row stays as a
   tombstone, so its id is never used again); seq_in {"ctl", "deck", "welcome", "join": highest seq accepted}; seq_echo
@@ -26,9 +28,10 @@ What each column holds:
   (§6.4). Holder and epoch change only when a move closes or in a step without one, never while a move is open: the
   ledger item is worked out from them (keyring.py).
 - link_moves: every move this Mac took part in; side is this Mac's. reason is a protocol.MOVE_REASONS code;
-  fingerprint the carried sign-in's provider fingerprint and spent that of the one which sealing fresh used up (§6.3;
-  never a token); otk the receiver key id used; swap_for, on a lend, the account it replaces. A closed move is kept
-  DECIDED_DAYS: a move id is decided once.
+  fingerprint the carried sign-in's provider fingerprint, and spent a JSON list of those that were used up before it:
+  the one which sealing fresh renewed and the record's older generations (§6.1 rule 3; never a token); otk the receiver
+  key id used; swap_for, on a lend, the account it replaces. A closed move is kept DECIDED_DAYS: a move id is decided
+  once.
 """
 from __future__ import annotations
 
@@ -68,6 +71,19 @@ _MOVE_COLUMNS = ("id", "kind", "provider", "identity", "main_id", "giver", "rece
                  "reason", "fingerprint", "spent", "otk", "swap_for", "created", "updated", "closed")
 _HISTORY = ("snapshots", "readings", "refills", "generations", "alerts")    # what Store.remove deletes with an account
 _DAY = 86400.0
+# Two kinds of move may stay in `freezing` beside the account's open one, because neither touches the account's record
+# here (§6.1): a delivery that waits for it, and the retire of a login typed by hand for an account that is elsewhere.
+TYPED = "held_elsewhere"                        # the reason such a retire has from the start, and no other one
+_WAITS = f"(state='freezing' AND (kind='deliver' OR kind='retire' AND reason IS '{TYPED}'))"
+
+
+def _spent(value):
+    """`spent` as a list of fingerprints: one, several or none were given."""
+    return [value] if isinstance(value, str) else list(value or ())
+
+
+def _move(row):
+    return {**dict(row), "spent": json.loads(row["spent"]) if row["spent"] else []}
 
 
 def _peer(row):
@@ -290,8 +306,9 @@ class LinkStore:
         return _link_account(rows[0]) if rows else None
 
     def set_account(self, provider, identity, **fields):
-        """Writes an account's link row, made on first write (which needs `status`); returns the row. The epoch never
-        goes down: a lower one is ignored, since a later move always carries a higher one (§6.1)."""
+        """Writes an account's link row, made on first write (which needs `status`); returns the row. A write with an
+        epoch below the row's changes nothing at all, neither the holder nor the status: something newer has been
+        decided about the account since (§3.1)."""
         if provider not in protocol.LINK_PROVIDERS or not isinstance(identity, str) or not identity:
             raise ValueError("Only Claude Code and Codex accounts have link rows.")
         if not set(fields) <= _ACCOUNT_SETTABLE:
@@ -311,9 +328,7 @@ class LinkStore:
                 names = ("provider", "identity", *fields, "updated")
                 self._write("INSERT INTO link_accounts(" + ", ".join(names) + ") VALUES(" + ", ".join("?" * len(names))
                             + ")", (provider, identity, *fields.values(), self.clock()))
-            else:
-                if "epoch" in fields:
-                    fields["epoch"] = max(fields["epoch"], known["epoch"])
+            elif fields.get("epoch", known["epoch"]) >= known["epoch"]:
                 self._write("UPDATE link_accounts SET " + "".join(name + "=?, " for name in fields) + "updated=? "
                             "WHERE provider=? AND identity=?", (*fields.values(), self.clock(), provider, identity))
             return self.account(provider, identity)
@@ -348,25 +363,44 @@ class LinkStore:
             clauses.append("(giver=? OR receiver=?)")
             params += [peer, peer]
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        return [dict(row) for row in self._rows(
+        return [_move(row) for row in self._rows(
             "SELECT " + ", ".join(_MOVE_COLUMNS) + " FROM link_moves" + where + " ORDER BY created, rowid", params)]
 
     def move(self, move_id):
         rows = self._rows("SELECT " + ", ".join(_MOVE_COLUMNS) + " FROM link_moves WHERE id=?", (move_id,))
-        return dict(rows[0]) if rows else None
+        return _move(rows[0]) if rows else None
+
+    def _open_moves(self, provider, identity, waits):
+        return [_move(row) for row in self._rows(
+            "SELECT " + ", ".join(_MOVE_COLUMNS) + " FROM link_moves WHERE provider=? AND identity=? AND closed IS NULL "
+            f"AND {'' if waits else 'NOT '}{_WAITS} ORDER BY created, rowid", (provider, identity))]
 
     def open_move(self, provider, identity):
-        """The account's open move, or None: there is never more than one (§6.1)."""
-        rows = self._rows("SELECT " + ", ".join(_MOVE_COLUMNS) + " FROM link_moves WHERE provider=? AND identity=? "
-                          "AND closed IS NULL", (provider, identity))
-        return dict(rows[0]) if rows else None
+        """The account's open move, or None: there is never more than one (§6.1). One that only waits beside it
+        (`waiting`) doesn't count."""
+        return next(iter(self._open_moves(provider, identity, False)), None)
+
+    def waiting(self, provider, identity):
+        """The account's moves in `freezing` that may stand beside its open one: a delivery (§6.5), and the retire of a
+        login typed by hand (§6.14). At most one of each."""
+        return self._open_moves(provider, identity, True)
+
+    def ghost_of(self, provider, fingerprint):
+        """The identity of the account whose sign-in this Mac gave away, used up or put away with this fingerprint, or
+        None: such a login found in Claude Code is an old one that a session wrote back, and not a new sign-in (§6.1
+        rule 3). What a give used up counts however it ended. The login that a usable account's own record has is never
+        a ghost, as when the same sign-in came back; that is for the caller to see, who can read the vault."""
+        rows = self._rows("SELECT identity FROM link_moves WHERE side='giver' AND provider=? AND (fingerprint=? AND "
+                          "state IN ('sent', 'took', 'forgotten', 'retired') OR instr(spent, ?)) "
+                          "ORDER BY created DESC, rowid DESC LIMIT 1", (provider, fingerprint, json.dumps(fingerprint)))
+        return rows[0]["identity"] if rows else None
 
     def given(self, provider, identity):
-        """The fingerprints of this account's sign-ins that this Mac gave away, used up by sealing fresh, or put away:
-        one of these found live in Claude Code is a ghost, not a new sign-in (§6.1 rule 3)."""
-        rows = self._rows("SELECT fingerprint, spent FROM link_moves WHERE provider=? AND identity=? AND side='giver' "
-                          "AND state IN ('sent', 'took', 'forgotten', 'retired')", (provider, identity))
-        return {fingerprint for row in rows for fingerprint in row if fingerprint}
+        """The fingerprints that `ghost_of` knows of this account."""
+        moves = [move for move in self.moves() if move["side"] == "giver"
+                 and (move["provider"], move["identity"]) == (provider, identity)]
+        gone = {move["fingerprint"] for move in moves if move["state"] in ("sent", "took", "forgotten", "retired")}
+        return gone.union(*(move["spent"] for move in moves)) - {None}
 
     def taken(self, fingerprint):
         """True when a move this Mac took carried the sign-in with this fingerprint (§6.5 R1)."""
@@ -376,7 +410,9 @@ class LinkStore:
     def add_move(self, move_id, *, kind, provider, identity, giver, receiver, epoch, side, state, main_id=None,
                  reason=None, fingerprint=None, spent=None, otk=None, swap_for=None):
         """Writes a new move in its first state; False, changing nothing, when the id is known: a move is decided once
-        (§6.1). Refuses a second open move of one account. A `kind` of protocol.LOCAL_KINDS is this Mac's alone."""
+        (§6.1). Refuses a second open move of one account, but for one that may wait beside it (`waiting`): a delivery,
+        and a retire whose reason is TYPED. A `kind` of protocol.LOCAL_KINDS is this Mac's alone. `spent`: one
+        fingerprint or a list."""
         if protocol.HEX32.fullmatch(move_id or "") is None:
             raise ValueError("A move id is 32 hex digits.")
         if kind not in protocol.MOVE_KINDS + protocol.LOCAL_KINDS or provider not in protocol.LINK_PROVIDERS or (
@@ -388,27 +424,35 @@ class LinkStore:
         with self.transaction():
             if self.move(move_id) is not None:
                 return False
-            if state in protocol.OPEN_STATES and self.open_move(provider, identity) is not None:
+            if state == "freezing" and (kind == "deliver" or kind == "retire" and reason == TYPED):
+                beside = [move for move in self.waiting(provider, identity) if move["kind"] == kind]
+            else:
+                beside = state in protocol.OPEN_STATES and self.open_move(provider, identity)
+            if beside:
                 raise ValueError("That account already has an open move.")
+            spent = _spent(spent)
             self._write("INSERT INTO link_moves(" + ", ".join(_MOVE_COLUMNS) + ") VALUES("
                         + ", ".join("?" * len(_MOVE_COLUMNS)) + ")",
                         (move_id, kind, provider, identity, main_id, giver, receiver, epoch, side, state, reason,
-                         fingerprint, spent, otk, swap_for, now, now, None if state in protocol.OPEN_STATES else now))
+                         fingerprint, json.dumps(spent) if spent else None, otk, swap_for, now, now,
+                         None if state in protocol.OPEN_STATES else now))
             return True
 
     def note_move(self, move_id, *, fingerprint=None, spent=None, otk=None):
-        """Writes what becomes known of an open move on its way: the sign-in that sealing fresh made and the one it used
-        up (§6.3), the key it is sealed to. Nothing else changes, not even `updated`, which says how long the move has
-        been in its state. Returns the move."""
-        fields = {"fingerprint": fingerprint, "spent": spent, "otk": otk}
-        fields = {name: value for name, value in fields.items() if value is not None}
+        """Writes what becomes known of an open move on its way: the sign-in that sealing fresh made (§6.3), the key it
+        is sealed to, and in `spent` (one or a list) what was used up, beside what is there already. Nothing else
+        changes, not even `updated`, which says how long the move has been in its state. Returns the move."""
         with self.transaction():
             move = self.move(move_id)
             if move is None or move["closed"] is not None:
                 raise ValueError("No such open move")
+            fields = {"fingerprint": fingerprint, "otk": otk,
+                      "spent": list(dict.fromkeys([*move["spent"], *_spent(spent)])) if spent else None}
+            fields = {name: value for name, value in fields.items() if value is not None}
             if fields:
                 self._write("UPDATE link_moves SET " + ", ".join(name + "=?" for name in fields) + " WHERE id=?",
-                            (*fields.values(), move_id))
+                            (*(json.dumps(value) if name == "spent" else value for name, value in fields.items()),
+                             move_id))
             return {**move, **fields}
 
     def set_move(self, move_id, state, *, reason=None):
@@ -420,31 +464,39 @@ class LinkStore:
             move = self.move(move_id)
             if move is None:
                 raise ValueError("No such move")
-            # A retire is never sent, and nothing else ends "retired".
-            never = "sent" if move["kind"] in protocol.LOCAL_KINDS else "retired"
-            if state == never or state not in protocol.NEXT_STATES.get((move["side"], move["state"]), ()):
+            # A retire is never sent, nor is the Main Mac's delivery to itself, and only a retire ends "retired".
+            local = move["kind"] in protocol.LOCAL_KINDS
+            if state == "sent" and (local or move["giver"] == move["receiver"]) or state == "retired" and not local or (
+                    state not in protocol.NEXT_STATES.get((move["side"], move["state"]), ())):
                 raise ValueError(f"A {move['side']}'s {move['kind']} cannot go from {move['state']!r} to {state!r}.")
+            if state == "sent" and self.open_move(move["provider"], move["identity"]) not in (None, move):
+                raise ValueError("That account already has an open move.")      # a delivery that waited beside it
             now = self.clock()
             self._write("UPDATE link_moves SET state=?, reason=COALESCE(?, reason), updated=?, closed=? WHERE id=?",
                         (state, reason, now, now if state in protocol.CLOSED_STATES else None, move_id))
             return self.move(move_id)
 
+    def old_moves(self, now):
+        """The ids of the closed moves older than DECIDED_DAYS. What the vault still has of one goes first."""
+        return [row["id"] for row in self._rows("SELECT id FROM link_moves WHERE closed < ?",
+                                                (now - protocol.DECIDED_DAYS * _DAY,))]
+
     def prune_moves(self, now=None):
-        """Deletes closed moves older than DECIDED_DAYS; returns how many."""
+        """Deletes the moves that `old_moves` names; returns how many."""
         now = self.clock() if now is None else now
-        return self._write("DELETE FROM link_moves WHERE closed IS NOT NULL AND closed < ?",
-                           (now - protocol.DECIDED_DAYS * _DAY,)).rowcount
+        return self._write("DELETE FROM link_moves WHERE closed < ?", (now - protocol.DECIDED_DAYS * _DAY,)).rowcount
 
     # ---- leaving ----
     def forget_link(self):
         """The link's tables go, in one commit (§6.8 U6 and X4): Keyring.forget calls this at the right moment. What
-        stays: link_meta's `ledger` and `epoch_floor`, which go on in the next link (§3.4), and the moves, for
-        DECIDED_DAYS. A move still open is closed, so that it can't block its account in a later link: one that was
-        sent is forgotten, a take that stored nothing is declined, a give that sent nothing is undone."""
+        stays: link_meta's `ledger` and `epoch_floor`, which go on in the next link (§3.4), `resume`, which is carried
+        out after it, and the moves, for DECIDED_DAYS. A move still open is closed, so that it can't block its account
+        in a later link: one that was sent is forgotten, a take that stored nothing is declined, a give that sent
+        nothing is undone."""
         with self.transaction():
             for move in self.moves(open_only=True):
                 state = {"sent": "forgotten", "taking": "declined", "freezing": "aborted"}[move["state"]]
                 self.set_move(move["id"], state, reason="forgotten" if state == "declined" else None)
-            self._write("DELETE FROM link_meta WHERE k NOT IN ('ledger', 'epoch_floor')")
+            self._write("DELETE FROM link_meta WHERE k NOT IN ('ledger', 'epoch_floor', 'resume')")
             for table in ("link_peers", "link_accounts"):
                 self._write(f"DELETE FROM {table}")

@@ -45,17 +45,18 @@ STATUSES = ("active", "unlinking", "leaving")
 # The apps whose sign-ins move; Claude Desktop and Antigravity stay on each Mac.
 LINK_PROVIDERS = ("claude_cli", "codex")
 # link_accounts.status, as stored (§3.1): held by the holder named; lent out by the Main Mac; held by nobody (Sign In
-# Again); kept by a Mac that was unlinked; a Linked Mac's own sign-in which the Main Mac has none of; one of its own
-# that its owner has not been asked about yet; one that was put away (§6.14).
-ACCOUNT_STATUSES = ("held", "lent", "signin", "kept", "adopted", "unmerged", "retired")
+# Again); kept by a Mac that was unlinked; named by two Macs at once, so that every copy was put away (§6.11); a Linked
+# Mac's own sign-in which the Main Mac has none of; one of its own that its owner has not been asked about yet; one that
+# was put away (§6.14).
+ACCOUNT_STATUSES = ("held", "lent", "signin", "kept", "conflict", "adopted", "unmerged", "retired")
 # The same as a note tells it. "moving" (a move of it is open) and "unknown" (one without an answer for UNKNOWN_AFTER)
 # are worked out from the open move and never stored, so nothing has to be put back when a move comes to nothing.
-DECK_STATUSES = ("held", "lent", "moving", "unknown", "signin", "kept", "adopted")      # ctl.accounts and the deck
+DECK_STATUSES = ("held", "lent", "moving", "unknown", "signin", "kept", "conflict", "adopted")   # ctl.accounts, deck
 HOLDING_STATUSES = ("held", "adopted", "kept")                                          # ctl.holdings
 MAC_KINDS = ("laptop", "desktop")               # the picture of a Mac in the picker; None: not known
 CARRIER_KINDS = ("relay", "folder", "memory")
 META_KEYS = ("group", "role", "mac", "name", "main", "carrier", "status", "ledger", "seq_block", "epoch_floor",
-             "created", "deck", "merge", "left")
+             "created", "deck", "merge", "left", "copied", "resume")
 
 # ---- moves (§6.1, §6.2) ----
 MOVE_KINDS = ("lend", "return", "deliver")      # what a note may carry
@@ -91,12 +92,19 @@ AWAKE_FOR = 600.0                # a Linked Mac not heard for this long gets dec
 OFFLINE_HOT, OFFLINE_AFTER = 60.0, 660.0         # nothing fresh for this long, while watched and otherwise: offline
 ACTION_WAIT = 5.0                # how long a Linked Mac's POST waits for a remote action's result...
 QUERY_WAIT = 8.0                 # ... and for a query's
-REQUEST_TTL = 60.0               # a request leaves the Linked Mac's ctl and state
+REQUEST_TTL = 60.0               # a request leaves the Linked Mac's ctl and state...
+RECENT = 60.0                    # ... and a ctl is recent when it echoes one sent to its sender this lately (§6.11)
+REQUEST_TTL_FOLDER, RECENT_FOLDER = 600.0, 600.0     # both over a shared folder, which takes longer (§5.4)
 REQUEST_MEMORY = 600.0           # the Main Mac remembers a request id this long and never runs it twice (§5.3)
 UNKNOWN_AFTER = 120.0            # a move without an answer shows as unknown
 FORGET_AFTER = 86400.0           # Forget This Move is offered on a move unknown this long (§6.9)
 RETURN_RETRY, RETURN_RETRY_MAX = 600.0, 3600.0   # an automatic return that was declined: 10, 20, 40, 60 min (§6.2)
 PROVEN_FOR = 60.0                # a switch doesn't renew a sign-in that was renewed this recently (§6.3 R7)
+MOVE_TIMEOUT = 30.0              # a renewal inside a move waits this long for the provider's answer (§6.1)...
+MOVE_RETRIES = (5.0, 15.0, 40.0)     # ... and asks again this long after a 5xx answer, never after silence
+NO_ANSWER_PAUSE = 600.0          # after a move without an answer this Mac starts none of Claude Code by itself (§6.1)
+DECIDE_WITHIN = 120.0            # a receiver that can't decide an offer says "busy" after this long (§6.3 R1)
+UNREADABLE_TRIES = 3             # moves in a row that the receiver couldn't open; then as after "busy" (§6.2)
 BACKOFF_FIRST, BACKOFF_MAX = 2.0, 300.0          # after carrier errors, doubling; Retry-After wins
 RETRY_AFTER_MAX = 3600.0         # the longest Retry-After that is followed (§4.10)
 BUDGET = 20_000                  # carrier requests per Mac per UTC day before slow polling (§4.13)
@@ -128,15 +136,19 @@ INVITE_TTL = 900.0               # an invite is good for 15 minutes and one join
 CODE_TRIES = 5                   # wrong codes before the invite is burned
 MAX_LINKED = 8                   # Linked Macs per Main Mac
 MAX_OTKS = 4                     # one-time receive keys a Mac keeps
+MOVES_MAX = 16                   # moves of one Mac on their way to another; each id is a row kept for DECIDED_DAYS
+ADOPTED_ROWS_MAX = 32            # accounts a Linked Mac's own sign-ins may add on the Main Mac (§7.4)
 SEQ_BLOCK = 1_000_000            # note sequence numbers reserved at a time (§4.3)
 # No honest Mac says more, so a note that does is dropped (§4.3), and one hostile note can't use up this Mac's numbers:
 # no number above SEQ_MAX (the database can't keep much higher ones), and no echo further than ECHO_STEP_MAX above this
 # Mac's own note counter. EPOCH_STEP_MAX is the Main Mac's alone, for what its Linked Macs send: no floor and no epoch
 # further than this above its own epoch_floor. A Linked Mac believes its Main Mac: if that one's floor was ever pushed
-# up, a limit here would cut this Mac off for good.
+# up, a limit here would cut this Mac off for good. For the same reason the first ctl of a new Linked Mac, which may
+# come from a link with a high floor, is believed up to FLOOR_FIRST_MAX.
 SEQ_MAX = 1 << 62
 ECHO_STEP_MAX = 1 << 32
 EPOCH_STEP_MAX = 1 << 20
+FLOOR_FIRST_MAX = 1 << 61
 DECIDED_DAYS = 400               # closed moves are kept this long: the "decided" set (§3.1)
 RETIRED_DAYS = 7                 # a sign-in that was put away is kept this long (§6.14)
 RETURN_MINUTES = (10, 240)       # the setting link_return_minutes
@@ -225,24 +237,29 @@ READING = {"main_id": "str", "at": "num", "usage": "dict?", "credential": "dict?
 REQUEST = {"id": "hex16", "action": "str", "body": "dict"}
 RESULT = {"id": "hex16", "ok": "bool", "body": "dict?", "error": "str?", "code": "str?"}
 RECALL = {"main_id": "str", "provider": LINK_PROVIDERS, "identity": "str", "at": "num"}
-# Every ctl carries what is still open (latest-wins snapshots, §1): the lists that only one direction or one moment
-# uses may be missing, which means empty.
-CTL = {**BASE, "pv_range": "range", "hello": "hex32", "hello_echo": "hex32?", "floor": "int", "echo": ECHO, "otk": OTK,
-       "presence": PRESENCE, "kind?": MAC_KINDS + (None,), "needs?": "int", "review?": "bool", "moves": [MOVE],
+# Every ctl carries what is still open (latest-wins snapshots, §1): what only one direction or one moment uses may be
+# missing, which means empty. `deck_seq` (from the Main Mac): the number of the newest deck it sent this Mac, by which a
+# Linked Mac knows whether the one it has is the current one (§6.11).
+CTL = {**BASE, "pv_range": "range", "hello": "hex32", "hello_echo": "hex32?", "floor": "int", "echo": ECHO,
+       "deck_seq?": "int", "otk": OTK, "presence": PRESENCE, "kind?": MAC_KINDS + (None,), "needs?": "int",
+       "review?": "bool", "moves": [MOVE],
        "answers": [ANSWER], "accounts?": [ACCOUNT_STATE], "holdings": [HOLDING], "readings?": [READING],
        "requests?": [REQUEST], "results?": [RESULT], "recall?": [RECALL], "removed?": "bool", "unlinked?": "bool"}
 
 # The deck (§5.1): what a Linked Mac's merge relies on is checked here; each raw account's own fields are the
 # engine's (`_raw_account`) and the merged state is checked by contract.validate_state.
+# `dead`: the Mac that has the account says its sign-in no longer works. `there` (a Mac): whether it can be reached,
+# null while the Main Mac can't tell yet. Where either is missing nothing is known, and no sign-in is thrown away or
+# sent because of it (§6.14).
 ACCOUNT_LINK = {"ref": "hex16", "holder": "hex32?", "status": DECK_STATUSES, "epoch": "int", "sure": "bool?",
-                "keep": "bool", "recall": "num?", "returns_at": "num?", "lend_block": "str?"}
+                "dead?": "bool", "keep": "bool", "recall": "num?", "returns_at": "num?", "lend_block": "str?"}
 # `link` is there exactly for the apps whose sign-ins move (`check` sees to it). Antigravity's accounts are inside its
 # provider block.
 DECK_ACCOUNT = {"id": "str", "provider": ("claude", *LINK_PROVIDERS), "label": "str", "claude_ref?": "hex16",
                 "link?": ACCOUNT_LINK}
 DECK_HOLD = {"account": "str", "provider": LINK_PROVIDERS, "in_use": "bool", "kept": "bool"}
 DECK_MAC = {"mac": "hex32", "name": "str", "role": PEER_ROLES, "kind": MAC_KINDS + (None,), "app": "str?",
-            "heard": "num?", "holds": [DECK_HOLD]}
+            "heard": "num?", "there?": "bool?", "holds": [DECK_HOLD]}
 LEND = {"pick": "str?", "why": "str?"}
 DECK = {**BASE, "rev": "int", "at": "num", "main": {"mac": "hex32", "name": "str", "kind": MAC_KINDS + (None,)},
         "ready": "bool", "settings": "dict", "accounts": [DECK_ACCOUNT],
@@ -284,6 +301,8 @@ def check(slot, payload):
     else:
         shape = CTL if slot == "ctl" else DECK
     _check(payload, shape, "payload")
+    if slot == "ctl" and len(payload["moves"]) > MOVES_MAX:
+        raise ProtocolError(f"more than {MOVES_MAX} moves at once", "payload.moves")
     if slot == "deck":
         for index, account in enumerate(payload["accounts"]):
             if ("link" in account) != (account["provider"] in LINK_PROVIDERS):
