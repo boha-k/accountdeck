@@ -2167,6 +2167,8 @@ class Moves:
                     raise
                 except (DeckError, OSError, sqlite3.Error) as exc:       # Claude Code's locks, say: each pass tries again
                     diagnostics.log("link.undo_waits", lvl="warning", code=getattr(exc, "code", None))
+        from . import restore                   # here, not at the top: restore.py reads this module's names
+        restore.vault_only(self)
         self.started = True
         if not self._settled():
             self.service.raise_ledger()
@@ -2176,8 +2178,9 @@ class Moves:
         `data` "restored", and its docstring says what each row asks for. The database's `ledger` is raised last, so a
         crash makes the next start do it all again; after a link's end that last step is Keyring.forget(store).
         {"away": [labels put away], "signin": [labels that ask for a sign-in]}, for the event, the alert and the
-        notice."""
-        raise NotImplementedError("Moves.restore: P3")
+        notice. It is built in link/restore.py, beside the moves (reports/P3.md, "For the lead" 19)."""
+        from . import restore                   # here, not at the top: restore.py reads this module's names
+        return restore.restore(self, standing)
 
     # ---- deliver (§6.5) ----
     @contextmanager
