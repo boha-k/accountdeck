@@ -18,6 +18,9 @@ It only reads, with the service up or down, and never shows a secret, an email o
   version is the one the service remembers: the service runs `agy --version` once for each installed binary when the
   user looks or acts (AgyService.check_version), never for this report, which says "not checked yet" until then.
   The report run by hand shows no version.
+- the link with other Macs: its rows in the database and whether its two Keychain items are there. The service also
+  knows what is in them, and asks the relay or the shared folder whether it answers. The relay's address is never
+  shown, only which of the two it is.
 Only `launchctl print`/`print-disabled` and `security` run, through procs. Nothing is written or downloaded.
 
 `watch` is the Claude Code compatibility watch on top of the report (`Engine._doctor_cycle`).
@@ -41,6 +44,7 @@ import urllib.request
 
 from . import BUILD, __version__, activity, alerts, build_text, cli_auto, cli_policy, config, core, diagnostics, procs
 from .config import SETTINGS_SCHEMA, Settings, safe_mode
+from .link import protocol
 from .link.store import LinkStore
 from .platform import autostart_mac as agent, credstore, keychain as keychains
 from .providers.claude_cli import SHARED_KEYS
@@ -68,12 +72,16 @@ PINNED = re.compile(r"cpython-(\d+\.\d+\.\d+)")
 OPEN_APP = "Open AccountDeck 2 from Applications."
 REOPEN = "Choose Quit in the AccountDeck 2 menu bar menu, then open it from Applications."
 REINSTALL = "Run install.sh again from the AccountDeck 2 package."
-START_AT_LOGIN = "Turn on Open at login in Settings → Menu Bar & Login."
+START_AT_LOGIN = "Turn on “Open at login” in Settings › General."
+AUTO_SWITCH = "Turn on “Switch terminals automatically” in Settings › Auto-Switch."
 UPDATE = "Update AccountDeck 2; until then check that terminal switches still work."
 DAMAGED = "Quit and reopen AccountDeck 2: at its start it replaces a damaged database with its newest good backup."
+UNLOCK = "Unlock the keychain, or choose Allow when macOS asks."
 NOTIFICATION_SETTINGS = "Allow AccountDeck 2 in System Settings › Notifications, or reinstall if macOS rejected this copy."
 STALL_WORDS = {"tick": "its tick loop has not finished a tick for 30 seconds",
                "claude_cli_reads": "no terminal account was read successfully for 20 minutes"}
+CARRIERS = {"relay": "The relay", "folder": "The shared folder"}
+MOVE_OLD = 3600.0                       # a sign-in that left over an hour ago and that no Mac has confirmed yet
 
 
 def _check(key, level, text, action=None):
@@ -137,8 +145,9 @@ class _View:
                     self.store, self.store_error = None, type(exc).__name__
         self.config, self.config_problem = _claude_config(paths)
         self._terminals = None
+        self.link = None if self.store is None else LinkStore(self.store)
         try:
-            self.link_meta = {} if self.store is None else LinkStore(self.store).all_meta()
+            self.link_meta = {} if self.link is None else self.link.all_meta()
         except (sqlite3.Error, ValueError):     # a database that 2.4 has not opened yet has no tables for it
             self.link_meta = {}
 
@@ -609,13 +618,20 @@ def _takeover(v, rows, active):
     count = f"{len(ready)} account{' could' if len(ready) == 1 else 's could'} take over now"
     if ready:
         count += ": " + ", ".join(diagnostics.redact_text(row["label"]) for row in ready[:5]) + (f" and {len(ready) - 5} more" if len(ready) > 5 else "")
+    lent = v.role() == "linked" and (current is None or _borrowed(v, active))
+    if lent:                                # this Mac's own accounts don't follow a borrowed one: the Main Mac picks
+        count = f"the next account comes from {_main_mac(v)}"
     if not settings["cli_autoswitch"]:
-        return _check("accounts.autoswitch", "warn", f"{who}; auto-switch is off; {count}.", "Turn on Auto-switch in the Claude Code section.")
+        return _check("accounts.autoswitch", "warn", f"{who}; auto-switch is off; {count}.", AUTO_SWITCH)
     if v.body is None:
         return _check("accounts.autoswitch", "warn", f"{who}; auto-switch cannot act while the service is down; {count}.", OPEN_APP)
     if paused:                              # it can name an account: masked like the labels
         return _check("accounts.autoswitch", "warn", f"{who}; auto-switch is paused: {diagnostics.redact_text(str(paused))}; {count}.",
                       "It resumes by itself once that clears.")
+    if lent:
+        return _check("accounts.autoswitch", "ok", f"{who}; {count}.")
+    if v.role() == "copied" and not any(row["owner"] == "v2" for row in rows):
+        return _check("accounts.autoswitch", "ok", f"{who}: the ones that came from another Mac are off here.")
     if not ready:
         why = "; ".join(f"{diagnostics.redact_text(row['label'])}: {row['skip']}" for row in result["next_up"] if row["skip"]
                         and row["label"] != current)[:300]
@@ -624,6 +640,159 @@ def _takeover(v, rows, active):
     if current is None:
         return _check("accounts.autoswitch", "warn", f"{who}; auto-switch is on; {count}.", "Switch terminals to a saved account in AccountDeck.")
     return _check("accounts.autoswitch", "ok", f"{who}; auto-switch is on; {count}.")
+
+
+# ---- linked Macs (SPEC §7.1) ----
+
+def _link(v):
+    """The link with other Macs; nothing on a Mac that is not linked. Only `link.keys` and `link.moves` can fail: the
+    Needs-you list says both in its own words (needs._itself). The rest of what can be wrong is not this Mac's fault, or
+    passes by itself."""
+    role = v.role()
+    if role == "standalone":
+        return
+    keys = _link_keys(v, role)
+    yield keys
+    if role == "copied":                    # the rest of its link is the other Mac's
+        return
+    state, peers = v.engine.link.state(v.now) if v.engine is not None else {}, v.link.peers()
+    if keys["level"] != "fail":             # without its keys this Mac sends and asks nothing
+        if v.engine is not None and v.engine.link.keyring is not None:
+            yield _link_ledger(v)
+        yield _link_carrier(v, state, peers)
+        if state.get("slowed_until"):
+            yield _check("link.budget", "warn", "This Mac has used up its share of the relay's daily limit, so updates are "
+                         "slower until the next day (UTC).", "Nothing to do: what you do still goes through at once.")
+        elif v.engine is not None and (v.link_meta.get("carrier") or {}).get("kind") == "relay":
+            yield _check("link.budget", "ok", "This Mac is within its share of the relay's daily limit.")
+    yield _link_peers(v, role, peers)
+    yield _link_moves(v, peers)
+    yield _link_versions(state, peers)
+
+
+def _mac(name):
+    """A Mac's name as the report shows it: the owner may have given it an email address."""
+    return diagnostics.redact_text(name) if isinstance(name, str) and name else "another Mac"
+
+
+def _main_mac(v):
+    return next((_mac(peer["name"]) for peer in v.link.peers() if peer["role"] == "main"), "the Main Mac")
+
+
+def _borrowed(v, identity):
+    """True when this terminal account came to this Mac by a move and goes back to the Main Mac."""
+    row = v.link.account("claude_cli", identity)
+    return row is not None and row["status"] == "held"
+
+
+def _link_keys(v, role):
+    """Whether this Mac can speak in its link at all."""
+    from .link.keyring import LEDGER_SERVICE, NEWER, SERVICE, NewerItem      # it needs cryptography, which has a check of its own
+    if role == "copied":
+        return _check("link.keys", "fail", f"This AccountDeck was copied from {_mac(v.link_meta['copied'].get('mac'))}. "
+                      "Its sign-ins work on one Mac at a time.", "Open AccountDeck and choose Use Them Here… or Link to a Main Mac….")
+    missing = _check("link.keys", "fail", "This Mac's link keys are missing. Its accounts keep working.",
+                     "Set up linking again in Settings › Macs.")
+    waiting = _check("link.keys", "fail", "The keychain can't be read, and this Mac's link keys are in it.", UNLOCK)
+    keyring, there = v.engine.link.keyring if v.engine is not None else None, {}
+    try:
+        if v.paths.mode == "live" or v.keychain is not None:
+            account = keychains.vault_account(v.paths.data_dir)
+            there = {service: keychains.attributes(service, account, keychain=v.keychain, timeout=KEYCHAIN_TIMEOUT) is not None
+                     for service in (SERVICE, LEDGER_SERVICE)}
+        doc, ledger = (keyring.load(), keyring.load_ledger()) if keyring is not None else (None, None)
+    except NewerItem:
+        return _check("link.keys", "fail", NEWER)
+    except keychains.KeychainError:
+        return waiting
+    if there.get(SERVICE) is False or keyring is not None and (
+            doc is None or (doc.mac, doc.group) != (v.link_meta.get("mac"), v.link_meta.get("group"))):
+        return missing
+    if there.get(LEDGER_SERVICE) is False or keyring is not None and ledger is None:
+        return _check("link.keys", "warn", "The keychain has lost its note of which Mac has which account.",
+                      "Quit AccountDeck and open it again: it writes a new one.")
+    if keyring is None and not there:
+        return _check("link.keys", "ok", "The keychain has not been looked at from here.")
+    return _check("link.keys", "ok", "This Mac's link keys are in the keychain" + (
+        ", and they are the ones of this link." if keyring is not None else " (not read)."))
+
+
+def _link_ledger(v):
+    """Whether the keychain knows every step the database took (Keyring.settled)."""
+    if v.engine.link.keyring.settled(v.link):
+        return _check("link.ledger", "ok", "The keychain remembers every account that moved.")
+    return _check("link.ledger", "warn", "The keychain has not noted the last move yet. Until it has, this Mac sends nothing "
+                  "to the others.", UNLOCK)
+
+
+def _link_carrier(v, state, peers):
+    """What passes the sealed notes: whether it answers, and when the last one came."""
+    name = CARRIERS.get((v.link_meta.get("carrier") or {}).get("kind"), "What passes the notes")
+    heard = max((peer["heard"] for peer in peers if peer["heard"] is not None), default=None)
+    last = "no note has come yet" if heard is None else f"the last note came {age_text(max(0.0, v.now - heard))} ago"
+    if v.engine is None:
+        return _check("link.carrier", "ok", f"{name} was not asked from here; {last}.")
+    if (state.get("connection") or {}).get("state") == "relay_lost":
+        return _check("link.carrier", "warn", f"{name} doesn't know this link any more; {last}.", "Open Settings › Macs in AccountDeck.")
+    carrier = v.engine.link.carrier
+    if carrier is None:
+        return _check("link.carrier", "warn", f"AccountDeck has no connection to {name[:1].lower()}{name[1:]} now; {last}.",
+                      "It tries again by itself.")
+    found = carrier.health()
+    if found["ok"]:
+        return _check("link.carrier", "ok", f"{name} answers, in {found['ms']} ms; {last}.")
+    return _check("link.carrier", "warn", f"{name} doesn't answer ({found['detail']}); {last}.",
+                  "Check that the folder is there. AccountDeck keeps trying." if carrier.kind == "folder"
+                  else "Check the internet connection. AccountDeck keeps trying.")
+
+
+def _link_peers(v, role, peers):
+    """When each other Mac was last heard. A Linked Mac may sleep for weeks: that is news only while it has an account."""
+    if not peers:
+        return _check("link.peers", "ok", "No Mac is linked to this one now.")
+    held = Counter(row["holder"] for row in v.link.accounts())
+    limit = protocol.ALERT_HOLDER_UNHEARD if role == "main" else protocol.ALERT_MAIN_UNHEARD
+    quiet = [peer for peer in peers if (role == "linked" or held[peer["mac"]])
+             and v.now - (peer["added"] if peer["heard"] is None else peer["heard"]) >= limit]
+    said = "; ".join(f"{_mac(peer['name'])} " + ("has not been heard yet" if peer["heard"] is None else
+                                                 f"was last heard {age_text(max(0.0, v.now - peer['heard']))} ago")
+                     + (f" and holds {held[peer['mac']]} account{'' if held[peer['mac']] == 1 else 's'}"
+                        if peer in quiet and role == "main" else "")
+                     for peer in quiet or peers)
+    if not quiet:
+        return _check("link.peers", "ok", f"{said}.")
+    return _check("link.peers", "warn", f"{said}.", "If that Mac is lost, remove it in Settings › Macs." if role == "main"
+                  else f"Look whether {_main_mac(v)} is on and AccountDeck runs there.")
+
+
+def _link_moves(v, peers):
+    """Sign-ins that left this Mac and that the other one has not confirmed: until it does, neither uses them."""
+    sent = [move for move in v.link.moves(open_only=True) if move["state"] == "sent"]
+    old = [move for move in sent if v.now - move["updated"] >= MOVE_OLD]
+    if not old:
+        return _check("link.moves", "ok", "No account waits for another Mac's answer." if not sent
+                      else f"{len(sent)} account{' is' if len(sent) == 1 else 's are'} on the way to another Mac.")
+    names = {peer["mac"]: _mac(peer["name"]) for peer in peers}
+    macs = ", ".join(dict.fromkeys(names.get(move["receiver"], "another Mac") for move in old))
+    age = v.now - min(move["updated"] for move in old)
+    text = (f"1 account sent to {macs} {age_text(age)} ago is not confirmed yet, so neither Mac uses it." if len(old) == 1 else
+            f"{len(old)} accounts sent to {macs}, the first {age_text(age)} ago, are not confirmed yet, so no Mac uses them.")
+    if age < protocol.FORGET_AFTER:
+        return _check("link.moves", "warn", text, f"Open AccountDeck on {macs}. The Macs settle it as soon as they reach each other.")
+    return _check("link.moves", "fail", text, "If that Mac won't come back, choose Forget This Move… in AccountDeck.")
+
+
+def _link_versions(state, peers):
+    """Whether the Macs understand each other. A note that this build can't even open only the service has seen."""
+    unread = {mac.get("name") for mac in state.get("macs") or () if mac.get("state") == "update_needed"}
+    apart = [peer for peer in peers if peer["name"] in unread or protocol.common_version(
+        (protocol.PV_MIN, protocol.PV_MAX), (peer["pv_min"], peer["pv_max"])) is None]
+    said = ", ".join(f"{_mac(peer['name'])} {diagnostics.redact_text(str(peer['app'] or '?'))}" for peer in apart or peers)
+    if apart:
+        return _check("link.versions", "warn", f"AccountDeck {__version__} here can't talk to the one on: {said}.",
+                      "Update AccountDeck on the Mac that has the older one.")
+    return _check("link.versions", "ok", f"AccountDeck {__version__} here understands the one on: {said}." if peers
+                  else "There is no other Mac whose AccountDeck has to fit this one.")
 
 
 def _machine(v):
@@ -804,7 +973,7 @@ def _limit_resets(v):
         if auto.get("stopped"):           # reset_auto.py stopped itself: only the user starts it again
             return [_check("resets.held", "warn", text + " Automatic limit resets stopped themselves: the last one did "
                            "not refill its account.",
-                           "Turn “Use a limit reset when every terminal account is out” off and on in Settings.")]
+                           "Turn “Use a limit reset when every terminal account is out” off and on in Settings › Auto-Switch.")]
         waits = [name for key, name in (("cli_autoswitch", "auto-switch"), ("claude_resets", "reading Claude's limit resets"))
                  if v.store.setting(key, True) is False]
         text += (f" Automatic limit resets are on but do nothing while {' and '.join(waits)} {'are' if len(waits) > 1 else 'is'} off."
@@ -813,7 +982,7 @@ def _limit_resets(v):
 
 
 SECTIONS = (("service", _service), ("runtime", _runtime), ("db", _database), ("cc", _claude_code), ("accounts", _accounts),
-            ("agy", _antigravity), ("resets", _limit_resets), ("machine", _machine))
+            ("agy", _antigravity), ("resets", _limit_resets), ("link", _link), ("machine", _machine))
 
 
 def run(paths, *, engine=None, keychain=None):
@@ -883,7 +1052,7 @@ def compat_step(memory, version, failing, running):
 
 def watch(engine, report):
     """Runs after each report (`Engine._doctor_cycle`). Claude Code updates itself almost daily: a new version is one
-    log line, and a critical alert only when what AccountDeck relies on no longer matches. It only reads the disk
+    log line, and an alert only when what AccountDeck relies on no longer matches. It only reads the disk
     (`claude_code_version`); nothing is downloaded or run."""
     version, _linked, running = claude_code_version(engine.paths)
     before = engine.store.setting(COMPAT_KEY)

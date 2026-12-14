@@ -552,6 +552,7 @@ def _itself(view):
     """What is wrong with AccountDeck: each thing once, in its plainest words."""
     watchdog, db = _dict(view.service.get("watchdog")), _dict(view.service.get("db"))
     said = {f"account.{a['id']}" for provider in APPS for a in _refused(view, provider)}
+    said |= {"link.keys", "link.moves"}     # the link's own items say them, and sooner than the next report
     if view.linked or view.copied:          # everyday on a Linked Mac; on a copied one the item `copied` says it
         said.add("cc.signed_out")
     if watchdog.get("state") == "braked":
