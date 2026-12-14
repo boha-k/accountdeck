@@ -1275,8 +1275,8 @@ class RigLink(LinkService):
                 return True
             if standing.data == "restored":
                 self.moves.restore(standing)
-            elif standing.data == "ahead":
-                self.keyring.record(self.store)
+            elif standing.data == "ahead":         # as the service: the item, then the barrier (§0A A27 point 2)
+                self.raise_ledger()
             self.role = self.store.role()
             if standing.data != "none":
                 leaving = self.store.meta("status") == "leaving"

@@ -98,9 +98,10 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
             said = next((held for held in link.said.get(holder, ()) if (held["provider"], held["identity"]) == (
                 row["provider"], row["identity"])), None) if holder not in (None, me) else None
             # Whether its sign-in works, as the Mac that has it says (§4.5 `holdings`; `dead`, §5.1); a Codex row has
-            # no `health` of its own, so it says what its credential says.
+            # no `health` of its own, so it says what its credential says. A refused look is no word on the sign-in:
+            # it travels as `link.refused`, and the row shows it as any failed reading (§0A A29 point 1).
             if said is not None and said.get("health"):
-                one["health"] = said["health"]
+                one["health"] = "needs_signin" if said["health"] == "needs_signin" else "ok"
             elif account["provider"] == "codex":
                 one["health"] = "needs_signin" if one["credential"].get("state") == "reauth_required" else "ok"
             reading = link.reading(account["id"]) if holder not in (None, me) else None
@@ -191,11 +192,11 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
     block = "accept" if waits and brought.get("mac") != to else cli_policy.lend_block(account, now, held=held)
     return {"ref": ref, "holder": holder, "status": status, "epoch": epoch,
             "sure": None if move is not None else link.sure(holder, mac), "dead": link.dead(ref), "keep": keep,
-            "recall": recall, "returns_at": _returns_at(link, provider, identity, holder, me, keep, recall),
-            "lend_block": block, "brought": brought, "claimed": claimed.get(ref)}
+            "recall": recall, "returns_at": returns_at(link, provider, identity, holder, me, keep, recall),
+            "lend_block": block, "brought": brought, "claimed": claimed.get(ref), "refused": link.refused(ref)}
 
 
-def _returns_at(link, provider, identity, holder, me, keep, recall):
+def returns_at(link, provider, identity, holder, me, keep, recall):
     """When an account a Linked Mac borrows goes back while no session uses it (§6.4), as its newest holdings say."""
     if holder in (None, me) or keep or recall is not None:
         return None
@@ -237,15 +238,82 @@ def _macs(link, me):
     return macs[:protocol.MACS_MAX]
 
 
-def merge_deck(raw: dict, deck: dict | None, link) -> dict:
+def merge_deck(raw: dict, deck: dict | None, link, *, now=None) -> dict:
     """A Linked Mac's own raw state, before enrich_state, with the accounts of the latest deck it has no usable row of
     (None before the first one): each `remote` true, `active` and `switchable` false. A row this Mac holds stays and
     takes the deck's label and order; frozen rows with a link row are left out. Everything else is this Mac's own:
-    nothing of the Main Mac's alerts, events, job or report is in it. `link` is the LinkService."""
-    raise NotImplementedError("deck.merge_deck: P4")
+    nothing of the Main Mac's alerts, events, job or report is in it. `link` is the LinkService; `now` the raw state's.
+    The ids are as state_ids says."""
+    if deck is None:
+        return raw
+    now, rows = link.engine.clock() if now is None else now, {row["id"]: row for row in link.engine.store.accounts()}
+    mine = {}
+    for account in raw["accounts"]:
+        row = rows.get(account["id"])
+        if row is not None and account["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row):
+            mine[protocol.account_ref(row["provider"], row["identity"])] = account
+    merged, used = [], set()
+    for theirs in deck.get("accounts") or ():
+        ref = (theirs.get("link") or {}).get("ref")
+        if theirs["provider"] not in protocol.LINK_PROVIDERS or ref is None:
+            continue                            # Claude Desktop and Antigravity stay on each Mac
+        account = mine.get(ref)
+        if account is not None:                 # its readings here are fresher
+            used.add(account["id"])
+            merged.append({**account, "label": theirs["label"], "sort_order": theirs.get("sort_order",
+                                                                                         account["sort_order"])})
+            continue
+        account = _with_now(theirs, now)        # only shown here: never in use here, nothing to do with it but look
+        account.update(active=False, switchable=False)
+        if account["credential"].get("state") == "live":
+            account["credential"]["state"] = "fresh"
+        merged.append(account)
+    return {**raw, "accounts": merged + [account for account in raw["accounts"] if account["id"] not in used]}
 
 
-def main_raw(engine, deck: dict, now: float) -> dict:
+def state_ids(engine, deck):
+    """{the deck's id of a Claude Code or Codex account: its id in this Linked Mac's own state} (merge_deck): this
+    Mac's usable row's where it has one, else the deck's."""
+    mine = {protocol.account_ref(row["provider"], row["identity"]): row["id"] for row in engine.store.accounts()
+            if row["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row)}
+    return {one["id"]: mine.get((one.get("link") or {}).get("ref"), one["id"]) for one in (deck or {}).get("accounts") or ()
+            if one.get("provider") in protocol.LINK_PROVIDERS and (one.get("link") or {}).get("ref") is not None}
+
+
+def main_raw(engine, deck: dict, now: float, *, own=None) -> dict:
     """The raw state of the Main Mac's view on a Linked Mac (§5.2): the deck's accounts, all `remote`, its providers,
-    jobs, alerts, events and needs, with this Mac's service, clock and settings."""
-    raise NotImplementedError("deck.main_raw: P4")
+    jobs, alerts, events and needs, with this Mac's service, clock and settings. `own`: this Mac's own finished state
+    of the same moment (Engine.snapshot)."""
+    own = own if own is not None else engine.snapshot()
+    providers = copy.deepcopy(deck["providers"])
+    providers["claude_cli"]["enrollment"] = copy.deepcopy(own["providers"]["claude_cli"].get("enrollment"))
+    ours = [banner for banner in own["banners"] if banner["kind"] in ("demo", "safe_mode")
+            or banner["kind"].startswith("link_")]
+    login = own.get("login")
+    return {"app": "accountdeck2", "version": own["version"], "rev": own["rev"], "mode": own["mode"],
+            "safe_mode": own["safe_mode"], "ready": bool(deck.get("ready")), "read_only": False,
+            "settings": copy.deepcopy(own["settings"]), "providers": providers,
+            "accounts": [_with_now(account, now) for account in deck.get("accounts") or ()],
+            "pending": copy.deepcopy(deck.get("pending")), "report": copy.deepcopy(deck.get("report")),
+            "login": login if (login or {}).get("provider") == "codex" else None,
+            "recovery": copy.deepcopy(deck.get("recovery") or {}), "notices": [],
+            "alerts": [{key: value for key, value in alert.items() if key != "for"} for alert in deck.get("alerts") or ()],
+            "banners": [*copy.deepcopy(ours), *(banner for banner in copy.deepcopy(deck.get("banners") or ())
+                                                if banner.get("kind") in DECK_BANNERS)],
+            "setup": {}, "sessions": [], "cwd": "", "events": copy.deepcopy(deck.get("events") or []),
+            "last_manifest": None, "platform": copy.deepcopy(own["platform"]),
+            "needs": copy.deepcopy(deck.get("needs") or {"count": 0, "items": []})}
+
+
+def _with_now(account, now):
+    """A deck's account as this Mac's raw state has it: times counted from this Mac's "now" again (§5.1 Times), and
+    without what only the link reads."""
+    one = {key: copy.deepcopy(value) for key, value in account.items() if key not in ("link", "claude_ref")}
+    credential = dict(one.get("credential") or {})
+    expires_at, session_at = credential.pop("expires_at", None), credential.pop("session_expires_at", None)
+    credential["expires_in"] = None if expires_at is None else expires_at - now
+    credential["session_expires_in_days"] = None if session_at is None else (session_at - now) / 86400
+    one["credential"] = credential
+    if one["provider"] == "codex":
+        one.pop("health", None)                 # the deck's word for `dead` (§5.1); a Codex row has none of its own
+    return one

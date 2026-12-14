@@ -15,6 +15,7 @@ before enrich on a Linked Mac, and `deck.main_raw` for the Main Mac's view there
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import os
 import socket
@@ -24,12 +25,12 @@ import time
 import zlib
 from pathlib import Path
 
-from .. import __version__, core, diagnostics
+from .. import __version__, cli_policy, core, diagnostics
 from ..config import LOCAL_SETTINGS, SafetyViolation, safe_mode
 from ..core import DeckError, is_frozen
 from ..platform import idle, keychain
 from ..platform.keychain import KeychainError
-from . import crypto, deck as deck_module, keyring as keyring_module, protocol, words
+from . import crypto, deck as deck_module, keyring as keyring_module, merge as merge_module, protocol, words
 from .carrier import CarrierError, FolderCarrier
 from .keyring import Keyring, NewerItem, NoteCounter, came_along
 from .moves import Moves
@@ -55,6 +56,7 @@ BROUGHT_FLAG = "brought"
 # The link thread (§4.10, §5.4). A stopping service waits this long for its threads; one that is held up by a folder's
 # read or a keychain dialog ends with the process. How many dropped reasons `dropped` keeps, for the tests and doctor.
 STOP_WAIT = 10.0
+DELIVER_NOTICE = 10.0                   # a delivery open this long is shown (§8.1 `deliver`)
 DROPPED_KEPT = 100
 DECK_KEEP_EVERY = 60.0              # a Linked Mac stores the deck it shows at most this often (link_meta `deck`, §3.1)
 # Whether core.full_sync takes the database's ledger number (§0A A27 point 3, P1). Before it does, the stamp reads as
@@ -98,7 +100,8 @@ def standalone_state(name, *, return_minutes, auto_borrow, accept_new, ref=None,
             "connection": {"state": "off", "text": words.NOT_LINKED, "level": "info", "heard_at": None,
                            "carrier": None},
             "deck": None, "remote_actions": False, "poll_ms": protocol.POLL_MS, "macs": [], "moves": [],
-            "requests": [], "setup": {"state": "off", "carrier": None, "carrier_text": None, "address": None},
+            "requests": [], "setup": {"state": "off", "carrier": None, "carrier_text": None, "address": None,
+                                      "put_away": None},
             "invite": None, "join": join, "merge": None, "lend": None, "notice": [], "return_minutes": return_minutes,
             "auto_borrow": auto_borrow, "accept_new": accept_new, "slowed_until": None}
 
@@ -171,7 +174,7 @@ class LinkService:
         self.deck = self.deck_number = self.deck_seq = self.deck_heard = None
         self._deck_kept = None
         self.unlinked = False               # from U5 on every ctl says so (§6.8)
-        self.watching_until = 0.0           # a Linked Mac watches until then (§5.4)
+        self.watching_until = self.watch_since = 0.0        # a Linked Mac watches until then, since then (§5.4)
         self.needs = 0                      # this Mac's own count of what needs the owner, as its last state had it
         self.dropped = []                   # why notes were dropped, the newest DROPPED_KEPT
         self.budget_day, self.budget_used, self.slowed_until = None, 0, None      # §4.13
@@ -222,8 +225,8 @@ class LinkService:
             return
         if standing.data == "restored":        # whatever its `status` says: a folder put back is put right first
             self.told = self._moves_step("restore", standing)
-        elif standing.data == "ahead":
-            self.keyring.record(self.store)
+        elif standing.data == "ahead":         # the item, then the barrier: no note before both (§0A A27 point 2)
+            self.raise_ledger()
         meta = self.store.all_meta()
         if standing.keys == "none" and standing.data == "none" and standing.doc is not None:
             self.keyring.delete()               # a set-up, a join or an ending cut short; the ledger item stays
@@ -357,39 +360,519 @@ class LinkService:
         """The `link` block of /api/state (§8.1). `connection.heard_at`: on a Linked Mac, when the Main Mac was last
         heard; on the Main Mac, the newest note from any Linked Mac (None before the first). `macs[].holds` lists what
         a Linked Mac holds and is empty for the Main Mac, whose rows say it themselves. `main`: for the Main Mac's
-        view on a Linked Mac (§5.2); only which Mac it is about and the ids of accounts held here differ then."""
-        prefs = self.engine.prefs
-        return standalone_state(self.name(), kind=idle.mac_kind(), return_minutes=prefs.get("link_return_minutes"),
-                                auto_borrow=prefs.get("link_auto_borrow"), accept_new=prefs.get("link_accept_new"))
+        view on a Linked Mac (§5.2); only which Mac it is about and the ids of accounts held here differ then, and
+        `main_view` sees to both. An id in the block is one of this Mac's own state."""
+        prefs, role = self.engine.prefs, self._shown()
+        mac, left, views = self.store.meta("mac"), self.store.meta("left"), self.pairing.view(now)
+        # This Mac's ref, null until its own first link action: never the one a copy came with, nor one of a link
+        # that has ended, but while a join runs and until the notice of a removal goes (§8.1).
+        mine = role != "standalone" or views["join"] is not None or isinstance(left, dict) and left.get("why") == "removed"
+        ref = protocol.short_ref("mac", mac) if mac and mine and not self.copied else None
+        block = standalone_state(self.name(), kind=idle.mac_kind(), ref=ref, join=views["join"],
+                                 return_minutes=prefs.get("link_return_minutes"),
+                                 auto_borrow=prefs.get("link_auto_borrow"), accept_new=prefs.get("link_accept_new"))
+        if role == "standalone" or ref is None:
+            self._alone(block, now)
+            return block
+        carrier = self.store.meta("carrier") or {}
+        kind = carrier.get("kind") if carrier.get("kind") in CARRIER_KINDS else "relay"
+        state, heard_at = self._connection(role, now)
+        block.update(role=role, poll_ms=protocol.POLL_MS_LINKED if role == "linked" else protocol.POLL_MS,
+                     view={"ref": ref, "name": self.name(), "this": True, "role": role},
+                     invite=views["invite"] if role == "main" else None,
+                     slowed_until=self.slowed_until if self._slowed() else None,
+                     setup={"state": "unlinking" if role == "linked" and self.store.meta("status") == "unlinking"
+                            else role, "carrier": kind, "carrier_text": words.CARRIER[kind],
+                            "address": str(carrier.get("url") or carrier.get("path") or words.CARRIER[kind]),
+                            "put_away": self._put_away() if role == "linked" else None})
+        if role == "main":
+            self._main_block(block, now, kind, state, heard_at)
+        else:
+            self._linked_block(block, now, kind, state, heard_at)
+        block["moves"] = self._move_rows(block, now)
+        block["notice"] = self._notices(block, role, now)
+        return block
+
+    def _put_away(self):
+        """How many sign-ins put away when this Mac was linked come back at Unlink (U4, §6.8; `link.setup.put_away`), as
+        Moves.coming_back() counts them; None until it does."""
+        count = self.moves_say("coming_back", None)
+        return count if type(count) is int and count >= 0 else None
+
+    def _shown(self):
+        """The role the state shows: while the start waits for the keychain, the one the database names."""
+        if self.ready or self.copied:
+            return self.role
+        role = self.store.role()
+        return role if role in protocol.PEER_ROLES else "standalone"
+
+    def _alone(self, block, now):
+        """A Mac that isn't linked: one copied from another Mac until its owner decides, one its Main Mac removed until
+        the notice goes, or one on its own (§8.1)."""
+        meta, name = self.store.all_meta(), self.name()
+        left = meta.get("left") if isinstance(meta.get("left"), dict) else {}
+        if self.copied:
+            copied = meta.get("copied") if isinstance(meta.get("copied"), dict) else {}
+            live = copied.get("live") if isinstance(copied.get("live"), dict) else {}
+            signed_in = [app for app in protocol.LINK_PROVIDERS if not isinstance(live.get(app), dict)
+                         or live[app].get("state") == "stays"]
+            other = copied.get("mac") if isinstance(copied.get("mac"), str) else None
+            block["connection"] = _connection_block("copied", words.connection(
+                "copied", role="standalone", copied_from=other), None, None)
+            block["notice"] = [words.notice("copied", role="standalone", me=name, now=now, mac=other,
+                                            signed_in=signed_in)]
+        elif left.get("why") == "removed":
+            main = left.get("main") if isinstance(left.get("main"), str) and left.get("main") else words.THE_MAIN
+            block["connection"] = _connection_block("removed", words.connection("removed", role="standalone", main=main),
+                                                    None, None)
+            block["notice"] = [words.notice("removed", role="standalone", me=name, now=now, main=main)]
+
+    def _connection(self, role, now):
+        """(connection.state, heard_at) of a linked Mac, the first that fits (§8.1)."""
+        up, peers = self._uptime(), self.store.peers()
+        if role == "main":
+            heard_at = max((peer["heard"] for peer in peers if peer["heard"] is not None), default=None)
+        else:
+            main = self.store.peer(self.store.meta("main") or "")
+            heard_at = main["heard"] if main is not None else None
+        if self.keys_missing or self.locked is not None or self.newer:
+            return "keys_missing", heard_at
+        if self.last_error in ("auth", "gone"):
+            return "relay_lost", heard_at
+        failed = self.failing is not None and up - self.failing >= protocol.OFFLINE_HOT
+        if role == "main":
+            if not self.answered:
+                return ("connecting" if up - self.started_at <= protocol.OFFLINE_HOT else "offline"), heard_at
+            if failed:
+                return "offline", heard_at
+        else:
+            mac = self.store.meta("main")
+            peer = self.store.peer(mac or "")
+            if peer is not None and protocol.common_version((protocol.PV_MIN, protocol.PV_MAX),
+                                                            (peer["pv_min"], peer["pv_max"])) is None:
+                return "update_needed", heard_at
+            if mac not in self.greeted:
+                return ("connecting" if up - self.started_at <= protocol.OFFLINE_HOT and not failed
+                        else "offline"), heard_at
+            heard = self.heard.get(mac)
+            hot = self._watching(up) and up - self.watch_since >= protocol.OFFLINE_HOT
+            if failed or heard is None or up - heard > (protocol.OFFLINE_HOT if hot else protocol.OFFLINE_AFTER):
+                return "offline", heard_at
+        return ("slowed" if self._slowed() else "ok"), heard_at
+
+    def _main_block(self, block, now, kind, state, heard_at):
+        peers, me = self.store.peers(), self.store.meta("mac")
+        block["connection"] = _connection_block(state, words.connection(
+            state, role="main", carrier=kind, macs=[peer["name"] for peer in peers], waiting=self.locked is not None),
+            heard_at, kind)
+        in_use = self.mac_in_use()
+        block["macs"] = [_mac_entry(me, self.name(), "main", this=True, kind=idle.mac_kind(), version=__version__,
+                                    state="ok", heard_at=None, now=now, in_use=in_use == me)]
+        for peer in peers:
+            mac, info = peer["mac"], peer["info"]
+            gap = protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), (peer["pv_min"], peer["pv_max"])) is None
+            unusable = sorted(app for app in (info.get("unusable") or {}) if app in protocol.LINK_PROVIDERS)
+            holds = []
+            for one in self.said.get(mac, ()):     # what it has from here, as this Mac's link rows have it
+                known = self.store.account(one["provider"], one["identity"])
+                row = self.engine.store.find(one["provider"], one["identity"]) if known is not None else None
+                if row is not None and known["holder"] == mac:
+                    holds.append({"account": row["id"], "provider": one["provider"],
+                                  "in_use": (one.get("idle_s") or 0) < 1, "kept": bool(one.get("keep"))})
+            block["macs"].append(_mac_entry(
+                mac, peer["name"], "linked", this=False, kind=info.get("kind") if info.get("kind") in protocol.MAC_KINDS
+                else None, version=peer["app"], state="update_needed" if gap else "offline" if self.there(mac) is False
+                else "ok", heard_at=peer["heard"], now=now, in_use=in_use == mac,
+                needs=info.get("needs") if isinstance(info.get("needs"), int) and info.get("needs") >= 0 else None,
+                holds=holds, unusable=unusable, review=bool(info.get("review")),
+                actions=["remove", *(["lend_again"] if unusable else [])]))
+
+    def _linked_block(self, block, now, kind, state, heard_at):
+        deck, main = self.deck if isinstance(self.deck, dict) else None, self.store.meta("main")
+        peer = self.store.peer(main or "")
+        name = peer["name"] if peer is not None else words.THE_MAIN
+        block["connection"] = _connection_block(state, words.connection(
+            state, role="linked", carrier=kind, main=name, heard=None if heard_at is None else max(0.0, now - heard_at),
+            waiting=self.locked is not None, carrier_failed=self.failing is not None), heard_at, kind)
+        said = (deck or {}).get("main") or {}
+        main_kind = said.get("kind") if said.get("kind") in protocol.MAC_KINDS else (
+            (peer or {}).get("info", {}).get("kind") if (peer or {}).get("info", {}).get("kind") in protocol.MAC_KINDS
+            else None)
+        labels = {one["id"]: one["label"] for one in (deck or {}).get("accounts") or ()}
+        providers = (deck or {}).get("providers") or {}
+        block["main"] = {"name": name, "ref": protocol.short_ref("mac", main), "kind": main_kind, "providers": {
+            app: {"active_label": labels.get((providers.get(app) or {}).get("active")),
+                  "switching": bool((providers.get(app) or {}).get("switching"))} for app in protocol.LINK_PROVIDERS}}
+        block["deck"] = None if deck is None or self.deck_heard is None else {
+            "at": self.deck_heard, "age_text": words.deck_age(max(0.0, now - self.deck_heard))}
+        block["remote_actions"] = state in ("ok", "slowed") and self.fresh(main)
+        if deck is not None:
+            block["accept_new"] = bool(deck.get("accept_new"))
+        block["macs"] = self._linked_macs(deck, main, name, main_kind, peer, state, now)
+        block["merge"] = self._merge(deck, main)
+        block["lend"] = None if deck is None else self._lend(deck, name, block["remote_actions"],
+                                                             self._must_update(state))
+
+    def _merge(self, deck, main):
+        """`link.merge` (§7.4, §8.1): how far the merge plan is (link_meta `merge`), its rows as merge.rows works them out
+        against the newest deck, and how many accounts that deck has. `waiting` until the first fresh deck, then
+        `ready` (K1). None when no plan is open."""
+        plan = self.store.meta("merge")
+        if not isinstance(plan, dict) or plan.get("state") not in ("waiting", "ready", "running", "done"):
+            return None
+        state = "ready" if plan["state"] == "waiting" and deck is not None and self.fresh(main) else plan["state"]
+        rows = []
+        if deck is not None and state != "waiting":
+            try:
+                rows = merge_module.rows(self, deck)
+            except NotImplementedError:             # P3's, still to come: the plan shows no row until then
+                rows = []
+        counts = None if deck is None else {app: sum(one.get("provider") == app for one in deck.get("accounts") or ())
+                                            for app in protocol.LINK_PROVIDERS}
+        return {"state": "waiting" if counts is None else state, "rows": rows, "deck": counts}
+
+    def _linked_macs(self, deck, main, name, main_kind, peer, state, now):
+        """The Macs as a Linked Mac lists them (§8.1): from the deck, this Mac's own entry from itself."""
+        me, said = self.store.meta("mac"), {one["mac"]: one for one in (deck or {}).get("macs") or ()}
+        in_use = (deck or {}).get("in_use")
+        order = [mac for mac in said if mac != main] if deck is not None else []
+        if me not in order:
+            order.append(me)
+        mine = self._held_here()
+        entries = [_mac_entry(main, name, "main", this=False, kind=main_kind, version=(peer or {}).get("app") or (
+            said.get(main) or {}).get("app"), state="update_needed" if state == "update_needed" else "offline" if (
+            state == "offline") else "ok", heard_at=(peer or {}).get("heard"), now=now, in_use=in_use == main)]
+        for mac in order:
+            if mac == me:
+                entries.append(_mac_entry(me, self.name(), "linked", this=True, kind=idle.mac_kind(),
+                                          version=__version__, state="ok", heard_at=None, now=now, in_use=in_use == me,
+                                          holds=[{"account": key, "provider": row["provider"], "in_use": active,
+                                                  "kept": kept} for key, (row, active, kept) in mine.items()],
+                                          review=self._review()))
+                continue
+            one = said[mac]
+            entries.append(_mac_entry(
+                mac, one["name"], "linked", this=False, kind=one.get("kind"), version=one.get("app"),
+                state="offline" if one.get("there") is False else "ok", heard_at=one.get("heard"), now=now,
+                in_use=in_use == mac, holds=[dict(held) for held in one.get("holds") or ()]))
+        return entries
+
+    def _held_here(self):
+        """{row id: (row, in use here, kept)} of the accounts this Linked Mac has from the Main Mac (§8.1 `holds`)."""
+        me, found, active = self.store.meta("mac"), {}, self.engine.active_identity
+        for link in self.store.accounts():
+            if link["holder"] != me or link["status"] not in ("held", "kept"):
+                continue
+            row = self.engine.store.find(link["provider"], link["identity"])
+            if row is not None and not is_frozen(row):
+                found[row["id"]] = (row, active.get(row["provider"]) == row["identity"], bool(link["keep"]))
+        return found
+
+    def _lend(self, deck, main, reachable, update=None):
+        """`link.lend` (§7.2): the deck's pick for this Mac, unless something on this side stands in the way."""
+        lend, offers = {}, deck.get("lend") or {}
+        known = {one["id"]: one["provider"] for one in deck.get("accounts") or ()}
+        ids = deck_module.state_ids(self.engine, deck)      # an id in the block is one of this state (§5.2)
+        for app in protocol.LINK_PROVIDERS:
+            offer = offers.get(app) or {}
+            stop = self._stop(app, reachable, update)
+            pick = ids.get(offer.get("pick")) if known.get(offer.get("pick")) == app else None
+            if stop is not None:
+                lend[app] = {"pick": None, "why": words.lend_block(stop, app, main, mac=update)}
+            elif pick is not None:
+                lend[app] = {"pick": pick, "why": None}
+            else:                               # its pick isn't here yet: a change is under way
+                lend[app] = {"pick": None, "why": offer.get("why") or cli_policy.LEND_WHY["busy"].format(main=main)}
+        return lend
+
+    def _stop(self, app, reachable, update=None):
+        """Why this Linked Mac gets nothing of `app` now, whatever the account (§7.2), or None: a key of
+        words.lend_block. `update`: the Mac to update while the two can't talk (_must_update)."""
+        main = self.store.peer(self.store.meta("main") or "")
+        if self._review():
+            return "review"
+        if update is not None:
+            return "update"
+        if not reachable:
+            return "unreachable"
+        return "unusable" if main is not None and app in (main["info"].get("unusable") or {}) else None
+
+    def _must_update(self, state):
+        """On a Linked Mac whose connection is `update_needed`: the name of the Mac with the older AccountDeck (§4.8),
+        else None."""
+        peer = self.store.peer(self.store.meta("main") or "") if state == "update_needed" else None
+        if peer is None:
+            return None
+        return peer["name"] if _older(peer["app"], __version__) else self.name()
+
+    def _move_rows(self, block, now):
+        """`link.moves`: this Mac's open moves, each between two Macs of `link.macs` (§8.1)."""
+        me, rows = self.store.meta("mac"), []
+        refs = {mac["ref"]: mac for mac in block["macs"]}
+        names = {protocol.short_ref("mac", mac): name for mac, name in self._names().items()}
+        for move in self.store.moves(open_only=True):
+            if not _between_macs(move):
+                continue
+            giver, receiver = protocol.short_ref("mac", move["giver"]), protocol.short_ref("mac", move["receiver"])
+            if giver not in refs or receiver not in refs:
+                continue
+            since = move["updated"] or move["created"] or now
+            unknown, to = now - since >= protocol.UNKNOWN_AFTER, names.get(receiver) or refs[receiver]["name"]
+            key, label = self._account_of(move["provider"], move["identity"], move["main_id"])
+            rows.append({"ref": protocol.short_ref("mv", move["id"]), "kind": move["kind"], "account": key,
+                         "label": label, "provider": move["provider"], "from": giver, "to": receiver,
+                         "state": "unknown" if unknown else "moving", "since": since,
+                         "text": words.waiting_for(to) if unknown else words.moving(
+                             to, back=refs[receiver]["role"] == "main"),
+                         "actions": ["forget"] if unknown and move["giver"] == me and (
+                             now - since >= protocol.FORGET_AFTER) else []})
+        return rows
+
+    def _account_of(self, provider, identity, main_id=None):
+        """(the id of an account in this Mac's own state, or None; its label there)."""
+        row = self.engine.store.find(provider, identity)
+        deck = {one["id"]: one for one in (self.deck or {}).get("accounts") or ()} if self.role == "linked" else {}
+        if self.role == "linked":
+            ref = protocol.account_ref(provider, identity)
+            theirs = next((one for one in deck.values() if (one.get("link") or {}).get("ref") == ref), None)
+            if row is not None and not is_frozen(row):
+                return row["id"], (theirs or row)["label"]
+            if theirs is not None:
+                return theirs["id"], theirs["label"]
+            return None, row["label"] if row is not None else words.AN_ACCOUNT
+        return (row["id"], row["label"]) if row is not None else (None, words.AN_ACCOUNT)
+
+    def _names(self):
+        """{mac id: name} of this Mac and its peers, removed ones too."""
+        names = {peer["mac"]: peer["name"] for peer in self.store.peers(removed=True)}
+        mac = self.store.meta("mac")
+        if mac:
+            names[mac] = self.name()
+        return names
+
+    def _notices(self, block, role, now):
+        """`link.notice` (§8.1), most serious first."""
+        name, found = self.name(), []
+        main = (block.get("main") or {}).get("name") or name
+        state = block["connection"]["state"]
+        if state == "keys_missing":
+            found.append(words.notice("keys_missing", role=role, me=name, now=now, mac=name,
+                                      waiting=self.locked is not None))
+        if state == "relay_lost":
+            found.append(words.notice("relay_lost", role=role, me=name, now=now, main=main,
+                                      deleted=self.last_error == "gone"))
+        if role == "main":
+            labels = {protocol.account_ref(row["provider"], row["identity"]): row["label"]
+                      for row in self.engine.store.accounts() if row["provider"] in protocol.LINK_PROVIDERS}
+            for peer in self.store.peers():
+                claimed = [labels[ref] for ref, gone in (peer["info"].get("claimed") or {}).items()
+                           if gone is None and ref in labels]
+                if claimed:
+                    found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
+                                              labels=claimed))
+        else:
+            me = self.store.meta("mac")
+            for link in self.store.accounts():
+                if link["holder"] == me and link["recall"] is not None and link["status"] in ("held", "kept"):
+                    key, label = self._account_of(link["provider"], link["identity"])
+                    if key is not None:
+                        found.append(words.notice("recall", role=role, me=name, now=now, provider=link["provider"],
+                                                  account=key, main=main, label=label))
+            for move in self.store.moves(open_only=True):   # a new sign-in that waits for the Main Mac (§6.5)
+                since = move["created"] or now
+                if move["kind"] == "deliver" and move["giver"] == me and now - since > DELIVER_NOTICE:
+                    key, label = self._account_of(move["provider"], move["identity"], move["main_id"])
+                    found.append(words.notice("deliver", role=role, me=name, now=now, provider=move["provider"],
+                                              account=key, main=main, label=label))
+        if block["slowed_until"] is not None:
+            found.append(words.notice("budget", role=role, me=name, now=now, main=main, until=block["slowed_until"]))
+        levels = ("bad", "warn", "wait", "info", "good")
+        return sorted(found, key=lambda notice: levels.index(notice["level"]) if notice["level"] in levels else 9)
 
     def banners(self, now, *, main=False):
         """The link's banners (§8.3: link_offline, link_update, link_unknown), each as engine.py's `banner` makes them;
         `main` as in `state`. The contract requires link_offline on a Linked Mac whose connection is offline.
         Standalone: none."""
-        return []
+        role = self._shown()
+        if role == "standalone" or self.store.meta("mac") is None:
+            return []
+        state, heard_at = self._connection(role, now)
+        found, names = [], self._names()
+        if role == "linked":
+            peer = self.store.peer(self.store.meta("main") or "")
+            main = peer["name"] if peer is not None else words.THE_MAIN
+            if state == "offline":
+                found.append(_banner("link_offline", *words.offline(
+                    main, self.name(), None if heard_at is None else max(0.0, now - heard_at)), actions=["link-retry"]))
+            elif state == "update_needed" and peer is not None:
+                found.append(_banner("link_update", *_gap(main, peer["app"], self.name())))
+        else:
+            for peer in self.store.peers():
+                if protocol.common_version((protocol.PV_MIN, protocol.PV_MAX), (peer["pv_min"], peer["pv_max"])) is None:
+                    found.append(_banner("link_update", *_gap(peer["name"], peer["app"], self.name())))
+        me = self.store.meta("mac")
+        for move in self.store.moves(open_only=True):
+            since = move["updated"] or move["created"] or now
+            if move["giver"] == me and _between_macs(move) and now - since >= protocol.UNKNOWN_AFTER:
+                label = self._account_of(move["provider"], move["identity"], move["main_id"])[1]
+                found.append(_banner("link_unknown", *words.unconfirmed(label, names.get(move["receiver"],
+                                                                                         words.THE_MAIN))))
+        return found
 
     def with_deck(self, raw, now):
         """This Mac's raw state, before enrich_state, with the accounts of the Main Mac's deck beside its own
         (deck.merge_deck). On the Main Mac, and on one that isn't linked: `raw`."""
-        return raw
+        if self._shown() != "linked" or not isinstance(self.deck, dict):
+            return raw
+        return deck_module.merge_deck(raw, self.deck, self, now=now)
 
     def decorate(self, accounts, now, *, main=False):
         """Sets the per-account fields of §8.2 on each account of the enriched state, in place: place, in_use_on,
         place_text, remote, returns_at, returns_text, kept, recalled, link_actions, lend_block, brought; `main` as in
         `state`. Standalone: the defaults, but for the mark of an account another Mac brought (`brought`)."""
-        marks = self.brought()
+        marks, role = self.brought(), self._shown()
+        if role == "standalone" or self.store.meta("mac") is None:
+            for account in accounts:
+                account.update(account_defaults(), brought=marks.get(account["id"]))
+            return
+        minutes, names = self.engine.prefs.get("link_return_minutes"), self._names()
+        theirs = {one["id"]: one for one in (self.deck or {}).get("accounts") or ()} if role == "linked" else {}
+        links = {protocol.account_ref(one["provider"], one["identity"]): one for one in self.store.accounts()} if (
+            role == "linked") else {}
+        state = self._connection(role, now)[0] if role == "linked" else None
+        reach = (self.fresh(self.store.meta("main")) and state in ("ok", "slowed"), self._must_update(state))
         for account in accounts:
-            account.update(account_defaults(), brought=marks.get(account["id"]))
+            fields = account_defaults()
+            if account["provider"] not in protocol.LINK_PROVIDERS or not account.get("saved", True):
+                fields.update(remote=bool(main), brought=marks.get(account["id"]))
+            elif main:
+                fields.update(self._view_fields(account, theirs.get(account["id"]), names, now, minutes, links))
+            elif role == "main":
+                fields.update(self._main_fields(account, names, now, minutes), brought=marks.get(account["id"]))
+            else:
+                fields.update(self._linked_fields(account, theirs.get(account["id"]), names, now, minutes, marks,
+                                                  links, reach))
+            account.update(fields)
+
+    def _main_fields(self, account, names, now, minutes):
+        """§8.2 on the Main Mac: where each of its accounts is."""
+        row, me = self.engine.store.account(account["id"]), self.store.meta("mac")
+        name = self.name()
+        if row is None:
+            return {}
+        who = row["provider"], row["identity"]
+        move = self.store.open_move(*who)
+        if _between_macs(move):
+            since = move["updated"] or move["created"] or now
+            seat = {"holder": names.get(move["giver"]), "move": {
+                "to": names.get(move["receiver"], words.THE_MAIN), "unknown": now - since >= protocol.UNKNOWN_AFTER,
+                "forget": move["giver"] == me and now - since >= protocol.FORGET_AFTER}}
+        else:
+            known = self.store.account(*who)
+            holder = (None if is_frozen(row) else me) if known is None else known["holder"]
+            peer = self.store.peer(holder) if holder not in (None, me) else None
+            if holder == me:
+                seat = {"holder": name, "in_use": bool(account.get("active"))}
+            elif peer is None or peer["removed"] is not None:
+                seat = {"holder": None}
+            else:
+                said = next((one for one in self.said.get(holder, ()) if (one["provider"], one["identity"]) == who),
+                            None)
+                seat = {"holder": peer["name"], "in_use": said is not None and (said.get("idle_s") or 0) < 1,
+                        "kept": bool(known["keep"]), "recalled": known["recall"] is not None,
+                        "returns_at": deck_module.returns_at(self, row["provider"], row["identity"], holder, me,
+                                                             bool(known["keep"]), known["recall"])}
+        return deck_module.account_fields(seat, view=name, me=name, main=name, now=now, minutes=minutes)
+
+    def _linked_fields(self, account, theirs, names, now, minutes, marks, links, reach):
+        """§8.2 in a Linked Mac's own state: its own rows, and the deck's beside them (remote). `reach`: (whether the
+        Main Mac can be asked, the Mac to update or None)."""
+        row, me, name = self.engine.store.account(account["id"]), self.store.meta("mac"), self.name()
+        main = names.get(self.store.meta("main"), words.THE_MAIN)
+        reachable, update = reach
+        if row is not None:
+            who = row["provider"], row["identity"]
+            known, move = self.store.account(*who), self.store.open_move(*who)
+            if _between_macs(move) and is_frozen(row):    # a usable row here is here, whatever is under way
+                since = move["updated"] or move["created"] or now
+                seat = {"holder": name, "move": {
+                    "to": names.get(move["receiver"], main), "unknown": now - since >= protocol.UNKNOWN_AFTER,
+                    "forget": move["giver"] == me and now - since >= protocol.FORGET_AFTER}}
+            elif known is None or known["status"] not in ("held", "kept") or known["holder"] != me:
+                seat = {"holder": name, "own": True, "in_use": bool(account.get("active"))}
+            else:
+                seat = {"holder": name, "in_use": bool(account.get("active")), "kept": bool(known["keep"]),
+                        "recalled": known["recall"] is not None, "returns_at": None if known["keep"] else round(
+                            now + max(0.0, minutes * 60 - (known["idle_s"] or 0)))}
+            fields = deck_module.account_fields(seat, view=name, me=name, main=main, now=now, minutes=minutes,
+                                                reachable=reachable)
+            return {**fields, "brought": marks.get(account["id"])}
+        link = (theirs or {}).get("link") or {}
+        seat, block = self._deck_seat(theirs, names, now, links), None
+        if seat["holder"] == main and seat.get("move") is None:
+            key = self._stop(account["provider"], reachable, update) or link.get("lend_block")
+            block = words.lend_block(key, account["provider"], main, label=account["label"], mac=update)
+        fields = deck_module.account_fields(seat, view=name, me=name, main=main, now=now, minutes=minutes,
+                                            reachable=reachable, block=block)
+        return {**fields, "remote": True, "brought": link.get("brought")}
+
+    def _deck_seat(self, theirs, names, now, links):
+        """Where the deck says an account of the Main Mac's list is (account_fields' `seat`). Where it names this Mac,
+        this Mac's own rows say more: without a usable row here the sign-in is on its way, to here or back (§5.2).
+        `links`: this Mac's link rows by their account's ref."""
+        link = (theirs or {}).get("link") or {}
+        holder, status, me = link.get("holder"), link.get("status"), self.store.meta("mac")
+        deck_names = {one["mac"]: one["name"] for one in (self.deck or {}).get("macs") or ()}
+        name = deck_names.get(holder) or names.get(holder) if holder else None
+        main = names.get(self.store.meta("main"), words.THE_MAIN)
+        if status in ("moving", "unknown"):
+            return {"holder": name, "move": {"to": main, "unknown": status == "unknown", "forget": False}}
+        if name is None:
+            return {"holder": None}
+        if holder == me:
+            mine = links.get(link.get("ref"))
+            row = self.engine.store.find(mine["provider"], mine["identity"]) if mine is not None else None
+            if row is None or is_frozen(row):
+                move = self.store.open_move(mine["provider"], mine["identity"]) if mine is not None else None
+                if move is not None:
+                    since = move["updated"] or move["created"] or now
+                    to, unknown = names.get(move["receiver"], main), now - since >= protocol.UNKNOWN_AFTER
+                else:
+                    to, unknown = main if mine is not None and mine["holder"] != me else self.name(), False
+                return {"holder": name, "move": {"to": to, "unknown": unknown, "forget": False}}
+            in_use = self.engine.active_identity.get(row["provider"]) == row["identity"]
+        else:
+            using = {held["account"] for one in (self.deck or {}).get("macs") or () for held in one.get("holds") or ()
+                     if held.get("in_use")}
+            in_use = theirs["id"] in using if holder != self.store.meta("main") else bool(theirs.get("active"))
+        return {"holder": name, "in_use": in_use, "kept": bool(link.get("keep")),
+                "recalled": link.get("recall") is not None, "returns_at": link.get("returns_at")}
+
+    def _view_fields(self, account, theirs, names, now, minutes, links):
+        """§8.2 in the Main Mac's view on a Linked Mac (§5.2): every row is the deck's, and the link has no buttons."""
+        main = names.get(self.store.meta("main"), words.THE_MAIN)
+        seat = self._deck_seat(theirs, names, now, links) if theirs is not None else {"holder": None}
+        fields = deck_module.account_fields(seat, view=main, me=self.name(), main=main, now=now, minutes=minutes)
+        return {**fields, "remote": True, "link_actions": [], "lend_block": None,
+                "brought": ((theirs or {}).get("link") or {}).get("brought")}
 
     def count_needs(self, state, now):
         """Fills in `link.macs[].needs` where the finished state knows it: this Mac's own count, and on a Linked Mac the
         count of the Main Mac's view (needs.join over the deck's list), so that the picker and the view agree. A Linked
         Mac's changed count goes to the Main Mac in its next ctl, which is sent soon (§5.4)."""
-        count = state["needs"]["count"]
-        for mac in state["link"]["macs"]:
+        from .. import needs
+        count, link = state["needs"]["count"], state["link"]
+        for mac in link["macs"]:
             if mac["this"]:
                 mac["needs"] = count
-        if state["link"]["view"]["this"] and count != self.needs:
+        if link["role"] == "linked" and link["view"]["this"] and isinstance(self.deck, dict):
+            view = {**link, "view": {"ref": link["main"]["ref"], "name": link["main"]["name"], "this": False,
+                                     "role": "main"}}
+            joined = needs.join(self.deck.get("needs"), view, now=now, mine=state["needs"])
+            for mac in link["macs"]:
+                if mac["role"] == "main":
+                    mac["needs"] = joined["count"]
+        if link["view"]["this"] and count != self.needs:
             self.needs = count
             if self.role == "linked":
                 self.send_soon()
@@ -397,10 +880,63 @@ class LinkService:
     def main_view(self, own):
         """The finished state of the Main Mac's view on a Linked Mac (§5.2; deck.main_raw). `own` is this Mac's own state
         of the same moment: the view has its link block, settings, banners and an open sign-in from there."""
-        raise DeckError(words.GONE, "not_found")
+        from .. import contract, intel, needs
+        if self.role != "linked":
+            raise DeckError(words.GONE, "not_found")
+        if not isinstance(self.deck, dict):
+            raise DeckError(words.no_deck_yet(self.main_name() or words.THE_MAIN), "busy")
+        now = own["now"]
+        raw = deck_module.main_raw(self.engine, self.deck, now, own=own)
+        state, _picks = intel.enrich_state(raw, now=now, settings=own["settings"],
+                                           recommender_state=self.deck.get("recommender") or {})
+        link = copy.deepcopy(own["link"])
+        link["view"] = {"ref": link["main"]["ref"], "name": link["main"]["name"], "this": False, "role": "main"}
+        ids = self._main_ids()
+        named = [*link["moves"], *link["notice"], *((link["merge"] or {}).get("rows") or ()),
+                 *(held for mac in link["macs"] for held in mac["holds"])]
+        for row in named:
+            row["account"] = ids.get(row["account"], row["account"])
+        if isinstance(link["lend"], dict):
+            for offer in link["lend"].values():
+                offer["pick"] = ids.get(offer["pick"], offer["pick"])
+        known = {account["id"] for account in state["accounts"]}
+        for row in named:
+            if row["account"] not in known:
+                row["account"] = None
+        state["link"] = link
+        self.decorate(state["accounts"], now, main=True)
+        using = {held["account"]: mac["name"] for mac in link["macs"] for held in mac["holds"] if held["in_use"]}
+        for account in state["accounts"]:
+            if account["id"] in using and account["place"] in ("here", "other"):
+                account["in_use_on"] = using[account["id"]]
+        state["providers"]["claude_cli"]["pool"] = contract.terminal_pool(state["accounts"], now)
+        state["needs"] = needs.join(self.deck.get("needs"), link, now=now, mine=own["needs"])
+        for mac in link["macs"]:
+            if mac["role"] == "main":
+                mac["needs"] = state["needs"]["count"]
+        return state
+
+    def _main_ids(self):
+        """{this Mac's row id: the Main Mac's id} of the accounts it has from there."""
+        found = {}
+        for link in self.store.accounts():
+            row = self.engine.store.find(link["provider"], link["identity"])
+            if row is not None and link["main_id"]:
+                found[row["id"]] = link["main_id"]
+        return found
 
     def login_ends(self, row):
         """When the sign-in of an account that is frozen here ends, as the Mac that has it says; None when no Mac says so."""
+        who = row["provider"], row["identity"]
+        if self.role == "main":
+            holder = (self.store.account(*who) or {}).get("holder")
+            said = next((one for one in self.said.get(holder, ()) if (one["provider"], one["identity"]) == who), None)
+            return said.get("login_ends_at") if said is not None else None
+        if self.role == "linked" and isinstance(self.deck, dict):
+            ref = protocol.account_ref(*who)
+            for one in self.deck.get("accounts") or ():
+                if (one.get("link") or {}).get("ref") == ref:
+                    return one.get("login_ends_at")
         return None
 
     # ---- accounts another Mac brought (§0A A18 point 1, A21) ----
@@ -670,12 +1206,28 @@ class LinkService:
         with a newer item or missing keys; a joining Mac's carrier is pairing's."""
         if self.role == "standalone" or self.copied or self.newer or self._doc is None or not self._doc.carrier:
             return
+        if self.role == "linked":
+            self._stored_deck()
         doc = self._doc
         try:
             self.connect(self.open_carrier(doc.carrier, group=doc.group, member=doc.mac, token=doc.relay_token))
         except (DeckError, OSError, ValueError, KeyError) as exc:
             diagnostics.log("link.carrier_open_failed", lvl="warning", error=type(exc).__name__)
             self._renew = True
+
+    def _stored_deck(self):
+        """The deck a Linked Mac kept (link_meta `deck`, §3.1): shown after a start until a fresh one comes; it is not
+        the current one before a ctl says so."""
+        kept = self.store.meta("deck")
+        if not isinstance(kept, dict) or self.deck is not None:
+            return
+        try:
+            deck = json.loads(zlib.decompress(base64.b64decode(kept["payload"])).decode("utf-8"))
+        except (KeyError, TypeError, ValueError, zlib.error) as exc:
+            diagnostics.log("link.deck_unreadable", lvl="warning", error=type(exc).__name__)
+            return
+        if isinstance(deck, dict):
+            self.deck, self.deck_heard = deck, kept.get("heard")
 
     def _reopen(self):
         """A new carrier for this Mac's link: after a wake, and for every try after an `auth` or `gone` error, so that a
@@ -755,6 +1307,24 @@ class LinkService:
             self.watching_until = max(self.watching_until, self._uptime() + protocol.WATCH_HOLD)
             self.send_soon()
         return current
+
+    def refused(self, ref):
+        """The Main Mac: whether the Mac that has the account `ref` says the provider refused a look at its sign-in in
+        that Mac's own auth.json while its access token had more than an hour left (§0A A29 point 1): its own usable
+        Codex row (`flags.refused`, accounts.py), or the `health` `refused` in the newest fresh holdings of the Linked
+        Mac that has it. Never `dead`: nothing is retired, deleted, sent or brought back on its strength. What a
+        removed Mac says doesn't count."""
+        for row in self.engine.store.accounts():
+            who = row["provider"], row["identity"]
+            if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
+                continue
+            if not is_frozen(row):
+                return row["provider"] == "codex" and row["flags"].get("refused") is not None
+            holder = (self.store.account(*who) or {}).get("holder")
+            return any(one.get("health") == "refused" for mac, said in self.said.items()
+                       if holder in (None, mac) and (self.store.peer(mac) or {}).get("removed") is None
+                       for one in said if (one["provider"], one["identity"]) == who)
+        return False
 
     def dead(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says itself that its sign-in no longer works (§5.1):
@@ -1365,6 +1935,7 @@ class LinkService:
         starting = now >= self.watching_until
         self.watching_until = now + protocol.WATCH_HOLD
         if starting:
+            self.watch_since = now
             self.send_soon()
 
     def pending(self):
@@ -1394,6 +1965,56 @@ class LinkService:
         take over (§6.6, §7.1). `leave` says why: cli_policy's "login", "out" or "threshold". Sends link-borrow with
         swap_for, at most once a minute while the need lasts. Only a Linked Mac calls it."""
         raise NotImplementedError("LinkService.swap_needed: P4")
+
+
+CARRIER_KINDS = ("relay", "folder")
+
+
+def _between_macs(move):
+    """Whether an open move takes a sign-in from one Mac to another, as `link.moves` and the places show it. The Main
+    Mac's own Add of an account another Mac has is a delivery to itself, decided where the account is (§0A A24 point
+    3): that Mac still has it meanwhile."""
+    return move is not None and move["kind"] in protocol.MOVE_KINDS and move["giver"] != move["receiver"]
+
+
+def _connection_block(state, text, heard_at, carrier):
+    return {"state": state, "text": text, "level": words.CONNECTION_LEVELS[state], "heard_at": heard_at,
+            "carrier": carrier}
+
+
+def _mac_entry(mac, name, role, *, this, kind, version, state, heard_at, now, in_use, needs=None, holds=(),
+               unusable=(), review=False, actions=()):
+    """One entry of `link.macs` (§8.1)."""
+    heard = None if heard_at is None else max(0.0, now - heard_at)
+    return {"ref": protocol.short_ref("mac", mac), "name": name, "role": role, "this": this,
+            "kind": kind if kind in protocol.MAC_KINDS else None, "version": version, "state": state,
+            "heard_at": None if this else heard_at, "in_use": bool(in_use), "needs": needs, "holds": list(holds),
+            "unusable": list(unusable), "review": bool(review), "actions": list(actions),
+            "text": words.mac(name, this=this, state=state, heard=heard, older=_older(version, __version__))}
+
+
+def _older(version, other):
+    """Whether AccountDeck `version` is older than `other` (both "2.4.0"-like); False when either can't be read."""
+    def parts(text):
+        try:
+            return tuple(int(part) for part in str(text).split("."))
+        except ValueError:
+            return None
+    mine, theirs = parts(version), parts(other)
+    return mine is not None and theirs is not None and mine < theirs
+
+
+def _gap(mac, version, me):
+    """The words of link_update between `mac` (running `version`) and this Mac: the older of the two is named."""
+    if _older(version, __version__):
+        return words.update_gap(mac, version or "?", me, __version__)
+    return words.update_gap(me, __version__, mac, version or "?")
+
+
+def _banner(kind, title, message, actions=(), provider=None, link=None):
+    """A banner as engine.banner makes it (§8.3)."""
+    return {"kind": kind, "title": title, "message": message, "actions": list(actions), "provider": provider,
+            "link": link}
 
 
 def _close(carrier):

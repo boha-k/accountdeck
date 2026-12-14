@@ -38,6 +38,13 @@ def _minutes(count):
 # ---- refusals (§5.2, §5.3) ----
 GONE = "That Mac isn’t linked any more."
 UNKNOWN_CARRIER = "AccountDeck doesn’t know this link’s carrier."
+THE_MAIN = "the Main Mac"            # a Main Mac whose name isn't known here
+AN_ACCOUNT = "An account"            # an account whose label isn't known here
+
+
+def no_deck_yet(main):
+    """The Main Mac's view before its first deck came (§5.2)."""
+    return f"Waiting for {main}’s accounts."
 ON_A_LINKED_MAC = "Do this on the Linked Mac."
 NOT_COPIED = "This AccountDeck isn’t a copy from another Mac."
 
@@ -156,15 +163,18 @@ def returns_there(holder, minutes, *, kept=False, recalled=False):
     return f"Kept on {holder}" if kept else f"Goes back {_minutes(minutes)} after the last session there"
 
 
-def lend_block(key, provider, main, label=None):
-    """Why a Linked Mac can't have an account of the Main Mac's, the first that fits: "review", "unreachable",
-    "unusable", "accept" (it waits to be accepted there, and this Mac didn't bring it; needs `label`), then
-    cli_policy.lend_block's keys. None for "away": place_text says where the sign-in is."""
+def lend_block(key, provider, main, label=None, mac=None):
+    """Why a Linked Mac can't have an account of the Main Mac's, the first that fits: "review", "update" (the two
+    can't talk until `mac` runs a newer AccountDeck; the design review's M4), "unreachable", "unusable", "accept" (it
+    waits to be accepted there, and this Mac didn't bring it; needs `label`), then cli_policy.lend_block's keys. None
+    for "away": place_text says where the sign-in is."""
     if key is None or key == "away":
         return None
     app = APPS[provider]
     if key == "accept":
         return accept_first(label, main)
+    if key == "update":
+        return f"Update AccountDeck on {mac or main} first. Until then nothing can move here."
     return {"review": "Review this Mac’s accounts first.", "unreachable": unreachable(main),
             "unusable": f"{app} sign-ins from {main} didn’t work on this Mac.",
             "in_use": f"{main}’s terminals are using it." if provider == "claude_cli" else f"{app} on {main} is using it.",
@@ -226,7 +236,7 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
         text = (KEYCHAIN_WAIT if args["waiting"] else
                 f"{args['mac']}’s link keys are missing. Set up linking again. The accounts on {args['mac']} keep working.")
     elif kind == "copied":
-        level, actions = "bad", ["use_here", "open_macs"]
+        level, actions = "bad", ["use_here", "join"]       # side by side, neither of them blue (§0A A15 point 4)
         text = " ".join([connection("copied", role=role, copied_from=args["mac"]), "Its sign-ins work on one Mac at a time.",
                          *(f"{APPS[app]} is still signed in with a sign-in that came along." for app in args["signed_in"])])
     elif kind == "relay_lost":

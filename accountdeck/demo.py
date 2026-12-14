@@ -572,7 +572,10 @@ class _DemoLink(LinkService):
         if self.role == "linked":
             if self.last is None or fixtures.reachable(seen.world):
                 theirs = self.theirs.snapshot()
-                self.last = self.theirs.raw, theirs, self.theirs.link.ids()
+                raw = self.theirs.raw
+                if not fixtures.reachable(seen.world):      # its last deck: the list as it was when that was sent
+                    raw = {**raw, "needs": needs.build(theirs, now=theirs["now"] - seen.world["heard"])}
+                self.last = raw, theirs, self.theirs.link.ids()
             seen.raw, seen.theirs, seen.there = self.last
             rows = [row for row in rows if row["identity"] not in known or self._here(seen.world, row["identity"])]
         seen.mine = {known[row["identity"]]: row["id"] for row in rows if row["identity"] in known}
@@ -1630,6 +1633,8 @@ class _Builder:
         credential = a["credential"]
         if a["checked"] is not None:
             flags["checked"] = a["checked"]
+        if provider == "claude_cli" and a.get("login_ends_at") is not None:
+            flags["login_ends_at"] = a["login_ends_at"]     # when its login ends, as the scenario has it (Renew)
         if credential["dormant_days"] is not None:
             flags["last_active_at"] = base - credential["dormant_days"] * 86400
         if credential["session_expires_in_days"] is not None:

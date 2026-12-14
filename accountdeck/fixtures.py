@@ -1210,8 +1210,15 @@ def seat_of(world, me, account):
 
 def _stop(world, app):
     """Why the MacBook Pro gets nothing of this app now, whatever the account: a key of words.lend_block, or None."""
-    return ("review" if world["merge"] else "unreachable" if not reachable(world) else
-            "unusable" if app in world["macs"][PRO]["unusable"] else None)
+    return ("review" if world["merge"] else "update" if world["connection"] == "update_needed" else
+            "unreachable" if not reachable(world) else "unusable" if app in world["macs"][PRO]["unusable"] else None)
+
+
+def _to_update(world):
+    """The Mac of `world` with the older AccountDeck while the two can't talk: the MacBook Pro runs 2.4.0."""
+    def parts(version):
+        return tuple(int(part) for part in version.split("."))
+    return PRO if parts(world.get("version") or "2.4.0") > parts("2.4.0") else MAIN_MAC
 
 
 def link_fields(world, me, account, now, *, minutes=DEFAULT_SETTINGS["link_return_minutes"]):
@@ -1222,7 +1229,8 @@ def link_fields(world, me, account, now, *, minutes=DEFAULT_SETTINGS["link_retur
     if me != MAIN_MAC and seat["holder"] == MAIN_MAC and not move:
         waits = brought is not None and not brought["accepted"]
         block = words.lend_block(_stop(world, app) or ("accept" if waits and brought["mac"] != mac_ref(me) else None)
-                                 or lend_block(account, now), app, MAIN_MAC, label=account["label"])
+                                 or lend_block(account, now), app, MAIN_MAC, label=account["label"],
+                                 mac=_to_update(world))
     told = {**seat, "returns_at": _at(now, seat.get("returns_in")),
             "move": move and {"to": move["to"], "unknown": _age(move, now) >= UNKNOWN_AFTER,
                               "forget": _age(move, now) >= FORGET_AFTER and seat["holder"] == me}}
@@ -1358,7 +1366,8 @@ def linked_scene(world, now, ids, theirs, held):
             app: {"active_label": next((a["label"] for a in theirs["accounts"] if a["provider"] == app and a["active"]), None),
                   "switching": theirs["providers"][app]["switching"]} for app in LINK_PROVIDERS}},
         requests=[{**request, "since": now + request["since"]} for request in world["requests"]],
-        lend={app: _offer(_stop(world, app), app, theirs, held, now, to=mac_ref(PRO)) for app in LINK_PROVIDERS},
+        lend={app: _offer(_stop(world, app), app, theirs, held, now, to=mac_ref(PRO), mac=_to_update(world))
+              for app in LINK_PROVIDERS},
         notice=_link_notices(world["notices"], block, ids, now),
         slowed_until=_at(now, world["slowed_until"]))
     if world["join"] is not None:
@@ -1408,11 +1417,11 @@ def _merge_row(world, app, label, account):
             "text": words.merge_row(outcome, label, app, MAIN_MAC, waits=waits), "changed": False}
 
 
-def _offer(stop, app, theirs, held, now, *, to):
+def _offer(stop, app, theirs, held, now, *, to, mac=None):
     """link.lend of one app: what the Main Mac would give the Mac `to` (its ref), or why it gives none (cli_policy, as
     the deck has it). An account that waits for the owner goes only to the Mac that brought it."""
     if stop:
-        return {"pick": None, "why": words.lend_block(stop, app, MAIN_MAC)}
+        return {"pick": None, "why": words.lend_block(stop, app, MAIN_MAC, mac=mac)}
     pick, why = lend_pick(app, theirs["accounts"], theirs["settings"], now, has=held, to=to)
     return {"pick": pick, "why": why and LEND_WHY[why].format(main=MAIN_MAC)}
 
@@ -1434,7 +1443,7 @@ def _link_block(world, now, me, ids):
                              kind=_KINDS[me])
     block.update(role=role, poll_ms=POLL_MS_LINKED if role == "linked" else POLL_MS,
                  setup={"state": "unlinking" if world["unlinking"] and role == "linked" else role, "carrier": world["carrier"],
-                        "carrier_text": words.CARRIER[world["carrier"]], "address": world["address"]})
+                        "carrier_text": words.CARRIER[world["carrier"]], "address": world["address"], "put_away": None})
     block["view"]["role"] = role
 
     def app(label):
@@ -1650,7 +1659,7 @@ def _state(scenario, now):
                  "accept_new": DEFAULT_SETTINGS["link_accept_new"] if (spec.get("link") or {}).get("role") == "linked"
                  else settings["link_accept_new"]},
     }
-    state["needs"] = {"count": 0, "items": []} if spec.get("silent") else needs.build(state, now=now)
+    state["needs"] = needs.build(state, now=then)      # a Main Mac unheard since: its list as its last deck had it
     for mac in state["link"]["macs"]:
         if mac["this"]:
             mac["needs"] = state["needs"]["count"]

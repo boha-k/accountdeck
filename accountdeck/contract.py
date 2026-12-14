@@ -121,7 +121,7 @@ LINK_MERGE_OUTCOMES = ("retired", "coming", "signin")
 # of the list within a level. The words for each are the design's copy deck; `args` fills them.
 LINK_NOTICES = {
     "keys_missing": (("bad", "warn"), ("main", "linked"), ("mac", "waiting"), ("open_macs",)),
-    "copied": (("bad",), ("standalone",), ("mac", "signed_in"), ("use_here", "open_macs")),
+    "copied": (("bad",), ("standalone",), ("mac", "signed_in"), ("use_here", "join")),       # §0A A15 point 4
     "relay_lost": (("warn",), ("main", "linked"), ("main", "deleted"), ("relay_again", "stop", "open_macs")),
     "claimed": (("warn",), ("main",), ("mac", "labels"), ("open_macs", "dismiss")),
     "unusable": (("warn",), ("main", "linked"), ("from", "to", "label"), ("lend_again",)),
@@ -702,7 +702,7 @@ def _check_link(block, state, r):
                 r.num(request["since"], f"{path}.since", nullable=False)
                 r.flag(request["late"], f"{path}.late")
     setup = block["setup"]
-    if r.obj(setup, ("state", "carrier", "carrier_text", "address"), "link.setup"):
+    if r.obj(setup, ("state", "carrier", "carrier_text", "address", "put_away"), "link.setup"):
         wanted = {"standalone": ("off",), "main": ("main",), "linked": ("linked", "unlinking")}[role]
         if r.enum(setup["state"], LINK_SETUP_STATES, "link.setup.state") and setup["state"] not in wanted:
             r.add("link.setup.state", f"must be {' or '.join(wanted)} on a {role} Mac")
@@ -711,6 +711,11 @@ def _check_link(block, state, r):
             r.text(setup[key], f"link.setup.{key}", nullable=True)
         if any((setup[key] is None) != standalone for key in ("carrier", "carrier_text", "address")):
             r.add("link.setup", "names the carrier and its address exactly while linked")
+        # How many sign-ins put away when this Mac was linked come back at Unlink (U4; E4's page 45): a Linked Mac's,
+        # null where nobody knows.
+        r.int(setup["put_away"], "link.setup.put_away", nullable=True, low=0)
+        if setup["put_away"] is not None and role != "linked":
+            r.add("link.setup.put_away", "is a Linked Mac's")
     _check_link_pairing(block, role, now, r)
     _check_link_lend(block, r)
     _check_link_notices(block, role, connection, r)
