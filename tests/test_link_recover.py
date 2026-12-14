@@ -6,7 +6,7 @@ from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns sa
 import os
 import unittest
 
-from accountdeck.core import is_frozen
+from accountdeck.core import VAULT_SUFFIX, is_frozen
 from accountdeck.link import merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
 
@@ -327,6 +327,99 @@ class CrashTests(RestoreTestCase):
                                                         power=power), 3)
 
 
+class SourceTests(RestoreTestCase):
+    """§6.11 step 1: a `here` row without a record gets one from a `link-out` only when that is this holding's sign-in
+    (§0A A31 point 5). The rest is as a start after a put-back finds it."""
+
+    @staticmethod
+    def vault(mac):
+        return mac.paths.data_dir / "vault"
+
+    def test_a_leftover_of_a_give_that_was_taken_stays_out(self):
+        """Work went to the Laptop (M3), which renewed it, and came back (M4); a crash had left M3's `link-out` behind.
+        The folder from then, put back, has lost Work's record (made by hand while AccountDeck is stopped). Its link row
+        has the item's epoch, so the row is `here`. The leftover isn't from this holding: its sign-in carries the epoch
+        before M3, and M3's is below the item's. It stays out, though it is the newest give, and Work asks."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                other = main.add(provider, OTHER)
+                rig.lend(work, laptop)
+                rig.run()
+                rig.give_back(work)
+                rig.run()
+                taken = rig.lend(work, laptop)["move"]
+                name, left = moves_module.OUT + taken + VAULT_SUFFIX, []
+                main.at(before=f"vault:{moves_module.OUT}{taken} deleted",
+                        do=lambda: left.append((self.vault(main) / name).read_bytes()))
+                rig.run()
+                session = laptop.session("codex" if provider == "codex" else "terminal")
+                session.renew()                 # Claude Code's take renewed it already, Codex's doesn't
+                session.end()
+                laptop.tick()
+                rig.give_back(work)
+                rig.run()
+                key, saved = main.account(work)["id"], main.copy()
+                rig.lend(other, laptop)
+                rig.run()
+                main.stop()
+                main.put_back(saved)
+                for gone in (key, moves_module.EPOCH + key):
+                    (self.vault(main) / (gone + VAULT_SUFFIX)).unlink(missing_ok=True)
+                (self.vault(main) / name).write_bytes(left[0])
+                rig.take_stock()
+                main.start()
+                self.assertEqual((main.record(work) is None, (provider, work.identity) in main.asks()), (True, True))
+                rig.nothing_lost(work)
+
+    def test_a_declined_offer_made_again_comes_back(self):
+        """A restore offered Work again (M3, `sent` in the folder), the Laptop declined it, and the Main Mac holds Work
+        at M3's epoch since (§6.11 step 3). A copy taken in the middle of that decline, before Work's record was back,
+        put back: the row is `here` without a record, and M3's `link-out` is this holding's sign-in, though it carries
+        the epoch before M3. It comes back (A31 point 5's third case). Claude Code, declined as "unverified": the Laptop
+        couldn't reach Claude, which leaves the sign-in as it is. Air takes what puts the item ahead of each copy."""
+        provider = "claude_cli"
+        rig, main, laptop, work = self.two_macs(provider)
+        other, spare = main.add(provider, OTHER), main.add("codex", OTHER)
+        air = rig.mac("Air")
+        rig.link(main, air)
+        for mac in (main, air):
+            mac.tick()
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)
+        rig.run()
+        laptop.sleep()
+        offered = rig.lend(work, laptop)["move"]
+        rig.run()
+        saved = main.copy()
+        rig.lend(other, air)
+        rig.run()
+        rig.authority.refuse(work.identity, "Laptop", step="unreachable")
+        self.put_back(main, saved)                  # it offers M3 again
+        copies, key = [], main.account(work)["id"]
+        main.at(before=f"vault:{key}", do=lambda: copies.append(main.copy()))
+        laptop.wake()
+        rig.run()
+        move = next(one for one in main.tables().moves if one["id"] == offered)
+        link = main.link.store.account(provider, work.identity)
+        self.assertEqual((move["state"], link["holder"], link["epoch"]), ("returned", main.id, move["epoch"]))
+        rig.lend(spare, air)
+        rig.run()
+        self.put_back(main, copies[0])
+        self.assertEqual(moves_module._fingerprint(provider, main.record(work)), move["fingerprint"])
+        self.assertEqual((rig.where(work)["on"], main.move_state(work)), (["Main"], "returned"))
+        rig.nothing_lost()
+
+    # Expected to fail until the moves have reports/P3-restore.md's ask 3: today the decline leaves the link row naming
+    # the Laptop, then nobody, and the copy's sign-in goes. Ask 3 adds no name to key this on; once Moves._close writes
+    # the epoch beside a declined sign-in (`set_epoch`), as ask 3 has it, this runs as an ordinary test.
+    if "set_epoch" not in moves_module.Moves._close.__code__.co_names:
+        test_a_declined_offer_made_again_comes_back = unittest.expectedFailure(
+            test_a_declined_offer_made_again_comes_back)
+
+
 class MergeTests(RestoreTestCase):
     """A Linked Mac's folder put back while its merge plan runs (§7.4; P3-merge.md, "What no test can catch")."""
     service = LinkService                   # the real one: the rig's leaves out the state, which shows the plan
@@ -335,27 +428,29 @@ class MergeTests(RestoreTestCase):
     def plan(mac):
         return mac.engine.snapshot()["link"]["merge"]
 
-    def merging(self, provider):
-        """(rig, Laptop, the Laptop's own Work, its Solo): the Laptop came with its own Work, which the Main Mac has too
-        (rule 1: put away here), and Solo (rule 2: it goes to the Main Mac). Its plan waits for the owner."""
+    def merging(self, provider, *, live=False):
+        """(rig, Laptop, the Laptop's own Work, its Solo, its Other or None): the Laptop came with its own Work, which
+        the Main Mac has too (rule 1: put away here), and Solo (rule 2: it goes to the Main Mac); with `live` also
+        Other, the login its app is on (rule 2 as well). Its plan waits for the owner."""
         rig = self.rig(moves=Moves)
         main, laptop = rig.mac("Main"), rig.mac("Laptop")
         main.add(provider, HOME, live=True)
         main.add(provider, WORK)
         work, solo = laptop.add(provider, WORK), laptop.add(provider, SOLO)
+        other = laptop.add(provider, OTHER, live=True) if live else None
         rig.link(main, laptop, review=True)
         for mac in (main, laptop):
             mac.tick()
         rig.run()
         rig.live(SETTLE)
-        return rig, laptop, work, solo
+        return rig, laptop, work, solo, other
 
     def test_a_database_put_back_while_the_merge_plan_runs(self):
         """The database from right after the confirm, put back once the plan is done. The plan goes on (`running`) and
         ends; Work, nobody's here (`retired`, not `signin`), asks for nothing, and Solo stays on the Main Mac."""
         for provider in APPS:
             with self.subTest(provider=provider):
-                rig, laptop, work, solo = self.merging(provider)
+                rig, laptop, work, solo, _other = self.merging(provider)
                 merge.confirm(laptop.link, self.plan(laptop)["rows"])
                 saved = laptop.copy()
                 rig.live(SETTLE + 90)
@@ -369,20 +464,66 @@ class MergeTests(RestoreTestCase):
                 rig.nothing_lost()
 
     def test_the_whole_folder_put_back_right_after_the_confirm(self):
-        """The whole folder from before the confirm, put back right after K3 made Solo `adopted` here at a new epoch: the
-        copy's sign-in has no such epoch, and is still Solo's only one. It stays (it got that epoch by K3 alone), the
-        plan is asked again, and Solo goes to the Main Mac."""
+        """The data folder from before the confirm, put back right after K3 made Solo and Other `adopted` here at new
+        epochs, before K4 gave them. The price that §0A A31 point 2 accepts: the copy's sign-ins have no such epoch, so
+        they are `old` and go, as the item can't tell them from ones another Mac has. Solo asks for a sign-in, and the
+        restore's answer names it; Other, the login the app is on, is saved again at once and isn't named. Work, still
+        `unmerged` as in the copy, keeps its own: no other usable row has a sign-in. The plan is asked again and
+        ends."""
         for provider in APPS:
             with self.subTest(provider=provider):
-                rig, laptop, _work, solo = self.merging(provider)
+                rig, laptop, work, solo, other = self.merging(provider, live=True)
                 saved = laptop.copy()
                 merge.confirm(laptop.link, self.plan(laptop)["rows"])
+                rig.may_lose(solo)
                 self.put_back(laptop, saved)
-                self.assertEqual((self.plan(laptop)["state"], rig.where(solo)["on"]), ("ready", ["Laptop"]))
+                self.assertEqual((self.plan(laptop)["state"], laptop.link.told["signin"], laptop.asks()),
+                                 ("ready", [laptop.account(solo)["label"]], {(provider, solo.identity)}))
+                self.assertEqual({row["email"] for row in laptop.engine.store.accounts()
+                                  if not is_frozen(row) and laptop.record(row["email"]) is not None}, {WORK, OTHER})
+                self.assertEqual((rig.where(work)["on"], rig.where(other)["on"]), (["Laptop"], ["Laptop"]))
                 merge.confirm(laptop.link, self.plan(laptop)["rows"])
                 rig.live(SETTLE + 60)
-                self.assertEqual((self.plan(laptop)["state"], rig.where(solo)["on"]), ("done", ["Main"]))
-                rig.nothing_lost()
+                self.assertEqual((self.plan(laptop)["state"], rig.where(other)["on"]), ("done", ["Main"]))
+                rig.nothing_lost(solo)
+
+    def test_a_folder_from_before_the_link_after_a_sign_in_by_hand(self):
+        """§0A A31 point 2's walk. The Laptop came with Work; K3 adopted it and K4 gave it to the Main Mac. Then the
+        owner signed in to Work by hand on the Laptop, and `adopt` holds that sign-in as `adopted` at a new epoch, the
+        mark K3 wrote. The folder from before the link, put back: its sign-in is the one the Main Mac took, and no
+        usable Work on the Laptop has it. While the app is on the login typed by hand, that saves Work again at once;
+        once the owner has signed in to Other by hand too, Work asks for a sign-in here and the restore's answer names
+        it."""
+        for provider, then in [(app, then) for app in APPS for then in ("work", "other")]:
+            with self.subTest(provider=provider, the_app_is_on=then):
+                rig = self.rig(moves=Moves)
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                main.add(provider, HOME, live=True)
+                work = laptop.add(provider, WORK)
+                before = laptop.copy()
+                rig.link(main, laptop)
+                for mac in (main, laptop):
+                    mac.tick()
+                rig.run()
+                rig.live(SETTLE + 90)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                given = {move["fingerprint"] for move in laptop.tables().moves if move["identity"] == work.identity}
+                typed = laptop.type_login(provider, WORK)
+                laptop.tick()
+                if then == "other":
+                    laptop.type_login(provider, OTHER)
+                    laptop.tick()
+                self.put_back(laptop, before)
+                record = laptop.record(work)
+                self.assertNotIn(record and moves_module._fingerprint(provider, record), given)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                if then == "work":
+                    self.assertEqual((rig.where(typed)["on"], laptop.link.told["signin"]), (["Laptop"], []))
+                    rig.nothing_lost()
+                else:                   # the copy doesn't have what was typed, and the Main Mac has Work
+                    self.assertEqual((record is None, laptop.link.told["signin"]),
+                                     (True, [laptop.account(work)["label"]]))
+                    rig.nothing_lost(typed)
 
 
 class UseThemHereTests(RestoreTestCase):

@@ -69,6 +69,7 @@ class _Restore:
         self.waits = set()              # ... of those, the ones whose move stays `taking` for the first pass
         self.revived = set()            # refs in `standing.lost` that got their row back (§0A A10 point 9)
         self.away, self.signin, self.where = [], [], set()
+        self.live = {}                  # {app: the account it is signed in to here}, read when a row first asks
 
     def run(self):
         if self.ended and not self.copy:
@@ -209,9 +210,6 @@ class _Restore:
                 if verdict == "signin" and self.main:   # on a Linked Mac step 4 makes it `retired`: it doesn't ask
                     self.signin.append(row["label"])
             elif verdict in ("here", "old", "signin"):
-                if verdict == "old" and self._adopted_here(row):
-                    verdict = "here"
-                    self.moves.set_epoch(row, self.item.held[self._ref(row)].epoch)
                 if verdict != "here":           # the sign-in isn't this holding's, or nobody's (after a link's end, X3)
                     _drop(self.vault, row)
                 record = self._source(row) if verdict == "here" and not self.copy and not (
@@ -220,11 +218,28 @@ class _Restore:
                     self._fill(row, record, self.item.held[self._ref(row)].epoch)
                     continue
                 self._usable(row)
-                if not self.vault.path(key).exists():
+                if not self.vault.path(key).exists() and row["identity"] != self._live(row["provider"]):
                     self.signin.append(row["label"])
         if not (self.ended or self.copy):
             for ref in self.standing.lost:
                 self._lost(ref)
+
+    def _live(self, provider):
+        """The account Claude Code or Codex is signed in to here, read as Engine.sense_active reads it, which runs only
+        after the restore. Its row doesn't ask: mirror() or Engine._repair_codex saves that login again at once (§0A A31
+        point 2). None when it can't be read, and where this AccountDeck doesn't keep the login."""
+        if provider not in self.live:
+            self.live[provider] = None
+            if self.engine.owns_login:
+                try:
+                    if provider == CLAUDE:
+                        self.live[provider] = self.engine.cli.adapter.active_identity()
+                    else:
+                        found = self.engine.providers[CODEX].active_identity()
+                        self.live[provider] = found.identity if found.status == "ok" else None
+                except (*FAILS, KeychainError):
+                    pass                # unknown: its row is named as one that asks, which is the safe side
+        return self.live[provider]
 
     def _out_of_use(self, row):
         """"away": another Mac has the sign-in; "signin": nobody is known to. Frozen first, then the record, its stash and
@@ -235,24 +250,15 @@ class _Restore:
             self.rows.update(key, owner="moved", flags=flags)
         _drop(self.vault, row)
 
-    def _adopted_here(self, row):
-        """An `old` row whose sign-in is still this holding's: the item holds the account as `adopted`, from no Mac and
-        by no move (the merge's K3, or `adopt`), and the folder knew it in no link (no link row, or one at epoch 0). It
-        got its epoch here after the copy was made, by that one step, and never changed hands: `old` guards against a
-        sign-in from an earlier holding (§0A A9, A11), which this is not, and deleting it would lose the only copy. It
-        stays, and gets the epoch beside it as K3 wrote it (reports/P3-restore.md, "Questions")."""
-        mark = self.item.held.get(self._ref(row))
-        if mark is None or (mark.status, mark.origin, mark.move) != ("adopted", None, None):
-            return False
-        link = self.store.account(row["provider"], row["identity"])
-        return link is None or not link["epoch"]
-
     def _source(self, row):
-        """The record a "here" account without one gets back (§6.11 step 1, §0A A10 point 9): the sign-in was on its way
-        out when the folder was copied, and came back. Of the account's `link-out`s of a give, the newest, those whose
-        sign-in carries the item's epoch first (Claude Code's in the record, Codex's beside it; without one, the link
-        row's, as in Keyring.check); and the `link-out` of the move that `held` names, the Main Mac's own Add once
-        decided (§0A A24 point 3). None for an account the item doesn't hold: then what the vault has is all there is."""
+        """The record a "here" account without one gets back (§6.11 step 1, §0A A10 point 9): only this holding's
+        sign-in, of three kinds (§0A A31 point 5). The `link-out` of the move that `held` names (the Main Mac's own Add,
+        §0A A24 point 3); a give's whose sign-in carries the item's epoch (Claude Code's in the record, Codex's beside
+        it; one without goes by the folder's link row, as in Keyring.check): the give was declined, or never sent; and
+        a give's whose own epoch is the item's: an offer that a restore made again was declined, and the account is
+        held at the move's epoch since (step 3). Of several such, the newest. Any other `link-out` stays out, whichever
+        is newest: one left over from a give that was taken holds a sign-in that the Mac which took it has renewed.
+        None for an account the item doesn't hold: then what the vault has is all there is."""
         provider, identity = row["provider"], row["identity"]
         mark = self.item.held.get(self._ref(row))
         if mark is None:
@@ -262,10 +268,11 @@ class _Restore:
             out = self.moves._record(OUT + name)
             if not _about(out, provider, identity) or _account_of(provider, out["record"]) != identity:
                 continue
-            own = mark.move is not None and out.get("move") == mark.move
-            if own or out.get("kind") in GIVES:
-                found.append((own or _epoch_in(out, link) == mark.epoch, _int(out.get("epoch")), out["record"]))
-        return max(found, key=lambda one: one[:2])[2] if found else None
+            epoch = _int(out.get("epoch"))
+            if mark.move is not None and out.get("move") == mark.move or out.get("kind") in GIVES and (
+                    _epoch_in(out, link) == mark.epoch or epoch == mark.epoch):
+                found.append((epoch, out["record"]))
+        return max(found, key=lambda one: one[0])[1] if found else None
 
     def _fill(self, row, record, epoch):
         """The record into a row that has none, as R5 and Sign In Again put one there (Moves._fill): while the row is
