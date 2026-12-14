@@ -94,7 +94,8 @@
       askBack: 'Ask for It Back',
       heldNone: 'No account from this deck',
       heldNoneLead: 'When {mac} uses one, it shows here with how much is left.',
-      details: 'Details for {label}'
+      details: 'Details for {label}',
+      locked: 'locked by Claude'
     },
 
     // The other apps, as small cards under the blue one.
@@ -106,7 +107,8 @@
       out: 'Out',
       back: 'back {when}',
       signedOut: '{label} · signed out',
-      switching: 'Switching to {label}…'
+      switching: 'Switching to {label}…',
+      onHold: '{label} · on hold'
     },
 
 
@@ -222,7 +224,7 @@
       relayLostDetail: 'Every account stays where it is until the relay is set up again.',
       relayLostThere: 'Every account stays where it is. Set the relay up again on {main}.',
       relayDeleted: 'This link was deleted at the relay. Stop linking, then set it up again. Every account stays where it is.',
-      relayDeletedThere: 'This link was deleted at the relay. Every account stays where it is until linking is set up again on {main}.',
+      relayDeletedThere: 'This link was deleted at the relay. Set linking up again on {main}, then unlink this Mac and link it again. Every account stays where it is.',
       relayAgain: 'Set Up Again…',
       unusableTitle: '{app} sign-ins from {main} didn’t work on {mac}',
       unusableDetail: 'Nothing was lost. {label} is still on {main}.',
@@ -255,7 +257,20 @@
       useItTitle: '{label}’s weekly limit resets in {countdown} with {left}% unused',
       useItDetail: 'Switch to it now to use that room before it resets.',
       suggestTitle: '{label} has more room',
-      suggestDetail: '{left}% left. {from} is running low.'
+      suggestDetail: '{left}% left. {from} is running low.',
+      // In a list of names, and a time inside a sentence.
+      at: 'at {clock}', and: '{names} and {last}', more: '{names} and {n} more',
+      allOutOne: 'That’s in {countdown}. {resets} has a limit reset.',
+      stoppedOneWait: '{name} needs you to type continue once a limit refills.',
+      recoverOne: '{app} was switching from {from} to {to} when AccountDeck stopped. Recover puts back the sign-in it had before.',
+      importOne: '1 account came from your PC', importOneDetail: '1 needs a look before it can be used.',
+      removedHere: 'This Mac was removed from the link',
+      copiedTitle: 'This AccountDeck was copied from {mac}',
+      copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
+      useHere: 'Use Them Here…',
+      claimedTitle: '{mac} says it has {names}',
+      claimedOne: '{main} put its own sign-in for it away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and it comes back.',
+      claimedMany: '{main} put its own sign-ins for them away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and they come back.'
     },
 
     list: {
@@ -312,7 +327,15 @@
       signInSay: 'Sign in to {label} again',
       save: 'Save',
       details: 'Details for {label}',
-      moreFor: 'More for {label}'
+      moreFor: 'More for {label}',
+      soon: 'in {countdown}', today: 'today',
+      locked: 'locked', lockedBy: 'Locked by Claude', off: 'not available', amount: 'left',
+      noLimitHelpCodex: 'OpenAI gives this account no 5-hour limit. Only its weekly limit applies.',
+      importing: 'Open Claude Desktop once on this Mac to finish importing this account.',
+      incomplete: 'Its sign-in is incomplete', missing: 'Its saved sign-in is missing',
+      onPC: 'Still on the PC', moved: 'Moved to Mac',
+      resetsOn: '{resets} on {label}',
+      terminals: 'terminals', terminalsOn: '{mac}’s terminals', appOn: '{app} on {mac}'
     },
 
     menu: {
@@ -350,7 +373,10 @@
       whyError: 'The last check failed: {error}',
       temporary: 'Claude gives a new account this 5-hour limit until it verifies the account.',
       locked: 'Claude locked this limit. The terminals don’t depend on it.',
-      resetDoubt: 'A limit reset may have been used at {clock}. AccountDeck is reading this account again.'
+      resetDoubt: 'A limit reset may have been used at {clock}. AccountDeck is reading this account again.',
+      times: '{title} ×{n}', refills: 'Refills {what}.', never: 'It doesn’t expire.',
+      spent: '{used} of {limit} this month', spentOpen: '{used} this month', extraOn: 'On',
+      extraHelp: 'Past a limit, Claude keeps working at API prices and charges this account.'
     },
 
     // The Main Mac looking at a Linked Mac: a short summary.
@@ -532,6 +558,33 @@
     },
 
     // Google's terms, once, before the first Save, Add or Switch in Antigravity.
+    resets: {
+      unnamed: 'Limit reset', choose: 'Which limit reset to use',
+      effect: 'The refill is immediate. The day the weekly limit resets stays the same.',
+      changed: 'This account’s limit resets changed since you opened this. Check them and confirm again.',
+      noAnswer: 'AccountDeck didn’t answer, so it isn’t known whether this was sent. Close this and look at the account before you try again.'
+    },
+
+    remove: {
+      title: 'Remove {label}?',
+      effect: 'AccountDeck forgets this sign-in. The account itself isn’t affected, and you can add it again later.',
+      changed: 'Something changed since you opened this. Check it and confirm again.',
+      ok: 'Remove'
+    },
+
+    recover: {
+      title: 'Recover {app}’s sign-in?', titleOn: 'Recover {app}’s sign-in on {mac}?',
+      claude: 'Claude closes and opens again with the sign-in it had before the switch.',
+      claude_cli: 'Your terminals get back the sign-in they had before the switch, unless Claude Code has changed it since. No terminal is closed.',
+      codex: 'Codex gets back the sign-in it had before the switch.',
+      agy: 'Which sign-in should agy keep?', agyOn: 'Which sign-in should agy on {mac} keep?',
+      agyRunning: 'agy is running. Quit it first to put a sign-in back; keeping what it has now works at any time.',
+      choose: 'The sign-in agy keeps',
+      before: 'Keep {label} (before the switch)', beforeNone: 'Leave agy signed out (as before the switch)',
+      after: 'Keep {label} (the switch’s target)', keep: 'Keep what agy has now',
+      nowSignedIn: 'It is signed in to {email}.', nowSignedOut: 'It is signed out.', nowUnknown: 'AccountDeck can’t read its sign-in right now.'
+    },
+
     terms: {
       title: 'Antigravity accounts and Google’s terms',
       forbidden: 'Google’s terms for Antigravity say that using third-party tools to access it is not allowed, and that automating account rotation is not supported.',
@@ -746,6 +799,13 @@
       versionGap: ['Update AccountDeck on {mac}', '{mac} runs {old}; {other} runs {new}.'],
       test: ['AccountDeck 2', 'Notifications are on. Alerts look like this.'],
       critical: ['allOut', 'switchFailed', 'swapBlocked']
+    },
+
+    // The tab's title and a browser's notifications; and what VoiceOver hears about a reset that comes.
+    tab: { out: '{n} out', incident: 'Incident', more: '{message} (+{n} more)' },
+    heard: {
+      soon: '{label}’s {window} limit resets in {countdown}', resetting: '{label}’s {window} limit is resetting',
+      refilled: '{label}’s {window} limit refilled'
     },
 
     // What went wrong with a click, when the server sent no words of its own.
