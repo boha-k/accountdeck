@@ -240,8 +240,10 @@ def every_item():
          main(told("relay_lost", "relay_again", main=STUDIO, deleted=False))),
         ("relay_lost", "relay_lost", {"main": None, "deleted": True, "text": "About relay_lost."},
          [press("stop", "sheet", "link-stop", "there")], main(told("relay_lost", "stop", main=STUDIO, deleted=True))),
+        ("relay_lost", "relay_lost", {"main": STUDIO, "deleted": True, "text": "About relay_lost."}, [open_macs],
+         book(told("relay_lost", "open_macs", main=STUDIO, deleted=True))),
         ("claimed", "claimed:mac_b00002", {"mac": BOOK, "main": STUDIO, "labels": ["Beta"], "text": "About claimed."},
-         [open_macs, press("dismiss", "action", "link-dismiss", "there", kind="claimed")],
+         [open_macs, press("dismiss", "action", "link-dismiss", kind="claimed")],
          main(told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Beta"]))),
         ("unusable", "unusable:claude_cli:mac_b00002",
          {"from": STUDIO, "to": BOOK, "label": "Beta", "text": "About unusable."},
@@ -656,7 +658,7 @@ class NeedsTests(unittest.TestCase):
     def main_macs_list(self):
         """What the Mac Studio's deck brings: some with a button for whoever sits there, some about the MacBook Pro."""
         link = linked("main", macs=(BOOK, AIR), notice=[
-            told("claimed", "open_macs", "dismiss", mac=AIR, labels=["Gamma"]),
+            told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Gamma"]),
             told("unusable", "lend_again", provider="codex", label="Beta", **{"from": STUDIO, "to": AIR})])
         for mac in link["macs"][1:]:
             mac["review"] = True
@@ -676,21 +678,24 @@ class NeedsTests(unittest.TestCase):
             "signed_out", "signins_end", "claimed", "unusable", "switching", "adding", "degraded", "link_review",
             "link_review"])
         # Everything as that Mac has it, also the buttons that only work there: the page draws them off and says where.
-        # Less what it says about this Mac: this Mac's own list says that, with the button.
+        # Less what it says about this Mac: this Mac's own list says that, with the button. But `claimed` stays, and can
+        # be put away from here: only the Main Mac knows it.
         expected = [item for item in copy.deepcopy(theirs["items"]) if item["key"] != f"link_review:{REFS[BOOK]}"]
         # That Mac may run a newer build: an item, an app and buttons this one can't draw are left out and not counted.
-        theirs["items"] += [{**signed_out, "key": "k1", "kind": "from_the_future"},
-                            {**signed_out, "key": "k2", "provider": "hal"}, {**signed_out, "key": "k3", "level": "bad"}]
+        # The rest of its list stays.
+        theirs["items"][:0] = [{**signed_out, "key": "k1", "kind": "from_the_future"}, {**signed_out, "key": None},
+                               {**signed_out, "key": "k2", "provider": "hal"}, {**signed_out, "key": "k3", "level": "bad"},
+                               {**signed_out, "key": "k4", "kind": "notice", "level": "grave"}]
         ends["actions"] += [{**ends["actions"][0], "id": "ask_a_friend"},
                             {**degraded["actions"][0], "args": {"url": "file:///etc/passwd"}},
                             {**ends["actions"][0], "where": "on the moon"}]
         ends["actions"][0]["hint"] = "new here"
-        theirs["count"] += 3
+        theirs["count"] += 4
         before = copy.deepcopy(theirs)
         block = self.join(theirs)
         self.assertEqual((block["count"], block["items"]), (4, expected))
         self.assertEqual([(item["kind"], *(button["where"] for button in item["actions"])) for item in block["items"]], [
-            ("signed_out", "there"), ("signins_end", "any"), ("claimed", "there", "there"), ("unusable", "there"),
+            ("signed_out", "there"), ("signins_end", "any"), ("claimed", "there", "any"), ("unusable", "there"),
             ("switching", "any", "any"), ("adding", "there", "there"), ("degraded", "here"), ("link_review",)])
         self.assertEqual(self.blue(block), ["signins_end"])
         self.assertEqual(theirs, before)

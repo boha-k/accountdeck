@@ -615,8 +615,9 @@ def _notices(view):
 
 # ---- linked Macs ----
 # Each of these belongs to the Mac it is about: a Linked Mac shows some in its own list, some in the Main Mac's, and
-# two in both (SPEC §8.6). No link action is ever asked for from afar (§0A A5), so in a Mac's own list, which may
-# travel in a deck, their buttons are for whoever sits there.
+# two in both (SPEC §8.6). What is done about the link is done at the Mac it concerns (§0A A5), so in a Mac's own list,
+# which may travel in a deck, their buttons are for whoever sits there. Only `claimed` can be put away from afar: the
+# owner may read it at the Mac it is about.
 
 def _link_down(view):
     if view.connection.get("state") == "offline":
@@ -799,7 +800,8 @@ def _link_button(name, notice, view):
     """A button the notice names (SPEC §8.1), if this build knows it."""
     where, app, account = "here" if view.joined else "there", _app(notice.get("provider")), _text(notice.get("account"))
     if name == "dismiss":
-        return _button("dismiss", "action", "link-dismiss", where, kind=notice["kind"])
+        return _button("dismiss", "action", "link-dismiss", "any" if notice["kind"] == "claimed" else where,
+                       kind=notice["kind"])
     if name == "open_macs":
         return _button("open_settings", "pane", "macs", where)
     if name == "relay_again":
@@ -842,14 +844,15 @@ def _open_here(view):
 
 def _from_the_deck(view):
     """The Main Mac's own items, as far as this build knows them: that Mac may run a newer one. What its list says about
-    the Mac you sit at is left out: this Mac's own list says it, with the button. A button that only works there stays,
-    for the page to draw off and to say where it works (DESIGN §5.1). Without a fresh word from the Main Mac nobody
-    knows whether a job still runs; while the two can't talk, no deck is shown at all."""
+    the Mac you sit at is left out: this Mac's own list says it, with the button. Not so `claimed`, which only the Main
+    Mac knows. A button that only works there stays, for the page to draw off and to say where it works (DESIGN §5.1).
+    Without a fresh word from the Main Mac nobody knows whether a job still runs; while the two can't talk, no deck is
+    shown at all."""
     apart = view.connection.get("state") == "update_needed"
     for item in _rows(_dict(view.state.get("needs")).get("items")) if not apart else ():
         key, kind, level, provider = (_text(item.get(part)) for part in ("key", "kind", "level", "provider"))
         known = kind in KINDS and level in LEVELS and KINDS[kind] in (None, level) and provider in (None, *APPS)
-        if (key is None or not known or (view.ref and key.endswith(f":{view.ref}"))
+        if (key is None or not known or (view.ref and key.endswith(f":{view.ref}") and kind != "claimed")
                 or (view.silent and (level == "wait" or kind == "reconfirm"))):
             continue
         yield _item(kind, _dict(item.get("args")), key=key, level=level, provider=provider, account=item.get("account"),
