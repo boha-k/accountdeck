@@ -10,7 +10,9 @@ import os
 
 os.environ["ACCOUNTDECK_SAFE_MODE"] = "1"
 
+import errno  # noqa: E402
 import signal  # noqa: E402
+import struct  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -99,6 +101,51 @@ class LiveProcessIdentity(unittest.TestCase):
         self.assertTrue(procs.proc_start_matches(self.row.ctime, text))
         self.assertFalse(procs.proc_start_matches(self.row.ctime + 20_000_000, text))
         self.assertTrue(procs.proc_start_matches(self.row.ctime, str(self.row.ctime)))   # synthetic registries
+
+
+class ClaudeCodeAsAScript(unittest.TestCase):
+    """npm's Claude Code, and the copy inside a program on its Agent SDK, are a `node` to macOS. The live snapshot knows
+    them by the command line, keeps nothing else of it, and shows none of the other scripts a Mac runs."""
+
+    def test_the_snapshot_shows_claude_code_and_no_other_script(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        paths = Paths.synthetic(Path(folder.name) / "root")
+        modules = "/x/node_modules/@anthropic-ai/"
+        table = {201: ("node", ["node", modules + "claude-code/cli.js", "--token=made-up"], True),
+                 202: ("bun", ["bun", modules + "claude-agent-sdk/cli.mjs"], True),
+                 203: ("deno", ["deno", "/x/bin/claude"], True),
+                 204: ("node", ["claude", ""], True),                   # the title it gives itself
+                 205: ("node", None, True),                             # what can't be read may be one
+                 206: ("node", ["node", "/x/claude-code-viewer/cli.js", "--token=made-up"], True),
+                 207: ("node", ["node", modules + "claude-code/cli.js"], False)}      # another user's
+
+        class Kernel:
+            def listpids(self):
+                return list(table)
+
+            def pidpath(self, pid, buffer=None):
+                return str(paths.temp_root / "bin" / table[pid][0])
+
+            def bsdinfo(self, pid):
+                if not table[pid][2]:
+                    return None, errno.EPERM
+                return libproc.BSDINFO.pack(0, 2, 0, pid, 1, 501, *[0] * 6, b"node", b"node", *[0] * 6, 1_800_000_000, 5), 0
+
+            def shortinfo(self, pid):
+                return libproc.SHORTINFO.pack(pid, 1, 1, 2, b"node", 0, 502, *[0] * 6)
+
+            def procargs(self, pid):
+                argv = table[pid][1]
+                return None if argv is None else struct.pack("<i", len(argv)) + b"/x/node\0\0" + b"".join(
+                    word.encode() + b"\0" for word in argv)
+
+        before = libproc.use_api(Kernel())
+        self.addCleanup(libproc.use_api, before)
+        rows = {row.pid: row for row in procs.get_controller(paths, demo=False, allow_readonly=True).snapshot()}
+        self.assertEqual(sorted(rows), [201, 202, 203, 204, 205])
+        self.assertEqual({row.kind for row in rows.values()}, {"claude_script"})
+        self.assertEqual(rows[201].cmdline, modules + "claude-code/cli.js")
 
 
 class ConsentCannotWiden(unittest.TestCase):
