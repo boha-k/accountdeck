@@ -1886,3 +1886,15 @@ a.btn:hover { text-decoration: none; }
 @media (prefers-contrast: more) {
   .log { box-shadow: inset 0 0 0 1px var(--line-strong); }
 }
+
+/* ---------- E4: linked Macs ---------- */
+
+/* Long names of Macs ("Alexander's MacBook Pro"): the heading keeps its place and the toolbar its height, and the names in
+   the picker and in a menu end in an ellipsis. */
+.toolbar { grid-template-columns: minmax(200px, 1fr) minmax(0, auto) auto; }
+.picker,
+.picker__macs,
+.picker__mac,
+.menu__label { min-width: 0; }
+.picker__popup { max-width: 100%; }
+.menu__label { overflow: hidden; text-overflow: ellipsis; }
