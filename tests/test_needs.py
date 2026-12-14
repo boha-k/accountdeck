@@ -243,8 +243,10 @@ def every_item():
         ("relay_lost", "relay_lost", {"main": STUDIO, "deleted": True, "text": "About relay_lost."}, [open_macs],
          book(told("relay_lost", "open_macs", main=STUDIO, deleted=True))),
         ("claimed", "claimed:mac_b00002", {"mac": BOOK, "main": STUDIO, "labels": ["Beta"], "text": "About claimed."},
-         [open_macs, press("dismiss", "action", "link-dismiss", kind="claimed")],
-         main(told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Beta"]))),
+         [open_macs, press("dismiss", "action", "link-dismiss", "there", kind="claimed")],
+         # Its alert, which any Mac can dismiss, was only the notification.
+         state(alpha, beta, alerts=[alert("link", title=f"{BOOK} says it has Beta", window="claimed", dismissed=True)],
+               link=linked("main", notice=[told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Beta"])]))),
         ("unusable", "unusable:claude_cli:mac_b00002",
          {"from": STUDIO, "to": BOOK, "label": "Beta", "text": "About unusable."},
          [press("try_again", "action", "link-lend-again", "there", mac="mac_b00002", provider="claude_cli")],
@@ -678,8 +680,8 @@ class NeedsTests(unittest.TestCase):
             "signed_out", "signins_end", "claimed", "unusable", "switching", "adding", "degraded", "link_review",
             "link_review"])
         # Everything as that Mac has it, also the buttons that only work there: the page draws them off and says where.
-        # Less what it says about this Mac: this Mac's own list says that, with the button. But `claimed` stays, and can
-        # be put away from here: only the Main Mac knows it.
+        # Less what it says about this Mac: this Mac's own list says that, with the button. But `claimed` stays: only the
+        # Main Mac knows it, and only there it can be put away.
         expected = [item for item in copy.deepcopy(theirs["items"]) if item["key"] != f"link_review:{REFS[BOOK]}"]
         # That Mac may run a newer build: an item, an app and buttons this one can't draw are left out and not counted.
         # The rest of its list stays.
@@ -695,7 +697,7 @@ class NeedsTests(unittest.TestCase):
         block = self.join(theirs)
         self.assertEqual((block["count"], block["items"]), (4, expected))
         self.assertEqual([(item["kind"], *(button["where"] for button in item["actions"])) for item in block["items"]], [
-            ("signed_out", "there"), ("signins_end", "any"), ("claimed", "there", "any"), ("unusable", "there"),
+            ("signed_out", "there"), ("signins_end", "any"), ("claimed", "there", "there"), ("unusable", "there"),
             ("switching", "any", "any"), ("adding", "there", "there"), ("degraded", "here"), ("link_review",)])
         self.assertEqual(self.blue(block), ["signins_end"])
         self.assertEqual(theirs, before)

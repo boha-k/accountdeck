@@ -616,8 +616,8 @@ def _notices(view):
 # ---- linked Macs ----
 # Each of these belongs to the Mac it is about: a Linked Mac shows some in its own list, some in the Main Mac's, and
 # two in both (SPEC §8.6). What is done about the link is done at the Mac it concerns (§0A A5), so in a Mac's own list,
-# which may travel in a deck, their buttons are for whoever sits there. Only `claimed` can be put away from afar: the
-# owner may read it at the Mac it is about.
+# which may travel in a deck, their buttons are for whoever sits there. That goes for Dismiss too: a Mac that claims an
+# account it was never given must not be able to hide that (`claimed`).
 
 def _link_down(view):
     if view.connection.get("state") == "offline":
@@ -800,8 +800,7 @@ def _link_button(name, notice, view):
     """A button the notice names (SPEC §8.1), if this build knows it."""
     where, app, account = "here" if view.joined else "there", _app(notice.get("provider")), _text(notice.get("account"))
     if name == "dismiss":
-        return _button("dismiss", "action", "link-dismiss", "any" if notice["kind"] == "claimed" else where,
-                       kind=notice["kind"])
+        return _button("dismiss", "action", "link-dismiss", where, kind=notice["kind"])
     if name == "open_macs":
         return _button("open_settings", "pane", "macs", where)
     if name == "relay_again":
