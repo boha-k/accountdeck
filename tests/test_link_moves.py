@@ -1488,8 +1488,9 @@ class CodexUnusableTests(TwoMacsTestCase):
 
 
 class RefusedLookTests(TwoMacsTestCase):
-    """§0A A28 point 7: the provider refuses a look at the Codex sign-in in this Mac's own auth.json, which AccountDeck
-    never renews."""
+    """§0A A28 point 7 as A29 point 1 words it: the provider refuses a look at the Codex sign-in in this Mac's own
+    auth.json, which AccountDeck never renews. It is `refused`, not dead: nothing moves it by itself, nobody counts on it,
+    and nothing is brought back or deleted on its strength."""
 
     def lent(self):
         rig, main, laptop, work = self.two_macs("codex")
@@ -1506,16 +1507,19 @@ class RefusedLookTests(TwoMacsTestCase):
         mac.engine.accounts.read(mac.account(who, "codex")["id"], active_identity={"codex": who.identity})
         return [one["health"] for one in mac.link.moves.holdings()]
 
-    def test_with_hours_left_on_its_access_token_it_is_dead_here(self):
-        """Nothing sends it back by itself, and the Laptop's notes say it is dead, until a look works. A sign-in that
-        comes by a move again is judged anew."""
+    def test_with_hours_left_on_its_access_token_it_is_refused_here(self):
+        """The Laptop's notes say `refused`, which the Main Mac doesn't take for dead, and nothing sends it back by itself
+        until a look is answered. A sign-in that comes by a move again starts without the mark."""
         rig, main, laptop, work = self.lent()
-        self.assertEqual(self.look(laptop, work), ["needs_signin"])
-        self.assertEqual(rig.give_back(work, reason="idle"), {"waiting": "It needs a new sign-in."})
+        self.assertEqual(self.look(laptop, work), ["refused"])
+        laptop.link.send_soon()
+        rig.run()
+        self.assertFalse(main.link.dead(protocol.account_ref("codex", work.identity)))
+        self.assertEqual(rig.give_back(work, reason="idle"), {"waiting": "AccountDeck can’t confirm this sign-in yet."})
         rig.authority.accept(work.identity, "Laptop")
         self.assertEqual(self.look(laptop, work), ["ok"])
         rig.authority.refuse(work.identity, "Laptop")
-        self.assertEqual(self.look(laptop, work), ["needs_signin"])
+        self.assertEqual(self.look(laptop, work), ["refused"])
         rig.authority.accept(work.identity, "Laptop")
         self.assertIn("move", rig.give_back(work))      # by hand: no look of the Laptop's since
         rig.run()
@@ -1534,8 +1538,8 @@ class RefusedLookTests(TwoMacsTestCase):
                 self.assertEqual(self.look(laptop, work), ["ok"])
 
     def test_the_main_mac_s_own(self):
-        """The Main Mac names nobody for an account whose sign-in in its own auth.json is refused. Once Codex there has
-        another account, that one's reading is judged as any saved sign-in's."""
+        """The Main Mac goes on naming itself for an account whose sign-in in its own auth.json is refused. Once Codex
+        there has another account, that one's reading is judged as any saved sign-in's."""
         rig, main, laptop, work = self.two_macs("codex")
         rig.lend(work, laptop)
         rig.run()
@@ -1544,9 +1548,10 @@ class RefusedLookTests(TwoMacsTestCase):
         main.use(work, "codex")
         rig.authority.refuse(work.identity, "Main")
         self.look(main, work)
+        self.assertIn("refused", main.account(work, "codex")["flags"])
         ref = protocol.account_ref("codex", work.identity)
         self.assertEqual([(one["holder"], one["status"]) for one in main.link.moves.accounts_for(laptop.id)
-                          if one["ref"] == ref], [(None, "signin")])
+                          if one["ref"] == ref], [(main.id, "held")])
         main.type_login("codex", "other@example.test")
         self.look(main, work)
         self.assertNotIn("refused", main.account(work, "codex")["flags"])
@@ -1688,6 +1693,32 @@ class LeftOverTests(DeliverTestCase):
         rig.run()
         self.assertEqual(rig.where(again)["on"], ["Air"])
 
+    def test_a_delivery_held_back_by_a_leftover_goes_at_the_tick_that_deletes_it(self):
+        """§0A A29 point 3: the Laptop gives Work back, and the deletion of that return's `link-out` fails. A new sign-in
+        of Work made there waits for that leftover, sealed, and the tick that deletes it sends it."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        real = laptop.engine.vault.remove
+
+        def remove(name):
+            if not name.startswith("link-out-"):
+                return real(name)
+        with mock.patch.object(laptop.engine.vault, "remove", side_effect=remove):
+            rig.give_back(work)
+            rig.run()
+            back = laptop.tables().moves[-1]
+            self.assertEqual((back["kind"], back["state"], laptop.link.moves._ids("link-out-")),
+                             ("return", "took", [back["id"]]))
+            self.signed_in(laptop, WORK)
+            add = laptop.tables().moves[-1]
+            self.assertEqual((add["kind"], add["state"]), ("deliver", "freezing"))
+        laptop.tick()
+        laptop.engine.runner.wait(30)
+        self.assertEqual((laptop.link.store.move(add["id"])["state"], laptop.link.moves._ids("link-out-")),
+                         ("sent", [add["id"]]))
+
 
 class WrongAccountTests(DeliverTestCase):
     def test_wrong_account_is_told_once_for_each_mac_and_sign_in(self):
@@ -1771,16 +1802,18 @@ class RetireTests(TwoMacsTestCase):
         rig.nothing_lost(work)                  # the Main Mac's link row was made to say so
 
     def test_it_waits_while_the_deck_can_t_tell(self):
-        """T1: a deck that says a move of the account has had no answer for a while (`unknown`) shows no working sign-in
-        on another Mac."""
-        rig, main, laptop, work, mine = self.own()
-        ref, deck = protocol.account_ref("claude_cli", work.identity), laptop.link.deck
-        laptop.link.deck = {**deck, "accounts": [{**one, "link": {**one["link"], "status": "unknown"}} if (
-            one.get("link") or {}).get("ref") == ref else one for one in deck["accounts"]]}
-        self.assertEqual(laptop.link.moves.retire("claude_cli", mine.identity),
-                         {"waiting": "No other Mac has a working sign-in of this account right now."})
-        laptop.link.deck = deck
-        self.assertIn("move", laptop.link.moves.retire("claude_cli", mine.identity))
+        """T1: a deck that says a move of the account has had no answer for a while (`unknown`), or that its look was
+        refused there (`refused`, §0A A29 point 1), shows no working sign-in on another Mac."""
+        for said in ({"status": "unknown"}, {"refused": True}):
+            with self.subTest(said=said):
+                rig, main, laptop, work, mine = self.own()
+                ref, deck = protocol.account_ref("claude_cli", work.identity), laptop.link.deck
+                laptop.link.deck = {**deck, "accounts": [{**one, "link": {**one["link"], **said}} if (
+                    one.get("link") or {}).get("ref") == ref else one for one in deck["accounts"]]}
+                self.assertEqual(laptop.link.moves.retire("claude_cli", mine.identity),
+                                 {"waiting": "No other Mac has a working sign-in of this account right now."})
+                laptop.link.deck = deck
+                self.assertIn("move", laptop.link.moves.retire("claude_cli", mine.identity))
 
     def test_a_retire_cut_short(self):
         """T1 to T4's crash column on the Laptop: the sign-in is put away or back in its row, never lost; a live one

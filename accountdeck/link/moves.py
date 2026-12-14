@@ -979,8 +979,10 @@ class Moves:
         self._may_move(provider, identity, peer=main, move=move and move["id"])
         record = self.vault.get(row["id"])
         if provider == CODEX:
-            if row["credential_state"] == "reauth_required" or reason in BY_ITSELF and self._refused(row):
+            if row["credential_state"] == "reauth_required":
                 raise _Wait(SIGN_IN_FIRST)
+            if reason in BY_ITSELF and self._refused(row):
+                raise _Wait(UNCONFIRMED)
             return record
         if record["health"] != "ok":
             raise _Wait(BLOCKS["on_hold"] if record["health"] == "on_hold" else SIGN_IN_FIRST)
@@ -2006,14 +2008,16 @@ class Moves:
                  "reason": move["reason"] if move["state"] == "declined" else None} for move in chosen] + removed
 
     def _works(self, row):
-        """This Mac's own sign-in of the account works, as far as it knows."""
+        """This Mac's own sign-in of the account works, as far as it knows: the provider hasn't said otherwise. A refused
+        look (`_refused`) is not its word (§0A A29 point 1)."""
         return row is not None and not is_frozen(row) and row["credential_state"] != "reauth_required" and (
-            row["flags"].get("health", "ok") != "needs_signin") and not self._refused(row)
+            row["flags"].get("health", "ok") != "needs_signin")
 
     @staticmethod
     def _refused(row):
         """The provider refused a look at the Codex sign-in in this Mac's own auth.json although its access token had
-        more than an hour left (accounts.py notes when): it is dead as far as this Mac knows (SPEC §0A A28 point 7)."""
+        more than an hour left (accounts.py notes when). Not dead, as only the provider's word on a sign-in makes it
+        dead; but nothing goes by itself, and it counts as working for nobody (§0A A28 point 7, A29 point 1)."""
         return row["provider"] == CODEX and row["flags"].get("refused") is not None
 
     def holdings(self):
@@ -2031,7 +2035,8 @@ class Moves:
                 "provider": provider, "identity": identity, "main_id": link["main_id"], "epoch": link["epoch"],
                 "status": link["status"], "keep": link["keep"], "idle_s": self._idle.get((provider, identity), link["idle_s"] or 0.0),
                 "login_ends_at": login_ends(row["flags"]) if provider == CLAUDE else None,
-                "health": row["flags"].get("health", "ok") if self._works(row) else "needs_signin",
+                "health": "needs_signin" if not self._works(row) else "refused" if self._refused(row) else (
+                    row["flags"].get("health", "ok")),
                 **({"label": row["label"] or APPS[provider], **about} if about else {})})
         return items
 
@@ -2611,8 +2616,8 @@ class Moves:
             return False
         entry = self._in_deck(provider, identity) or {}
         link = entry.get("link") or {}
-        return link.get("holder") not in (None, self.store.meta("mac")) and not link.get("dead") and (
-            entry.get("health", "ok") == "ok") and link.get("status") in ("held", "lent", "kept", "adopted")
+        return link.get("holder") not in (None, self.store.meta("mac")) and not link.get("dead") and not link.get(
+            "refused") and entry.get("health", "ok") == "ok" and link.get("status") in ("held", "lent", "kept", "adopted")
 
     def _in_deck(self, provider, identity):
         """The account's entry in the last deck, or None."""

@@ -440,8 +440,9 @@ class AccountService:
         remaining = token_state(profile, now).remaining
         flags["expires_in"] = None if remaining is None else round(remaining)
         # AccountDeck never renews the login in Codex's own auth.json. A look refused although its access token has more
-        # than an hour left says that sign-in is dead (SPEC §0A A28 point 7), until a look works again; one refused once
-        # the token has run out says nothing, as Codex renews that one itself. Any other account is judged as before.
+        # than an hour left marks it `refused` (SPEC §0A A28 point 7, A29 point 1: not dead, but nothing moves it by
+        # itself) until a look is answered; one refused once the token has run out says nothing, as Codex renews that
+        # one itself. Any other account is judged as before.
         if not active or reading.usage is not None or reading.error is None and reading.meta.get("hollow"):
             flags.pop("refused", None)
         elif getattr(reading.error, "kind", None) in REFUSED_LOOK and remaining is not None and remaining > HOUR:
