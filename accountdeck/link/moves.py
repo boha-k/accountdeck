@@ -112,6 +112,7 @@ REBUILT_AGAIN = ("unverified", "version", "capacity")
 FULL_THERE = "{main} has {count} accounts from this Mac to accept first."
 NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds the account, whoever is named (§6.5)
 BROUGHT = "brought"                             # the mark of a row another Mac brought to the Main Mac (§3.1, §0A A23)
+WRONG_KEPT = 32                                 # the sign-ins of another account that a Mac offered, remembered for each
 SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
 
 
@@ -470,11 +471,24 @@ class Moves:
         if not self.service.fresh(peer):
             wait(UNHEARD, peer)
         other = self.store.open_move(provider, identity)
-        if other is not None and other["id"] != move:
+        if other is not None and other["id"] != move or self._left_out(provider, identity):
             raise _Wait(ON_THE_MOVE, later=True)
         for mac, listed in list(self._listed.items()):      # put back now, this Mac would answer that move anew (A12)
             if any(who == (provider, identity) and name != move for name, who in listed.items()):
                 wait(UNREAD, mac, later=True)
+
+    def _left_out(self, provider, identity):
+        """A `link-out` of this account that belongs to no open move is still here (§0A A26 point 1): one of a closed
+        move, which the next pass deletes (`_leftovers`), or one the database doesn't know. Until it is gone, no move of
+        the account starts or is taken here: the ledger item may not know that move any more."""
+        for name in self._ids(OUT):
+            known = self.store.move(name)
+            if known is not None and known["closed"] is None:
+                continue                        # an open move's: `open_move` speaks for it
+            out = self._record(OUT + name)
+            if out is not None and (out.get("provider"), out.get("identity")) == (provider, identity):
+                return True
+        return False
 
     def _window(self, provider, identity):
         """A sign-in window that brought a login of this account isn't cleaned up, so the same one is still in it."""
@@ -647,6 +661,7 @@ class Moves:
                     self.store.set_move(move["id"], "aborted", reason=reason)
         else:
             self.store.set_move(move["id"], "aborted", reason=reason)
+        self._keep_out(move)
         self.vault.remove(OUT + move["id"])
         if why:
             self.why[move["id"]] = why
@@ -799,7 +814,8 @@ class Moves:
             has = {row["id"] for row in self.rows.accounts() if self._has(peer, row["provider"], row["identity"])
                    or self._waits_for_owner(row, peer)}
             key, why = cli_policy.lend_pick(provider, self.engine.snapshot()["accounts"], settings, now,
-                                            held=self.codex_held(), has=has, no_answer=self.silent(provider))
+                                            held=self.codex_held(), has=has, to=protocol.short_ref("mac", peer),
+                                            no_answer=self.silent(provider))
             if key is None:
                 raise _No(cli_policy.LEND_WHY[why].format(main=self.service.name()))
         row = self.rows.account(key)
@@ -1103,8 +1119,9 @@ class Moves:
     def _drop_sent(self, move):
         """What a closed give leaves to delete, once the ledger item knows how it ended. After "took" that is also every
         finished switch's record with a login of the account. A delivery that was made of a sign-in put away here takes
-        that `link-retired` with it when it ended so (`_goes_with`). The `link-out` goes last: while it is there, a start
-        does all this again (§0A A19 N59)."""
+        that `link-retired` with it when it ended so (`_goes_with`). A lend or return that wasn't taken keeps its sign-in
+        (`_keep_out`). The `link-out` goes last: while it is there, a start and each pass do all this again (§0A A19
+        N59)."""
         if not self._settled():
             return
         if move["kind"] == "deliver" and self._goes_with(move):
@@ -1120,7 +1137,22 @@ class Moves:
                 if move["identity"] in (codex.Codex.put_back(doc) if move["provider"] == CODEX else
                                         {before.get("accountUuid")}):
                     self.vault.remove("transaction-" + name)
+        elif move["kind"] in ("lend", "return"):
+            self._keep_out(move)
         self.vault.remove(OUT + move["id"])
+
+    def _keep_out(self, move):
+        """§0A A27 point 1: the `link-out` of a lend or return that wasn't taken goes only once its sign-in is back in
+        its row. When it isn't (the row was removed meanwhile, or something newer was decided), what would have been put
+        back is put away first (§6.14), so the last copy of a sign-in is never deleted; T6 offers it to the Main Mac. A
+        crash in between leaves both, and the next start or pass does it again."""
+        provider, out = move["provider"], self._record(OUT + move["id"])
+        fp = _fingerprint(provider, (out or {}).get("record"))
+        row = self.rows.find(provider, move["identity"])
+        if fp is None or row is not None and _fingerprint(provider, self._record(row["id"])) == fp or (
+                self._record(RETIRED + move["id"]) is not None):
+            return
+        self._put_away(move["id"], provider, move["identity"], out["record"], declined=move["state"] in ("returned", "aborted"))
 
     @staticmethod
     def _goes_with(move):
@@ -1330,10 +1362,14 @@ class Moves:
             return
         if incoming["proof"] in REFUSED:
             self._decline(move, REFUSED[incoming["proof"]])
-            if incoming["proof"] == "foreign":
+            # Told once for each Mac and sign-in, so an offer that comes again every hour doesn't tell it every hour (§0A
+            # A26 point 2). Told before it is noted: a crash in between tells it twice rather than never.
+            told = list((self.store.peer(move["giver"]) or {"info": {}})["info"].get("wrong") or [])
+            if incoming["proof"] == "foreign" and move["fingerprint"] not in told:
                 row = self.rows.find(move["provider"], move["identity"])
                 self._alert("wrong_account", account=row and row["id"], mac=self._name(move["giver"]),
                                    label=row["label"] if row else self._label(move["provider"], incoming["record"]))
+                self.store.note_peer(move["giver"], wrong=[*told, move["fingerprint"]][-WRONG_KEPT:])
             return
         self._place(move, incoming)
 
@@ -1604,11 +1640,13 @@ class Moves:
         self.try_again(move["giver"], provider)
         self._changed()
 
-    def _put_away(self, name, provider, identity, record, *, copied=None):
+    def _put_away(self, name, provider, identity, record, *, copied=None, declined=False):
         """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
-        about it from here. `copied`: the mark of a copied Mac."""
+        about it from here. `copied`: the mark of a copied Mac. `declined`: no other Mac has a copy of it, as the move
+        it went in was declined or never sent (§0A A27 point 1)."""
         self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
-                                        "record": record, "at": self.engine.clock(), "seen": None, "copied": copied})
+                                        "record": record, "at": self.engine.clock(), "seen": None, "copied": copied,
+                                        **({"declined": True} if declined else {})})
         diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
     def _drop_taken(self, move):
@@ -2210,6 +2248,7 @@ class Moves:
             record = {**record, "touched": False}
         self.vault.put(OUT + move["id"], {
             "v": 1, "move": move["id"], "record": record, "rebuilt": bool(rebuilt),
+            "waits": self._waits_there(move["provider"], move["identity"]),
             **({"retired": retired} if retired else {}), **{part: move[part] for part in (
                 "kind", "provider", "identity", "main_id", "receiver", "epoch", "fingerprint", "spent", "swap_for")}})
 
@@ -2374,7 +2413,8 @@ class Moves:
         self._drop_sent(move)
         self._changed()
         if outcome == "took":
-            self._alert("delivered", label=label, main=self._name(move["receiver"]), provider=provider)
+            self._alert("delivered", label=label, main=self._name(move["receiver"]), provider=provider,
+                        waits=bool((out or {}).get("waits")))
             self.try_again(move["receiver"], provider)              # what works clears the mark (§7.2)
         elif reason == "unusable" and provider == CLAUDE and not rebuilt and out is not None and not out.get("retired"):
             self._unusable_there(move, label)       # for Codex the answer is about the sign-in alone (§0A A18)
@@ -2384,6 +2424,17 @@ class Moves:
         elif reason == "capacity" and not rebuilt and out is not None:
             self.engine.notice(FULL_THERE.format(main=self._name(move["receiver"]), count=protocol.BROUGHT_MAX),
                                "warning")
+
+    def _waits_there(self, provider, identity):
+        """For the alert `delivered` (§6.5): the Main Mac's last deck lists no row of the account, so the delivery
+        makes one, and the Main Mac's `link_accept_new` isn't off, so it waits there for the owner. Asked when the
+        delivery is sealed: by its answer a newer deck may list it already. Without a deck nobody can say: False."""
+        deck = self.service.deck
+        if not isinstance(deck, dict):
+            return False
+        ref = protocol.account_ref(provider, identity)
+        listed = any((one.get("link") or {}).get("ref") == ref for one in deck.get("accounts") or ())
+        return not listed and (deck.get("settings") or {}).get("link_accept_new") is not False
 
     def _label_of(self, provider, identity, out):
         row = self.rows.find(provider, identity)

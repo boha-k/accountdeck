@@ -863,7 +863,8 @@ class DeliverTests(DeliverTestCase):
                 self.assertEqual((brought["mac"], brought["name"], brought["accepted"]), (laptop.id, "Laptop", None))
                 self.assertEqual(row["email"], LAMBDA if provider == "claude_cli" else "")
                 self.assertEqual((laptop.move_state(lam), main.move_state(lam)), ("took", "took"))
-                self.assertIn("delivered", [window for window, _key, _args in laptop.link.alerts])
+                self.assertEqual([args["waits"] for window, _key, args in laptop.link.alerts if window == "delivered"],
+                                 [True])
                 rig.nothing_lost()
 
     def test_a_codex_account_learns_its_e_mail_from_a_renewal_there(self):
@@ -879,7 +880,7 @@ class DeliverTests(DeliverTestCase):
         rig.nothing_lost()
 
     def test_one_that_waits_is_lent_only_to_the_mac_that_brought_it(self):
-        """§0A A18 point 1 b (G0)."""
+        """§0A A18 point 1 b (G0), named or chosen by the Main Mac (`lend_pick(to=)`)."""
         rig = self.rig(moves=Moves)
         main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
         main.add("claude_cli", HOME, live=True)
@@ -892,7 +893,9 @@ class DeliverTests(DeliverTestCase):
         key = self.row(main, lam)["id"]
         refused = main.link.moves.lend(air.id, {"provider": "claude_cli", "account": key})
         self.assertEqual(refused, {"refused": "Accept lambda on Main first."})
-        self.assertIn("move", main.link.moves.lend(laptop.id, {"provider": "claude_cli", "account": key}))
+        main.tick()                             # so that Home, live here, is no choice
+        self.assertIn("refused", main.link.moves.lend(air.id, {"provider": "claude_cli"}))
+        self.assertIn("move", main.link.moves.lend(laptop.id, {"provider": "claude_cli"}))
         rig.run()
         self.assertEqual(rig.where(lam)["on"], ["Laptop"])
         rig.nothing_lost()
@@ -951,6 +954,8 @@ class DeliverTests(DeliverTestCase):
         rig.run()
         self.assertEqual(rig.where(again)["on"], ["Main"])
         self.assertEqual([move["state"] for move in laptop.tables().moves if move["kind"] == "deliver"], ["took"])
+        self.assertEqual([args["waits"] for window, _key, args in laptop.link.alerts if window == "delivered"],
+                         [False])                # the Main Mac has Work: nothing waits there
         rig.nothing_lost(work)
 
     def test_the_main_macs_own_add_of_an_account_another_mac_has(self):
@@ -1414,6 +1419,167 @@ class CodexUnusableTests(TwoMacsTestCase):
             self.assertEqual(len(laptop.tables().moves), 2)
             rig.live(240)
         self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+
+class LastCopyTests(TwoMacsTestCase):
+    """§0A A27 point 1 (the code review's F2): the `link-out` of a lend or return that wasn't taken goes only once its
+    sign-in is back in its row; else what would have been put back is put away first. T6 offers it to the Main Mac
+    (step 4): until then the rig counts a sign-in that is only put away as one the owner signs in again, so these tests
+    check that its working copy is kept instead."""
+
+    def removed(self, mac, who):
+        """What the owner's Remove does to a row (`engine._do_remove`), which P4 refuses for such an account from now on."""
+        mac.engine.store.remove(mac.account(who)["id"])
+
+    def test_a_return_declined_after_its_row_was_removed(self):
+        """The review's scene: the return is sent, the owner removes the account on the Laptop, and the Main Mac
+        declines. The sign-in is put away on the Laptop, not deleted."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                self.assertIn("move", rig.give_back(work))
+                self.removed(laptop, work)
+                with mock.patch.object(main.link.moves, "_refuses", return_value="busy"):
+                    rig.run()
+                self.assertEqual([(move["kind"], move["state"], move["reason"]) for move in laptop.tables().moves],
+                                 [("lend", "took", None), ("return", "returned", "busy")])
+                where = rig.where(work)
+                self.assertEqual((where["on"], [place.partition(":")[0] for place in where["put away"]]),
+                                 ([], ["Laptop"]))
+                self.assertEqual(laptop.link.moves._ids("link-out-"), [])
+                retired = laptop.link.moves._record("link-retired-" + laptop.tables().moves[-1]["id"])
+                self.assertTrue(retired["declined"])                # nobody else has it: T6 may send it
+                rig.nothing_lost(work)
+
+    def test_a_return_declined_after_something_newer_was_decided(self):
+        """`_close` changes only a frozen row at the move's epoch (§6.1): with a newer one in the link row nothing is put
+        back, and the frozen row keeps no sign-in. It is put away."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        move = laptop.link.store.move(rig.give_back(work)["move"])
+        laptop.link.store.set_account("claude_cli", work.identity, epoch=move["epoch"] + 1)
+        with mock.patch.object(main.link.moves, "_refuses", return_value="busy"):
+            rig.run()
+        self.assertEqual((laptop.tables().moves[-1]["state"], laptop.account(work)["owner"]), ("returned", "moved"))
+        self.assertEqual(laptop.link.moves._ids("link-out-"), [])
+        self.assertEqual([place.partition(":")[0] for place in rig.where(work)["put away"]], ["Laptop"])
+        rig.nothing_lost(work)
+
+    def test_a_give_undone_after_its_row_was_removed(self):
+        """`_undo` with no row, after G2 wrote the `link-out` (the only copy from then on) and the give failed before
+        `sent`: the same."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        store = laptop.link.store
+        real = store.set_move
+
+        def set_move(name, state, **how):
+            if state == "sent":
+                self.removed(laptop, work)
+                raise OSError("ended here")
+            return real(name, state, **how)
+
+        with mock.patch.object(store, "set_move", side_effect=set_move):
+            rig.give_back(work)
+        self.assertEqual(laptop.tables().moves[-1]["state"], "aborted")
+        self.assertEqual(laptop.link.moves._ids("link-out-"), [])
+        self.assertEqual([place.partition(":")[0] for place in rig.where(work)["put away"]], ["Laptop"])
+        rig.nothing_lost(work)
+
+    def test_a_crash_between_the_two_does_it_again(self):
+        """Put away, then the `link-out` goes: AccountDeck ends in between, and the next pass deletes it."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        rig.give_back(work)
+        self.removed(laptop, work)
+        real = laptop.engine.vault.remove
+
+        def remove(name):
+            if name.startswith("link-out-"):
+                raise OSError("ended here")
+            return real(name)
+
+        with mock.patch.object(main.link.moves, "_refuses", return_value="busy"), mock.patch.object(
+                laptop.engine.vault, "remove", side_effect=remove):
+            rig.run()
+        moves = laptop.link.moves
+        self.assertEqual((len(moves._ids("link-out-")), len(moves._ids("link-retired-"))), (1, 1))
+        laptop.tick()
+        laptop.engine.runner.wait(30)
+        self.assertEqual((len(moves._ids("link-out-")), len(moves._ids("link-retired-"))), (0, 1))
+        self.assertEqual([place.partition(":")[0] for place in rig.where(work)["put away"]], ["Laptop"])
+        rig.nothing_lost(work)
+
+
+class LeftOverTests(DeliverTestCase):
+    """§0A A26 point 1: no move of an account starts or is taken while a `link-out` of it that belongs to no open move
+    is there; each pass deletes such leftovers of closed moves."""
+
+    def test_a_lend_waits_for_the_leftover_of_an_add(self):
+        """The Laptop has Work and is silent, so the Main Mac's own Add of Work is decided there (§0A A24 point 3), and
+        the deletion of its `link-out` fails: a lend of Work to the Air waits until the next pass has deleted it, then
+        goes."""
+        rig = self.rig(moves=Moves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        main.add("claude_cli", HOME, live=True)
+        work = main.add("claude_cli", WORK)
+        rig.link(main, laptop, air)
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        laptop.stop()
+        rig.live(protocol.OFFLINE_AFTER + 60, step=300)
+        real = main.engine.vault.remove
+
+        def remove(name):
+            if not name.startswith("link-out-"):
+                return real(name)
+        with mock.patch.object(main.engine.vault, "remove", side_effect=remove):
+            again = self.signed_in(main, WORK)
+        add = main.tables().moves[-1]
+        self.assertEqual((add["kind"], add["state"], main.link.moves._ids("link-out-")),
+                         ("deliver", "aborted", [add["id"]]))
+        self.assertEqual(rig.lend(again, air), {"later": True})
+        main.tick()
+        main.engine.runner.wait(30)
+        self.assertEqual(main.link.moves._ids("link-out-"), [])
+        self.assertIn("move", rig.lend(again, air))
+        rig.run()
+        self.assertEqual(rig.where(again)["on"], ["Air"])
+
+
+class WrongAccountTests(DeliverTestCase):
+    def test_wrong_account_is_told_once_for_each_mac_and_sign_in(self):
+        """§0A A26 point 2: the Laptop offers a Codex sign-in that the Main Mac finds to be another account's, keeps it
+        (`adopted`) and gives it back by hand: declined again, and the owner is told once."""
+        rig, main, laptop, _work = self.two_macs("codex")
+        moves = main.link.moves
+
+        def foreign(_name, incoming):
+            return {**incoming, "proof": "foreign"}
+        with mock.patch.object(moves, "_ask_whose", side_effect=foreign):
+            lam = self.signed_in(laptop, LAMBDA, "codex")
+            rig.run()
+            laptop.tick()
+            rig.run()
+            self.assertEqual(laptop.link.store.account("codex", lam.identity)["status"], "adopted")
+            self.assertIn("move", rig.give_back(lam))
+            rig.run()
+        self.assertEqual([(move["kind"], move["state"], move["reason"]) for move in main.tables().moves],
+                         [("deliver", "declined", "unusable"), ("return", "declined", "unusable")])
+        self.assertEqual([window for window, _key, _args in main.link.alerts].count("wrong_account"), 1)
+        self.assertEqual(rig.where(lam)["on"], ["Laptop"])
         rig.nothing_lost()
 
 
