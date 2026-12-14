@@ -178,9 +178,13 @@ class LinkService:
         # Since this start (times are `real_uptime`): each peer's newest hello, who echoed mine (`greeted`), when a fresh
         # ctl came from each (`heard`), when each of mine went (`ctls`, by number) and the last one to each (`sent_to`),
         # the number of each peer's first fresh ctl (`first`), which Linked Macs said they watch (`watchers`), which
-        # are owed an answer to a presence note (`owed`), and when each one's deck was last looked at (`looked`).
+        # are owed an answer to a presence note (`owed`), and when each one's deck was last looked at (`looked`). Since
+        # this Mac listens anew (`listening`): the number of the first ctl to each (`listened`), whether the carrier's
+        # first answer is still to come (`backlog`), and when a fresh ctl came from each that says it is there now
+        # (`present`, for `there`).
         self.hellos, self.greeted, self.heard, self.ctls, self.first = {}, set(), {}, {}, {}
         self.sent_to, self.watchers, self.owed, self.looked = {}, {}, set(), {}
+        self.listened, self.present, self.backlog, self._from_backlog = {}, {}, False, False
         self.started_at = self.listening = self._uptime()       # since when this Mac reached its carrier (§5.4)
         self.failures, self.failing, self.retry_at, self.last_error, self._logged = 0, None, 0.0, None, None
         self.answered, self.locked_sends, self.fetched = False, 0, 0
@@ -206,6 +210,7 @@ class LinkService:
         self._act, self._act_wake = None, threading.Event()
         self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
         self._parts_failing = {}            # `tick`: each part that failed, and at how many ticks in a row
+        self._connection_shown = None       # `tick`: the connection as the last tick saw it (`_show_connection`)
         # §7.3: which Mac shows each alert as a notification. §6.6, a Linked Mac's swaps: a cli_auto.SwapNeed for each
         # app, (when, what the Main Mac said or None for no answer) of the last swap that came to nothing, and the args
         # of the notice `keeping`.
@@ -408,6 +413,7 @@ class LinkService:
         if self.role == "linked":
             self._part(loud, "swaps", self._tell_swaps, now)
         self._part(loud, "requests", self._show_requests)
+        self._part(loud, "connection", self._show_connection, now)
         if loud:                        # in safe mode and the demo an AssertionError stays loud, as in Engine._phase
             raise loud[0]
 
@@ -435,11 +441,23 @@ class LinkService:
                 self._asked_shown = shown
                 self.engine.bump()
 
+    def _show_connection(self, now):
+        """The connection turned `offline`, or back, by time alone (§5.4: nothing fresh for OFFLINE_HOT while watched,
+        else OFFLINE_AFTER), or another Mac's `there()` did: the state says so at this tick, not only at the engine's
+        next heartbeat (its snapshot is kept until something bumps it)."""
+        role = self._shown()
+        shown = None if role == "standalone" or self.store.meta("mac") is None else (
+            self._connection(role, now)[0],
+            tuple(self.there(peer["mac"]) for peer in self.store.peers()) if role == "main" else ())
+        if shown != self._connection_shown:
+            self._connection_shown = shown
+            self.engine.bump()
+
     def woke(self):
         """The Mac woke from sleep. The old connection may be dead and could need 35 s to notice, so the carrier is
         closed and the link thread opens a new one and asks at once (§4.10). Since the wake this Mac counts as listening
         anew (`there`, §5.4). Standalone: nothing."""
-        self.listening = self._uptime()
+        self._listen_anew()
         carrier = self.carrier
         if carrier is not None and self.role != "standalone":
             self._renew = self.unsent = True
@@ -959,7 +977,14 @@ class LinkService:
                         "kept": bool(known["keep"]), "recalled": known["recall"] is not None,
                         "returns_at": deck_module.returns_at(self, row["provider"], row["identity"], holder, me,
                                                              bool(known["keep"]), known["recall"])}
-        return deck_module.account_fields(seat, view=name, me=name, main=name, now=now, minutes=minutes)
+        fields = deck_module.account_fields(seat, view=name, me=name, main=name, now=now, minutes=minutes)
+        if fields["place"] == "nowhere":            # one a removed Mac had says so, and what to do (§6.9, §0A A20)
+            ref = protocol.account_ref(*who)
+            had = [peer for peer in self.store.peers(removed=True)
+                   if peer["removed"] is not None and ref in (peer["info"].get("had") or ())]
+            if had:
+                fields["place_text"] = words.removed_had(max(had, key=lambda peer: peer["removed"])["name"], who[0])
+        return fields
 
     def _linked_fields(self, account, theirs, names, now, minutes, marks, links, reach):
         """§8.2 in a Linked Mac's own state: its own rows, and the deck's beside them (remote). `reach`: (whether the
@@ -2011,13 +2036,16 @@ class LinkService:
 
     def _reopen(self):
         """A new carrier for this Mac's link: after a wake, and for every try after an `auth` or `gone` error, so that a
-        stale read position can't starve it (§4.10)."""
+        stale read position can't starve it (§4.10). It is the same link: the failures so far still count, so the pause
+        goes on doubling and the state goes on saying what failed until a carrier answers (`_reached`)."""
         self._renew = False
         if self.role == "standalone" or self.copied:
             return
         doc = self.keyring.load()
         if doc is not None and doc.carrier:
+            failed = self.failures, self.failing, self.last_error
             self.connect(self.open_carrier(doc.carrier, group=doc.group, member=doc.mac, token=doc.relay_token))
+            self.failures, self.failing, self.last_error = failed
 
     def _threads_up(self):
         """`ad2-link` and `ad2-link-send`, once `start` was called and unless they run; never in read-only mode."""
@@ -2071,11 +2099,20 @@ class LinkService:
     def there(self, mac):
         """Whether `mac` is there (§5.4, §0A A10): True when a fresh note came from it within OFFLINE_AFTER; False when
         none came for that long while this Mac has been awake and reached its carrier all that time (since its start,
-        its last wake, and its carrier's last failure of OFFLINE_HOT or longer); None when it can't tell yet."""
+        its last wake, and its carrier's last failure of OFFLINE_HOT or longer); None when it can't tell yet.
+
+        After such a gap the carrier's first answer holds what lay there meanwhile, which may be hours old, its Mac asleep
+        since: a note in it counts only when it echoes a ctl this Mac sent after the gap. A note in a later answer was
+        written since (the carrier keeps each Mac's newest note of a kind) and counts."""
         since = self._uptime() - protocol.OFFLINE_AFTER
-        if self.heard.get(mac, since) > since:
+        if self.present.get(mac, since) > since:
             return True
         return False if self.listening <= since and self.failing is None else None
+
+    def _listen_anew(self):
+        """A wake, or a carrier that answers again after OFFLINE_HOT or longer: silence counts from now (§0A A10 point
+        11), and what the carrier's next answer holds may have lain there meanwhile (`there`)."""
+        self.listening, self.listened, self.backlog = self._uptime(), {}, True
 
     def deck_is_current(self):
         """A Linked Mac: whether its deck is the newest the Main Mac sent, as a recent ctl of it says (§6.11). One that
@@ -2263,9 +2300,11 @@ class LinkService:
             self._tick_pairing()
             return self.failures < 3
         self._reached()
-        self.fetched = len(items)
+        self.fetched, self._from_backlog = len(items), self.backlog
         for item in sorted(items, key=lambda one: one.slot == "deck"):
             self._take_one(item)
+        if not self._renew:                     # a wake meanwhile: the new carrier's first answer is the backlog
+            self.backlog = False
         self._tick_pairing()
         return bool(items) or sent or (self.unsent and self.role != "standalone" and self.locked_sends < 3)
 
@@ -2395,9 +2434,9 @@ class LinkService:
     def _reached(self):
         """The carrier answered: a failure of OFFLINE_HOT or longer counts as a gap in listening (§5.4)."""
         self.answered = True
-        if self.failures or self.failing is not None:
+        if self.failures or self.failing is not None or self.last_error is not None:
             if self.failing is not None and self._uptime() - self.failing >= protocol.OFFLINE_HOT:
-                self.listening = self._uptime()
+                self._listen_anew()
             self.failures, self.failing, self.retry_at, self.last_error, self._logged = 0, None, 0.0, None, None
             self.engine.bump()
 
@@ -2436,6 +2475,7 @@ class LinkService:
                     number = self.next_seq()
                     deck_number = self.next_seq() if deck is not None else None
                     self.ctls[mac, number] = self.sent_to[mac] = now
+                    self.listened.setdefault(mac, number)
                     self.owed.discard(mac)
                     self._put(carrier, peer, "ctl", number, self._ctl(peer, deck_number))
                     if deck is not None:
@@ -2614,6 +2654,8 @@ class LinkService:
         self.first.setdefault(sender, header.seq)
         self.greeted.add(sender)
         self.heard[sender] = now
+        if not self._from_backlog or note["echo"]["ctl"] >= self.listened.get(sender, protocol.SEQ_MAX + 1):
+            self.present[sender] = now
         if self.role == "main" and note["presence"]["watching"]:
             self.watchers[sender] = now
             if now - self.sent_to.get(sender, -protocol.PRESENCE_EVERY) >= protocol.PRESENCE_EVERY:

@@ -143,10 +143,12 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
 
 
 def comparable(deck):
-    """What a deck says, for "has it changed" (§5.1): without `rev`, `at`, the Macs' `heard` and every key `checked`."""
+    """What a deck says, for "has it changed" (§5.1): without `rev`, `at`, the Macs' `heard`, every key `checked` and
+    the runway's `basis_s`, which grow with the clock alone (the runway's `confidence` says when its basis matters). The
+    next deck that goes for another reason, at the latest the heartbeat's, carries them."""
     def strip(value):
         if isinstance(value, dict):
-            return {key: strip(item) for key, item in value.items() if key != "checked"}
+            return {key: strip(item) for key, item in value.items() if key not in ("checked", "basis_s")}
         if isinstance(value, list):
             return [strip(item) for item in value]
         return value

@@ -4,18 +4,23 @@ which Mac tells the owner what (§6.6, §7.3, §8.3), on the real LinkService in
 from tests.link_rig import RELAY, SETUP_TOKEN, RigTestCase        # first: it turns safe mode on
 
 import copy
+import json
 import threading
 import time
 import unittest
 from unittest import mock
 
-from accountdeck import __version__, cli_accounts, cli_auto, contract
+from accountdeck import __version__, alerts, cli_accounts, cli_auto, contract
 from accountdeck.core import DeckError
-from accountdeck.link import deck, protocol, service as service_module, words
+from accountdeck.link import carrier as carrier_module, deck, protocol, service as service_module, words
 from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
+from accountdeck.platform.credstore import SERVICE
 from accountdeck.switch_cli import CLISwitch
+from tests import test_link_copied
 from tests.test_link_rig import CODEX, SmallMoves
+
+WORK_EMAIL = test_link_copied.WORK
 
 
 class RefusedMoves(SmallMoves):
@@ -26,8 +31,71 @@ class RefusedMoves(SmallMoves):
         return [{**one, "health": "refused"} if one["provider"] == "codex" else one for one in super().holdings()]
 
 
+class DeadMoves(SmallMoves):
+    """A Linked Mac whose Codex sign-in no longer works: its holdings say so (§5.1)."""
+
+    def holdings(self):
+        return [{**one, "health": "needs_signin"} if one["provider"] == "codex" else one for one in super().holdings()]
+
+
 class DeckTests(RigTestCase):
     service = LinkService
+
+    def test_dead_is_what_the_mac_that_has_the_account_says(self):
+        """§5.1, §0A A11: `dead` is true for a Linked Mac's account when that Mac says its sign-in no longer works, and
+        for one of the Main Mac's own when its own row says so (Codex `reauth_required`, Claude Code `needs_signin`)."""
+        rig = self.rig(moves=DeadMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        laptop.link.send_soon()
+        rig.run()
+        ref = protocol.account_ref(*codex.account)
+        self.assertEqual((main.link.dead(ref), main.link.refused(ref)), (True, False))
+        main.engine.snapshot()
+        made = deck.build_deck(main.engine, main.engine.raw, laptop.link.store.meta("mac"))
+        row, = (one for one in made["accounts"] if one["provider"] == "codex")
+        self.assertEqual((row["link"]["dead"], row["link"]["holder"]), (True, laptop.link.store.meta("mac")))
+        for provider, email, change in (
+                ("codex", "own@example.test", lambda row: {"credential_state": "reauth_required"}),
+                ("claude_cli", "own@example.test", lambda row: {"flags": {**row["flags"], "health": "needs_signin"}})):
+            own = main.add(provider, email)
+            key, mine = main.account(own)["id"], protocol.account_ref(*own.account)
+            self.assertIs(main.link.dead(mine), False, provider)
+            main.engine.store.update(key, **change(main.engine.store.account(key)))
+            self.assertIs(main.link.dead(mine), True, provider)
+
+    def test_a_deck_says_who_brought_each_account_and_whether_the_main_mac_asks_first(self):
+        """§0A A18, A19 point 7: an account another Mac brought carries `link.brought` in each deck; it is lent only to
+        the Mac that brought it, and every other one is told "Accept … first."; `accept_new` is the Main Mac's own."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        rig.link(main, laptop, air)
+        main.add("codex", CODEX)
+        key = main.account(CODEX)["id"]
+        row, at = main.engine.store.account(key), main.engine.clock()
+        main.engine.store.update(key, flags={**row["flags"], service_module.BROUGHT_FLAG: {
+            "mac": laptop.id, "name": "Laptop", "at": at, "accepted": None}})
+        main.engine.snapshot()
+
+        def made(mac):
+            deck_ = deck.build_deck(main.engine, main.engine.raw, mac.id)
+            one, = (one for one in deck_["accounts"] if one["id"] == key)
+            return deck_["accept_new"], one["link"]["brought"], one["link"]["lend_block"]
+        brought = {"mac": protocol.short_ref("mac", laptop.id), "at": at, "accepted": False}
+        self.assertEqual(made(laptop), (main.engine.prefs.get("link_accept_new"), brought, None))
+        self.assertEqual(made(air), (main.engine.prefs.get("link_accept_new"), brought, "accept"))
+        rig.pass_time(protocol.DECK_GAP)
+        air.link.send_soon()
+        rig.run()
+        label = main.account(CODEX)["label"]
+        shown, = (one for one in air.engine.snapshot()["accounts"] if one["provider"] == "codex")
+        self.assertEqual(shown["lend_block"], f"Accept {label} on Main first.")
+        for value in (False, True):
+            main.engine.update_settings({"link_accept_new": value})
+            main.engine.snapshot()
+            self.assertIs(made(laptop)[0], value)
 
     def test_a_refused_look_is_not_dead(self):
         """§0A A29 point 1: the Main Mac never counts it as `dead`, goes on naming the Mac that has the account, and its
@@ -51,6 +119,69 @@ class DeckTests(RigTestCase):
         sent = copy.deepcopy({**made, **protocol.base(mac=main.link.store.meta("mac"), name="Main", app="2.4.0")})
         taken = protocol.check("deck", sent)            # a receiver takes the key, also before its schema names it
         self.assertEqual([one["link"]["refused"] for one in taken["accounts"] if one["provider"] == "codex"], [True])
+
+    NEVER = {"sessions", "setup", "health", "build", "update", "service", "platform", "cwd", "login", "notices",
+             "move_import", "last_manifest", "link"}
+
+    def test_nothing_that_never_travels_is_in_a_deck(self):
+        """§5.1, "Never in it": unsaved rows of Claude Code, Codex and Claude Desktop, `sessions`, `setup`, `health`,
+        `build`, `update`, `service`, `platform`, `cwd`, `login`, `notices`, `move_import`, `last_manifest`, the `link`
+        block and its banners, and a key of contract.FORBIDDEN_KEYS at any depth: not in a deck made from a state that
+        has them all, nor in the one the Linked Mac got."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        main.add("claude_cli", "work@example.test")
+        main.add("codex", CODEX)
+        rig.pass_time(protocol.DECK_GAP)
+        main.engine.bump()
+        rig.run()
+        main.engine.snapshot()
+        raw = copy.deepcopy(main.engine.raw)
+        unsaved = [{**copy.deepcopy(one), "id": f"unsaved_{one['provider']}", "saved": False}
+                   for one in raw["accounts"] if one["provider"] in ("claude_cli", "codex")]
+        raw.update({key: {"token": "never"} for key in self.NEVER}, sessions=[{"title": "A conversation"}],
+                   accounts=[*raw["accounts"], *unsaved],
+                   banners=[*raw["banners"], {"kind": "link_offline", "title": "Can’t reach Main", "message": ""}])
+        made = deck.build_deck(main.engine, raw, laptop.id)
+        sent = laptop.link.deck
+        for one in (made, sent):
+            self.assertEqual(set(one) & self.NEVER, set())
+            self.assertEqual([account["id"] for account in one["accounts"] if not account.get("saved")], [])
+            self.assertEqual([banner["kind"] for banner in one["banners"] if banner["kind"].startswith("link")], [])
+            self.assertEqual(self.keys(one) & contract.FORBIDDEN_KEYS, set())
+        self.assertEqual({account["provider"] for account in made["accounts"]}, {"claude_cli", "codex"})
+
+    @classmethod
+    def keys(cls, value):
+        """Every key of a dict at any depth."""
+        if isinstance(value, dict):
+            return set(value) | {key for item in value.values() for key in cls.keys(item)}
+        if isinstance(value, list):
+            return {key for item in value for key in cls.keys(item)}
+        return set()
+
+    def test_while_nothing_changes_a_deck_goes_only_with_the_heartbeat_and_says_the_same(self):
+        """§5.1 and §5.4: over ten minutes of ticks in which nothing changes, the Main Mac sends no deck between two
+        heartbeats (HEARTBEAT), and what each heartbeat's deck says (`deck.comparable`) is what the one before said."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        main.add("claude_cli", "work@example.test")
+        rig.live(protocol.DECK_GAP + 10)                       # its first reading, so the runway has a basis, and its deck
+        sent = []
+        put = main.link._put
+
+        def told(carrier, peer, slot, number, payload):
+            if slot == "deck":
+                sent.append((rig.clock(), deck.comparable(payload)))
+            return put(carrier, peer, slot, number, payload)
+        with mock.patch.object(main.link, "_put", side_effect=told), \
+                mock.patch.object(main.engine, "_schedule"):    # no reading comes: nothing changes, and none ages out
+            rig.live(600)
+        self.assertEqual(len(sent), 2, [at for at, _ in sent])
+        self.assertGreaterEqual(sent[1][0] - sent[0][0], protocol.HEARTBEAT)
+        self.assertEqual(sent[0][1], sent[1][1])
 
 
 class RequestTests(RigTestCase):
@@ -149,6 +280,40 @@ class RequestTests(RigTestCase):
         self.assertEqual(rig.where(self.codex)["on"], ["Laptop"])
         self.assertEqual(self.told(main, "borrowed"), [f"Laptop borrowed {main.account(CODEX)['label']}."])
 
+    def test_none_of_the_five_alerts_about_a_mac_is_silenced_from_afar(self):
+        """§5.3, §0A A18 point 4, A25: neither dismissed nor snoozed from another Mac, whichever of the five; and the
+        Needs you items `claimed` and `added` are decided at the Main Mac alone (`link-dismiss` and `link-accept` are
+        not asked from afar)."""
+        rig, main, laptop, _key = self.linked()
+        there = protocol.short_ref("mac", main.id)
+        for window in ("claimed", "added", "wrong_account", "removed_afar", "mac_quiet"):
+            alert = main.engine.store.add_alert({"kind": "link", "window": window, "level": "warning",
+                                                 "title": f"About Laptop: {window}", "message": "What it did."})
+            for action, body in (("dismiss-alert", {"alert": alert}), ("snooze-alert", {"alert": alert, "hours": 1})):
+                _answer, error = self.ask(rig, laptop, lambda: laptop.engine.action(action, {**body, "mac": there}))
+                self.assertEqual((error.code, str(error)), ("unsupported", "Do this on Main."), (window, action))
+            kept, = (one for one in main.engine.store.alerts(include_dismissed=True) if one["id"] == alert)
+            self.assertFalse(kept["dismissed"], window)
+        for name in ("link-dismiss", "link-accept"):
+            with self.assertRaises(DeckError) as refused:
+                main.link.serve(name, {"kind": "claimed", "provider": "codex", "ids": []}, laptop.id)
+            self.assertEqual((refused.exception.code, str(refused.exception)), ("unsupported", "Do this on Main."))
+
+    def test_a_switch_from_afar_that_remembers_the_idle_choice_says_so_in_a_second_line(self):
+        """§4.9, §5.3, §0A A18 point 5: each request from afar that changes something leaves a line with that Mac's
+        name, and a `switch` with `remember_idle` one more, for the shared setting it changes."""
+        rig, main, laptop, key = self.linked()
+        with mock.patch.object(main.engine, "action", return_value={}):
+            for remember, lines in ((False, 1), (True, 2)):
+                before = len(main.engine.store.events(200))
+                main.link._serve_one(laptop.id, {"id": f"{lines:016x}", "action": "switch", "body": {
+                    "provider": "codex", "id": key, **({"remember_idle": True} if remember else {})}})
+                told = [event["message"] for event in main.engine.store.events(200)][:len(main.engine.store.events(200))
+                                                                                      - before]
+                self.assertEqual(len(told), lines, told)
+                self.assertTrue(all(line.startswith("Laptop ") for line in told), told)
+        self.assertEqual(told[0], words.idle_off("Laptop"))
+
     def test_what_another_mac_did_is_not_put_away_from_afar(self):
         """§5.3, §0A A18: a Linked Mac can't silence an alert about what a Mac did; any other it can."""
         rig, main, laptop, _key = self.linked()
@@ -199,6 +364,20 @@ class RequestTests(RigTestCase):
             self.ask(rig, laptop, lambda: laptop.engine.action("refresh", {"id": key, "mac": there}))
             self.assertEqual([call.args[0] for call in read.call_args_list].count(key), 2)
 
+    def test_a_verify_from_afar_runs_at_most_as_often_as_the_page_asks(self):
+        """The same limit for `verify`, kept apart from `refresh` and from other Macs (§0A A18 point 5)."""
+        rig, main, laptop, key = self.linked()
+        ran = []
+        with mock.patch.object(main.engine, "action", side_effect=lambda name, body: ran.append(name) or {}):
+            for _ in range(3):
+                self.assertEqual(main.link.serve("verify", {"id": key}, laptop.id), {})
+            main.link.serve("refresh", {"id": key}, laptop.id)
+            main.link.serve("verify", {"id": key}, "a" * 32)        # another Mac's own limit
+            self.assertEqual(ran, ["verify", "refresh", "verify"])
+            rig.pass_time(service_module.READ_GAP)
+            main.link.serve("verify", {"id": key}, laptop.id)
+            self.assertEqual(ran, ["verify", "refresh", "verify", "verify"])
+
     def test_a_setting_changes_on_the_main_mac_first(self):
         """§5.3: a shared setting goes to the Main Mac, and the Linked Mac takes it once it is changed there."""
         rig, main, laptop, _key = self.linked()
@@ -244,6 +423,18 @@ class RequestTests(RigTestCase):
                                                                                          "settings"})
         self.assertEqual({body["via"] for _name, body in ran}, {laptop.id})
 
+
+
+class RemovingMoves(SmallMoves):
+    """Remove This Mac's part of the moves engineer's (§6.9), until it is there, in short: M2 marks the peer removed;
+    `was_removed` writes down which Mac heard it (`heard`, across restarts)."""
+    heard = []
+
+    def remove(self, mac):
+        self.store.remove_peer(mac)
+
+    def was_removed(self):
+        RemovingMoves.heard.append(self.store.meta("mac"))
 
 
 class ActionTests(RigTestCase):
@@ -417,6 +608,71 @@ class ActionTests(RigTestCase):
             self.refused(main, "link-stop", {}, "confirm_required")        # a Linked Mac is left (§6.8)
             stop.assert_not_called()
 
+    def test_lately_and_back_go_with_the_plan_of_remove_this_mac(self):
+        """§6.9, §8.3, §0A A9 and A10: what that Mac had within LATELY_DAYS and has no more (`lately`, with `until`) and
+        what comes back here (`back`) reach the sheet as the moves wrote them, beside `holds` and `brought`."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        key, label, there = main.account(codex)["id"], main.account(codex)["label"], protocol.short_ref("mac", laptop.id)
+        one = {"account": key, "label": label, "provider": "codex"}
+        fields = {"mac": there, "holds": [one], "lately": [{**one, "until": main.engine.clock() - 3600}],
+                  "back": [{**one, "account": None, "label": "Work", "provider": "claude_cli"}],
+                  "brought": [{**one, "accepted": False}], "moves": []}
+        with mock.patch.object(main.link.moves, "remove_plan", return_value=copy.deepcopy(fields)):
+            plan = self.act(main, "link-remove-plan", {"mac": there})["plan"]
+        self.assertEqual({key: value for key, value in plan.items() if key not in ("plan_id", "expires")}, fields)
+
+    def test_an_account_a_removed_mac_had_says_so_on_the_main_mac_in_each_app_s_words(self):
+        """§6.9 and §0A A20 point 1: M2 leaves each account the removed Mac had to nobody and names it in that Mac's
+        `info.had` (the moves engineer's, written here as M2 would); until somebody has it again, its row says which
+        Mac had it and what to do, for Codex what is true: ChatGPT can't end one sign-in."""
+        rig, main, laptop = self.linked()
+        accounts = {provider: main.add(provider, f"{provider}@example.test") for provider in protocol.LINK_PROVIDERS}
+        for who in accounts.values():
+            rig.lend(who, laptop)
+        rig.run()
+        laptop.tick()
+        refs = [protocol.account_ref(*who.account) for who in accounts.values()]
+        store = main.link.store
+        with store.transaction():
+            for who in accounts.values():
+                store.set_account(*who.account, holder=None, status="signin")
+            store.note_peer(laptop.id, had=refs)
+        store.remove_peer(laptop.id)
+        rig.may_lose(*accounts.values())
+        main.engine.bump()
+        state = main.engine.snapshot()
+        self.assertEqual(contract.validate_state(state), [])
+        said = {one["provider"]: one["place_text"] for one in state["accounts"] if one["provider"] in accounts}
+        self.assertEqual(said, {
+            "claude_cli": "Sign in again. Laptop was removed while it had this account: end that Mac’s session in your "
+                          "Claude account settings.",
+            "codex": "Sign in again. Laptop was removed while it had this account. ChatGPT can’t end just that "
+                     "sign-in. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI "
+                     "doesn’t say whether that reaches Codex."})
+
+    def test_a_removed_mac_that_was_off_learns_it_when_it_starts_also_after_the_main_mac_restarted(self):
+        """§6.9 M3: the ctl to a removed Mac says `removed`, sent again after every start of the Main Mac; the removed
+        Mac acts on it in a fresh note, so a start of its own, with a new hello, hears it from the ctl that answers that
+        hello."""
+        rig, main, laptop = self.linked(moves=RemovingMoves)
+        rig.run()
+        there = protocol.short_ref("mac", laptop.id)
+        with mock.patch.object(RemovingMoves, "heard", []):
+            laptop.stop()
+            fields = {"mac": there, "holds": [], "lately": [], "back": [], "brought": [], "moves": []}
+            with mock.patch.object(main.link.moves, "remove_plan", return_value=fields):
+                plan = self.act(main, "link-remove-plan", {"mac": there})["plan"]
+            self.assertEqual(self.act(main, "link-remove", {"mac": there, "plan_id": plan["plan_id"]}), {})
+            rig.run()
+            main.restart()
+            rig.run()
+            self.assertEqual(RemovingMoves.heard, [])
+            laptop.start()
+            rig.run()
+            self.assertEqual(set(RemovingMoves.heard), {laptop.id})
+            self.assertIsNotNone(main.link.store.peers(removed=True)[0]["removed"])
+
     def test_the_merge_plan_is_confirmed_as_it_was_shown(self):
         """K2, K3 (§7.4): the plan names the outcomes the owner sees; one that changed since is `stale_plan`."""
         rig = self.rig(moves=Moves)
@@ -562,6 +818,34 @@ class TellingTests(RigTestCase):
             self.assertEqual(contract.validate_state(laptop.engine.snapshot()), [])
         main.link.swap_needed("claude_cli", "out")                  # only a Linked Mac swaps
         self.assertEqual(self.windows(main, "swap_blocked"), [])
+
+    def test_a_swap_none_can_give_is_told_once_more_when_the_account_starts_to_cost_money(self):
+        """§11, P4's tests, and P5's report, section 6: `swap_blocked` is told once, and once more when the borrowed
+        account starts to cost money (cli_auto.pays), which the alert and the notice `keeping` then say."""
+        rig, main, laptop, work = self.linked()
+
+        def blocked(seconds):
+            for _ in range(int(seconds // 10)):                     # auto-switch's ticks
+                rig.pass_time(10)
+                laptop.link.swap_needed("claude_cli", "out")
+            return [(alert["title"], alert["message"]) for alert in self.windows(laptop, "swap_blocked")]
+
+        def keeping():
+            notice, = [one for one in laptop.engine.snapshot()["link"]["notice"] if one["kind"] == "keeping"]
+            return notice["args"]["pays"]
+        with mock.patch.dict(laptop.engine.active_identity, {"claude_cli": work.identity}):
+            self.offer(laptop, None, "Every account of Main is in use or out of room.")
+            (title, said), = blocked(cli_auto.SWAP_GRACE + 30)
+            self.assertNotIn("usage credits", title)
+            self.assertFalse(keeping())
+            self.assertEqual(len(blocked(60)), 1)                   # told once while nothing changes
+            with mock.patch.object(cli_auto, "pays", return_value=True):
+                (title, said), _first = blocked(30)                 # the newest first
+                self.assertTrue(title.endswith("now spends usage credits"), title)
+                self.assertIn("spends real money", said)
+                self.assertTrue(keeping())
+                self.assertEqual(len(blocked(120)), 2)              # and once more only
+        self.assertEqual(contract.validate_state(laptop.engine.snapshot()), [])
 
     def test_each_alert_is_shown_on_one_mac(self):
         """§7.3: the Main Mac aims an alert at the Mac in use and shows what another Mac did itself; a Linked Mac shows
@@ -728,6 +1012,659 @@ class TickTests(RigTestCase):
             with self.assertRaises(AssertionError):     # safe mode: loud, once the other parts have run
                 laptop.link.tick(laptop.engine.clock(), None)
         requests.assert_called_once()
+
+
+class CadenceTests(RigTestCase):
+    """§5.4 on the rig's clock: how long each Mac waits on its carrier, how often a Linked Mac's ctl goes, and when a
+    Linked Mac takes its Main Mac for offline."""
+    service = LinkService
+
+    def linked(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        rig.run()
+        return rig, main, laptop
+
+    @staticmethod
+    def idle_for(seconds):
+        return mock.patch.object(service_module.idle, "seconds_since_input", return_value=seconds)
+
+    def watch(self, mac):
+        """The page of `mac` polls visible, as it does every POLL_MS_LINKED while it is in front (§5.4)."""
+        with self.idle_for(0.0):
+            mac.link.watched(True)
+
+    def test_each_mac_waits_on_its_carrier_as_long_as_section_5_4_says(self):
+        rig, main, laptop = self.linked()
+        with self.idle_for(3600.0):
+            self.assertEqual(main.link._cadence(), (protocol.WAIT, 0.0))                 # a Linked Mac to serve
+            self.assertEqual(laptop.link._cadence(), (0.0, protocol.LINKED_IDLE_POLL))   # nobody there, nothing open
+            with mock.patch.object(main.link.store, "peers", return_value=[]):
+                self.assertEqual(main.link._cadence(), (0.0, protocol.LINKED_IDLE_POLL))
+            with mock.patch.object(laptop.link, "_open_requests", return_value=["rq"]):
+                self.assertEqual(laptop.link._cadence(), (protocol.WAIT, 0.0))           # an answer is awaited
+        with self.idle_for(protocol.ACTIVE_HOLD):
+            self.assertEqual(laptop.link._cadence(), (protocol.WAIT, 0.0))               # its user is active
+        self.watch(laptop)
+        with self.idle_for(3600.0):
+            self.assertEqual(laptop.link._cadence(), (protocol.WAIT, 0.0))               # its page is in front
+            with mock.patch.object(laptop.link.carrier, "kind", "folder", create=True):
+                self.assertEqual(laptop.link._cadence(), (0.0, protocol.FOLDER_POLL_BUSY))   # a folder can't wait
+            rig.pass_time(protocol.WATCH_HOLD + 1)
+            self.assertEqual(laptop.link._cadence(), (0.0, protocol.LINKED_IDLE_POLL))
+            with mock.patch.object(laptop.link.carrier, "kind", "folder", create=True):
+                self.assertEqual(laptop.link._cadence(), (0.0, protocol.FOLDER_POLL_IDLE))
+            laptop.link.slowed_until = laptop.engine.real_time() + 3600       # over the day's budget (§4.13)
+            self.assertEqual(laptop.link._cadence(), (0.0, protocol.SLOW_POLL))
+
+    def test_a_linked_mac_speaks_more_often_while_it_is_watched_or_used(self):
+        """Its ctl goes every PRESENCE_EVERY while its page is in front, every ACTIVE_EVERY while its user is active, and
+        otherwise with the HEARTBEAT only."""
+        rig, main, laptop = self.linked()
+
+        def ctls(seconds, idle_s, *, watched=False):
+            before = len(rig.notes)
+            with self.idle_for(idle_s):
+                for _ in range(int(seconds // 2)):
+                    if watched:
+                        self.watch(laptop)
+                    rig.pass_time(2)
+                    for mac in (laptop, main):
+                        mac.turn()
+            return [note.at for note in rig.notes[before:] if note.mac == "Laptop" and note.slot == "ctl"]
+        self.assertEqual(ctls(120, 3600.0), [])
+        active = ctls(180, 30.0)
+        self.assertEqual([round(b - a) for a, b in zip(active, active[1:])], [protocol.ACTIVE_EVERY] * (len(active) - 1))
+        self.assertGreaterEqual(len(active), 2)
+        watched = ctls(120, 3600.0, watched=True)
+        self.assertTrue(all(b - a <= protocol.PRESENCE_EVERY for a, b in zip(watched, watched[1:])), watched)
+        self.assertGreaterEqual(len(watched), 120 // protocol.PRESENCE_EVERY)
+        rig.pass_time(protocol.HEARTBEAT)
+        self.assertEqual(len(ctls(4, 3600.0)), 1)                                 # the heartbeat
+
+    def test_a_watched_linked_mac_takes_its_main_mac_for_offline_after_a_minute(self):
+        """§5.4: nothing fresh for OFFLINE_HOT while its page has been in front that long: `offline`, and the banner; not
+        watched, only after OFFLINE_AFTER."""
+        rig, main, laptop = self.linked()
+        rig.partition(main, laptop)
+
+        def state(seconds, *, watched):
+            """The state the page gets after `seconds` of turns, a tick every PACE as the engine ticks."""
+            for step in range(int(seconds // 2)):
+                if watched:
+                    self.watch(laptop)
+                rig.pass_time(2)
+                laptop.turn()
+                main.turn()
+                if step % 5 == 4:
+                    laptop.tick()
+            with self.idle_for(3600.0):
+                return laptop.engine.snapshot()["link"]["connection"]["state"]
+        self.assertEqual(state(protocol.OFFLINE_HOT + 10, watched=False), "ok")
+        self.assertEqual(state(protocol.OFFLINE_HOT - 10, watched=True), "ok")           # not watched long enough yet
+        self.assertEqual(state(20, watched=True), "offline")
+        self.assertIn("link_offline", [banner["kind"] for banner in laptop.engine.snapshot()["banners"]])
+        rig.partition(main, laptop, on=False)
+        self.watch(laptop)
+        rig.run()
+        self.assertEqual(state(2, watched=True), "ok")
+
+
+class CarrierFaultTests(RigTestCase):
+    """§4.10 and §0A A4 on the real service: what a carrier's errors and its early empty answers do to the link."""
+    service = LinkService
+
+    def linked(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        rig.run()
+        return rig, main, laptop
+
+    def test_after_auth_or_gone_a_new_carrier_reads_from_the_start_and_nothing_is_deleted(self):
+        """`auth` or `gone`: the state says `relay_lost`; after BACKOFF the next try opens a new carrier, whose first fetch
+        starts at 0, so a stale read position can't starve it; the link, its peers, its rows and its keys stay."""
+        rig, main, laptop = self.linked()
+        link, original = laptop.link, carrier_module.MemoryCarrier.fetch
+        for kind in ("auth", "gone"):
+            with self.subTest(kind=kind):
+                old = link.carrier
+                self.assertGreater(old._after, 0)
+                kept = (link.store.all_meta(), link.store.peers(), link.store.accounts(), laptop.keyring().load())
+                with mock.patch.object(old, "fetch", side_effect=carrier_module.CarrierError(kind, status=401)):
+                    laptop.turn()
+                self.assertEqual(link.retry_at, link._uptime() + protocol.BACKOFF_FIRST)     # `ad2-link` waits
+                laptop.engine.bump()
+                self.assertEqual(laptop.engine.snapshot()["link"]["connection"]["state"], "relay_lost")
+                fetched = []
+
+                def fetch(carrier, wait):
+                    fetched.append((carrier, carrier._after))
+                    return original(carrier, wait)
+                rig.pass_time(protocol.BACKOFF_FIRST)
+                with mock.patch.object(carrier_module.MemoryCarrier, "fetch", fetch):
+                    laptop.turn()
+                (carrier, after), = fetched
+                self.assertIsNot(carrier, old)
+                self.assertEqual((link.carrier, after), (carrier, 0))
+                self.assertEqual((link.store.all_meta(), link.store.peers(), link.store.accounts(),
+                                  laptop.keyring().load()), kept)
+                rig.run()
+                laptop.engine.bump()
+                self.assertEqual(laptop.engine.snapshot()["link"]["connection"]["state"], "ok")
+        with mock.patch.object(link.carrier, "fetch", side_effect=carrier_module.CarrierError("gone")):
+            laptop.turn()
+        link.connect(link.carrier)                  # as pairing does once the relay is set up again (relay-again)
+        laptop.turn()
+        laptop.engine.bump()
+        self.assertEqual(laptop.engine.snapshot()["link"]["connection"]["state"], "ok")
+
+    def test_the_pause_after_auth_or_gone_doubles_from_one_new_carrier_to_the_next(self):
+        """A relay that goes on saying `gone` is asked again after BACKOFF_FIRST, then twice that, and so on, each time
+        with a new carrier; Try Again asks at once and starts the count anew."""
+        rig, main, laptop = self.linked()
+        link, waits, tried = laptop.link, [], []
+        with mock.patch.object(carrier_module.MemoryCarrier, "fetch", side_effect=carrier_module.CarrierError("gone")):
+            for _ in range(4):
+                laptop.turn()
+                tried.append(link.carrier)
+                waits.append(link.retry_at - link._uptime())
+                rig.pass_time(waits[-1])
+            self.assertEqual(waits, [protocol.BACKOFF_FIRST * 2 ** n for n in range(4)])
+            self.assertEqual(len({id(carrier) for carrier in tried}), 4)        # a new carrier for each try after one
+            self.assertEqual(laptop.engine.action("link-retry", {}), {})
+            self.assertEqual((link.failures, link.retry_at), (0, 0.0))
+            laptop.turn()
+            self.assertEqual(link.retry_at - link._uptime(), protocol.BACKOFF_FIRST)
+
+    def test_an_empty_answer_in_under_a_second_is_followed_by_a_pause(self):
+        """A fetch that may wait but comes back empty at once is followed by EMPTY_PAUSE, so `ad2-link` doesn't spin; one
+        that brought something, or that waited, goes on at once."""
+        rig, main, laptop = self.linked()
+        link = laptop.link
+
+        def run(fetched, seconds):
+            pauses, turns = [], []
+
+            def turn(wait):
+                turns.append(wait)
+                link.fetched = fetched
+                if len(turns) == 3:
+                    link._stopping.set()
+                return bool(fetched)
+            clock = iter([step * seconds for step in range(100)])
+            with mock.patch.object(link, "_cadence", return_value=(protocol.WAIT, 0.0)), \
+                    mock.patch.object(link, "turn", side_effect=turn), \
+                    mock.patch.object(link, "_pause", side_effect=lambda pause, **_: pauses.append(pause)), \
+                    mock.patch.object(service_module.time, "monotonic", side_effect=lambda: next(clock)):
+                link._fetching()
+            link._stopping.clear()
+            return turns, pauses
+        self.assertEqual(run(0, 0), ([protocol.WAIT] * 3, [protocol.EMPTY_PAUSE] * 3))
+        self.assertEqual(run(2, 0), ([protocol.WAIT] * 3, []))
+        self.assertEqual(run(0, 2), ([protocol.WAIT] * 3, []))
+
+
+class NoteTests(RigTestCase):
+    """§4.3 steps 2 and 3 on the real service: a note in a wire version this build doesn't speak, and numbers beyond
+    reason. The sender's own check of safe mode (decision 23) is off for the notes no honest build sends."""
+    service = LinkService
+
+    def linked(self):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        rig.run()
+        return rig, main, laptop
+
+    @staticmethod
+    def send(mac, change):
+        """`mac` sends its next ctl to each peer with `change` made to it."""
+        made = mac.link._ctl
+        with mock.patch.object(mac.link, "_ctl", side_effect=lambda peer, number=None: change(made(peer, number))), \
+                mock.patch.object(service_module, "safe_mode", return_value=False):
+            mac.link.unsent = True
+            mac.turn()
+
+    @staticmethod
+    def take(mac):
+        """`mac` takes what came, and sends nothing meanwhile."""
+        with mock.patch.object(mac.link, "_send", return_value=False):
+            mac.turn()
+
+    def test_a_note_in_a_wire_version_this_build_does_not_speak_changes_only_its_mac_s_line(self):
+        """Its versions and app are written to that Mac's line in link_peers, which then says that one of the two needs
+        an update; nothing else of it is read, and one line of the log says it was dropped."""
+        rig, main, laptop = self.linked()
+        store, link = main.link.store, main.link
+        line = store.peer(laptop.id)
+        kept = (store.accounts(), store.moves(), store.epoch_floor(), link.heard.get(laptop.id), link.counter._last)
+        self.send(laptop, lambda note: {**note, "pv": 3, "pv_range": [2, 3], "app": "2.9.0"})
+        with mock.patch.object(service_module.diagnostics, "log") as logged:
+            self.take(main)
+        self.assertEqual([(call.args[0], call.kwargs) for call in logged.call_args_list],
+                         [("link.note_dropped", {"reason": "version", "slot": "ctl"})])
+        changed = store.peer(laptop.id)
+        self.assertEqual((changed["pv_min"], changed["pv_max"], changed["app"]), (2, 3, "2.9.0"))
+        self.assertEqual({key: value for key, value in changed.items() if key not in ("pv_min", "pv_max", "app")},
+                         {key: value for key, value in line.items() if key not in ("pv_min", "pv_max", "app")})
+        self.assertEqual((store.accounts(), store.moves(), store.epoch_floor(), link.heard.get(laptop.id),
+                          link.counter._last), kept)
+        main.engine.bump()
+        mac, = (one for one in main.engine.snapshot()["link"]["macs"] if one["name"] == "Laptop")
+        self.assertEqual(mac["state"], "update_needed")
+
+    def test_an_echo_beyond_reason_is_dropped_and_one_within_it_lifts_the_counter(self):
+        """A Linked Mac that says it took a note of the Main Mac's numbered more than ECHO_STEP_MAX past the Main Mac's
+        own counter is not believed: the note is dropped whole and the counter stays. One within reason is what a Mac
+        put back whole, keychain and all, hears (§0A A2): its next number is past it."""
+        rig, main, laptop = self.linked()
+        counter = main.link.counter
+        last = counter._last
+        self.send(laptop, lambda note: {**note, "echo": {**note["echo"], "ctl": last + protocol.ECHO_STEP_MAX + 1}})
+        self.take(main)
+        self.assertEqual((main.link.dropped[-1:], counter._last), (["beyond"], last))
+        self.send(laptop, lambda note: {**note, "echo": {**note["echo"], "ctl": last + 50}})
+        self.take(main)
+        self.assertEqual(counter._last, last + 50)
+        self.assertEqual(main.link.next_seq(), last + 51)
+
+    def test_an_epoch_beyond_reason_in_a_linked_mac_s_holdings_drops_its_note(self):
+        """§4.3 step 3: no Mac can use the epochs up in one jump. What it holds at an epoch within reason is taken."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        laptop.tick()
+        floor, said = main.link.store.epoch_floor(), main.link.said.get(laptop.id)
+        self.assertEqual([one["identity"] for one in said], [codex.identity])
+        self.send(laptop, lambda note: {**note, "holdings": [{**one, "epoch": floor + protocol.EPOCH_STEP_MAX + 1}
+                                                             for one in note["holdings"]]})
+        self.take(main)
+        self.assertEqual((main.link.dropped[-1:], main.link.said.get(laptop.id), main.link.store.epoch_floor()),
+                         (["beyond"], said, floor))
+        self.send(laptop, lambda note: {**note, "holdings": [{**one, "epoch": floor + 7} for one in note["holdings"]]})
+        self.take(main)
+        self.assertEqual([one["epoch"] for one in main.link.said.get(laptop.id)], [floor + 7])
+
+    def test_a_floor_beyond_reason_from_a_linked_mac_is_dropped_and_the_main_mac_s_is_believed(self):
+        """The Main Mac drops a ctl whose floor is more than EPOCH_STEP_MAX above its own; a Linked Mac takes the Main
+        Mac's floor as it comes; the first note of a Mac just added may bring a high one (a link that had one)."""
+        rig, main, laptop = self.linked()
+        floor = main.link.store.epoch_floor()
+        high = floor + protocol.EPOCH_STEP_MAX + 1
+        self.send(laptop, lambda note: {**note, "floor": high})
+        self.take(main)
+        self.assertEqual((main.link.dropped[-1:], main.link.store.epoch_floor()), (["beyond"], floor))
+        self.send(main, lambda note: {**note, "floor": high})
+        self.take(laptop)
+        self.assertEqual(laptop.link.store.epoch_floor(), high)
+        air = rig.mac("Air")
+        made = air.link._ctl
+        with mock.patch.object(air.link, "_ctl", side_effect=lambda peer, number=None: {
+                **made(peer, number), "floor": max(made(peer, number)["floor"], 2 * high)}):
+            rig.link(main, air)
+        self.assertTrue(main.link.fresh(air.id))
+        self.assertGreaterEqual(main.link.store.epoch_floor(), 2 * high)
+
+
+class SleepTests(RigTestCase):
+    """§0A A10 and A11 on the real service, with the clock that goes on while a Mac sleeps (Engine.real_uptime, which
+    the rig passes in as Mac.uptime): what is recent, whether a Linked Mac's deck is the current one, whether another
+    Mac is there, and a request that lay at the carrier over a sleep."""
+    service = LinkService
+
+    def linked(self, carrier="memory"):
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop, carrier=carrier)
+        self.codex = main.add("codex", CODEX)
+        rig.pass_time(protocol.DECK_GAP)
+        laptop.link.send_soon()
+        rig.run()
+        return rig, main, laptop
+
+    def asleep(self, rig, mac, seconds):
+        """`mac` sleeps `seconds`: the clock of time.monotonic() stands still there, the one that goes on in sleep
+        doesn't. Its engine's next tick sees the sleep and tells the link (Engine._check_resume)."""
+        awake, up = mac.monotonic(), mac.link._uptime()
+        mac.sleep()
+        rig.pass_time(seconds)
+        mac.wake()
+        self.assertEqual((mac.monotonic(), mac.link._uptime() - up), (awake, seconds))
+        mac.tick()
+
+    @staticmethod
+    def nobody_looks():
+        return mock.patch.object(service_module.idle, "seconds_since_input", return_value=3600.0)
+
+    @staticmethod
+    def exchange(first, then):
+        """One round trip: `first` sends a ctl, `then` takes it and answers with one that echoes it, `first` takes that."""
+        first.link.send_soon()
+        first.turn()
+        then.turn()
+        then.link.send_soon()
+        then.turn()
+        first.turn()
+
+    def test_what_is_recent_and_the_current_deck_go_by_the_clock_that_goes_on_in_sleep(self):
+        """A ctl is recent when it echoes one sent within RECENT by that clock, so a sleep of the Linked Mac or of the
+        Main Mac ends it; a Linked Mac that asks in vain whether its deck is the current one watches, and the next
+        round trip makes it so."""
+        rig, main, laptop = self.linked()
+        with self.nobody_looks():
+            self.exchange(laptop, main)
+            self.assertEqual((laptop.link.recent(main.id), laptop.link.deck_is_current(), main.link.recent(laptop.id)),
+                             (True, True, True))
+            self.asleep(rig, laptop, protocol.RECENT + 1)
+            link = laptop.link
+            self.assertEqual((link.recent(main.id), link.deck_is_current()), (False, False))
+            self.assertTrue(link._watching(link._uptime()))      # it asked in vain: its next ctl says it watches
+            self.exchange(laptop, main)
+            self.assertEqual((link.recent(main.id), link.deck_is_current()), (True, True))
+            self.asleep(rig, main, protocol.RECENT + 1)
+            self.assertFalse(main.link.recent(laptop.id))
+            self.exchange(main, laptop)
+            self.assertTrue(main.link.recent(laptop.id))
+
+    def test_after_the_main_mac_s_own_sleep_or_outage_another_mac_is_not_known_to_be_there_or_not(self):
+        """§5.4, §0A A10 point 11: `there` is None until a note comes (True) or this Mac has been awake and has reached
+        its carrier for OFFLINE_AFTER since its wake, or since its carrier failed for OFFLINE_HOT or longer (False). A
+        note that lay at the carrier over such a gap comes in the carrier's first answer after it, and says nothing of
+        now: its Mac may have slept ever since."""
+        rig, main, laptop = self.linked()
+        link = main.link
+        self.assertIs(link.there(laptop.id), True)
+        with self.nobody_looks():
+            laptop.link.send_soon()
+            laptop.turn()                                           # a ctl that lies at the carrier while the Main Mac
+            laptop.sleep()                                          # sleeps, and the Laptop sleeps on
+            self.asleep(rig, main, protocol.OFFLINE_AFTER + 60)
+            main.turn()
+            self.assertEqual(link.heard.get(laptop.id), link._uptime())     # taken now, and fresh ...
+            self.assertIsNone(link.there(laptop.id))                # ... but it may be from before the sleep
+            laptop.wake()
+            laptop.link.send_soon()
+            rig.run()
+            self.assertIs(link.there(laptop.id), True)              # one written since
+            laptop.sleep()
+            rig.live(protocol.OFFLINE_AFTER - 30)
+            self.assertIs(link.there(laptop.id), True)              # heard within OFFLINE_AFTER
+            rig.live(60)
+            self.assertIs(link.there(laptop.id), False)             # silent while the Main Mac listened all along
+            with mock.patch.object(link.carrier, "fetch", side_effect=carrier_module.CarrierError("unreachable")):
+                for _ in range(4):
+                    rig.pass_time(protocol.OFFLINE_HOT / 3)
+                    main.turn()
+                self.assertIsNone(link.there(laptop.id))            # its own carrier fails: it can't tell
+            main.turn()
+            self.assertIsNone(link.there(laptop.id))                # back after OFFLINE_HOT: it listens anew
+            rig.live(protocol.OFFLINE_AFTER - 30)
+            self.assertIsNone(link.there(laptop.id))
+            rig.live(60)
+            self.assertIs(link.there(laptop.id), False)
+            laptop.wake()
+            laptop.link.send_soon()
+            rig.run()
+            self.assertIs(link.there(laptop.id), True)
+
+    def ask(self, laptop, main, label, email=CODEX):
+        """The Laptop's page renames the account on the Main Mac's view; nobody waits for the answer."""
+        there = protocol.short_ref("mac", main.id)
+        with mock.patch.object(protocol, "ACTION_WAIT", 0.01):
+            answer = laptop.engine.action("rename", {"id": main.account(email)["id"], "label": label, "mac": there})
+        self.assertIs(answer["queued"], True)
+
+    def test_a_request_that_lay_at_the_carrier_over_a_sleep_never_runs(self):
+        """§0A A10 point 7, A11: the Main Mac runs a request only from a ctl that echoes one of its own of the last
+        RECENT by its clock, sleep included, and the Linked Mac names it for REQUEST_TTL by its own. So a request that
+        lay at the carrier while the Main Mac slept, or while the Linked Mac slept and the relay held it back, never
+        runs; over a shared folder both are ten minutes, and one that lay five minutes still runs."""
+        for carrier, sleeper, seconds, runs in (("memory", "Main", protocol.RECENT + 30, False),
+                                                ("memory", "Laptop", protocol.REQUEST_TTL + 30, False),
+                                                ("folder", "Main", 300, True),
+                                                ("folder", "Main", protocol.RECENT_FOLDER + 30, False)):
+            with self.subTest(carrier=carrier, sleeper=sleeper, seconds=seconds):
+                rig, main, laptop = self.linked(carrier)
+                with self.nobody_looks():
+                    label = main.account(CODEX)["label"]
+                    if sleeper == "Main":
+                        main.sleep()
+                    else:
+                        rig.partition(main, laptop)             # the relay holds the Laptop's notes back
+                    self.ask(laptop, main, "Later")
+                    laptop.turn()
+                    self.asleep(rig, rig[sleeper], seconds) if sleeper == "Laptop" else rig.pass_time(seconds)
+                    if sleeper == "Main":
+                        main.wake()
+                        main.tick()
+                    else:
+                        rig.partition(main, laptop, on=False)
+                    rig.run()
+                    rig.live(120)
+                    self.assertEqual(main.account(CODEX)["label"], "Later" if runs else label)
+
+    def test_an_auto_borrow_with_nobody_watching_takes_one_round_trip_more(self):
+        """§5.4: the last ctl a Linked Mac has can be minutes old, so the Main Mac answers the first note of a swap with
+        a ctl, and the Laptop sends the same request again with it, which runs and is answered; one sent within RECENT
+        of the last runs at once. (Which account the Main Mac lends for a swap is the moves': the rig's stand-in for
+        them picks none, and answers that it failed.)"""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        work, spare = main.add("claude_cli", TellingTests.WORK), main.add("claude_cli", TellingTests.SPARE)
+        rig.lend(work, laptop)
+        rig.run()
+        seen, real = [], main.link._requests
+
+        def requests(mac, listed):
+            if listed:
+                seen.append(main.link.recent(mac))
+            return real(mac, listed)
+        with self.nobody_looks(), mock.patch.object(main.link, "_requests", side_effect=requests):
+            rig.live(protocol.RECENT * 3)
+            with mock.patch.dict(laptop.engine.active_identity, {"claude_cli": work.identity}):   # until a tick
+                TellingTests.offer(laptop, main.account(spare)["id"])
+                laptop.link.swap_needed("claude_cli", "out")
+                self.assertEqual(len(TellingTests.swaps(laptop)), 1)
+                rig.run()
+            self.assertEqual((seen, TellingTests.swaps(laptop)), ([False, True], []))      # asked twice, answered once
+            self.assertEqual(len([key for key in main.link.served if key[0] == laptop.id]), 1)
+            seen.clear()
+            self.exchange(laptop, main)
+            self.ask(laptop, main, "Later", TellingTests.SPARE)
+            rig.run()
+            self.assertEqual((seen, main.account(spare)["label"]), ([True], "Later"))
+
+
+class CopiedMacTests(test_link_copied.CopiedTestCase):
+    """§0A A12 point 1 on the real service, in the copied-Mac engineer's rig (the real Moves since 9441550, with their
+    stand-ins for asks 5 and 12 of reports/P3-copied.md): a copy opens no carrier, sends no note and reads none; its
+    state; the notice `copied` with and without an app that is still signed in; the plan of Use Them Here on a copy of
+    a Linked Mac and of a Main Mac; and a start on a locked keychain, which says `keys_missing` until it can tell that
+    this is a copy."""
+    service = LinkService
+    USE = ("use_here", "join")
+
+    def shown(self, mac):
+        state = mac.engine.snapshot()
+        self.assertEqual(contract.validate_state(state), [])
+        link = state["link"]
+        return (link["role"], link["connection"]["state"],
+                [(one["kind"], one["level"], one["args"], one["actions"]) for one in link["notice"]])
+
+    def planned(self, mac):
+        answer = mac.engine.action("link-copy-use-plan", {})
+        self.assertEqual(contract.validate_answer("link-copy-use-plan", answer), [])
+        plan = answer["plan"]
+        return plan["mac"], plan["was_main"], [one["account"] for one in plan["keeps"]], [
+            one["account"] for one in plan["signin"]]
+
+    def test_a_copy_of_a_linked_mac_speaks_to_nobody_and_says_what_it_is(self):
+        rig, main, laptop, work, codex = self.lent()
+        air = rig.mac("Air", copy_of=laptop.copy())
+        air.tick()
+        self.assertSignedOut(air, work, codex)
+        self.assertEqual(self.shown(air), ("standalone", "copied", [
+            ("copied", "bad", {"mac": "Laptop", "signed_in": []}, list(self.USE))]))
+        self.assertEqual(self.planned(air), ("Laptop", False, [air.account(who)["id"] for who in (work, codex)], []))
+        rig.live(120)
+        self.assertEqual((air.link.carrier, air.link.role, self.said(rig, air)), (None, "standalone", []))
+        self.assertEqual(air.link.store.role(), "linked")         # its database still names the link it came with
+
+    def test_a_login_made_by_hand_on_a_copy_is_its_own_and_one_that_came_along_goes_out(self):
+        """reports/P3-copied.md ask 8: the mirror finds a login of a frozen row's account in Claude Code, and
+        LinkService.frozen_live has Moves.turned_up judge it by its fingerprint (§0A A12 point 1)."""
+        rig, main, laptop, work, codex = self.lent()
+        air = rig.mac("Air", copy_of=laptop.copy())
+        air.tick()
+        session = air.session()                 # it ran on the Air before the copy and remembers Work's login
+        session.login = laptop.live_login()
+        session.write_back(name=False)
+        rig.live(60)
+        self.assertSignedOut(air, work, codex)  # it came along: out again
+        session.end()
+        air.type_login("claude_cli", WORK_EMAIL)     # /login in a terminal of the Air
+        rig.live(120)
+        row = air.account(work)
+        self.assertEqual((row["owner"], row["flags"].get("copied"), air.live("claude_cli")), ("v2", None, work.identity))
+        self.assertTrue(air.link.copied)        # Codex's account still has the mark: only the owner decides
+        self.assertEqual(self.said(rig, air), [])
+
+    def test_a_copy_of_a_main_mac_plans_a_sign_in_for_what_another_mac_had(self):
+        rig, main, laptop, home, work, codex = self.main_lent()
+        mini = rig.mac("Mini", copy_of=main.copy())
+        mini.tick()
+        self.assertEqual(self.shown(mini)[:2], ("standalone", "copied"))
+        there, was_main, keeps, signin = self.planned(mini)
+        self.assertEqual((there, was_main, sorted(keeps), signin),
+                         ("Main", True, sorted(mini.account(who)["id"] for who in (home, codex)), [mini.account(work)["id"]]))
+        rig.live(60)
+        self.assertEqual((mini.link.carrier, self.said(rig, mini)), (None, []))
+
+    def test_the_notice_says_which_app_is_still_signed_in_with_what_came_along(self):
+        """An API key in Codex's auth.json and a Claude Code login that can't be read stay where they are (§6.11)."""
+        rig, main, laptop = self.linked()
+        laptop.add("claude_cli", WORK_EMAIL, live=True)
+        (laptop.paths.codex_home / "auth.json").write_text(json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "x"}))
+        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        rig.keychains.put_item(air.keychain, SERVICE, "casey", b"[]")
+        air.start()
+        air.tick()
+        (kind, level, args, actions), = self.shown(air)[2]
+        self.assertEqual((kind, args), ("copied", {"mac": "Laptop", "signed_in": ["claude_cli", "codex"]}))
+        text, = (one["text"] for one in air.engine.snapshot()["link"]["notice"])
+        self.assertEqual(text, "This AccountDeck was copied from Laptop. Its sign-ins work on one Mac at a time. Claude "
+                               "Code is still signed in with a sign-in that came along. Codex is still signed in with a "
+                               "sign-in that came along.")
+
+    def test_a_copy_that_starts_on_a_locked_keychain_says_keys_missing_until_it_can_tell(self):
+        """Its items are in that keychain, so nothing tells it that it is a copy: its start waits, reads nothing, opens
+        no carrier and does nothing in either app. Meanwhile the logins that came along are in both apps, as they came
+        (excused until the first pass after the keychain opens, as test_link_copied does for N42)."""
+        rig, main, laptop, work, codex = self.lent()
+        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        air.lock()
+        rig.excused.update((work, codex))
+        air.start()
+        self.assertFalse(air.engine.started or air.link.ready)
+        name = air.link.name()
+        self.assertEqual(self.shown(air), ("linked", "keys_missing", [
+            ("keys_missing", "bad", {"mac": name, "waiting": True}, ["open_macs"])]))
+        rig.live(30)
+        self.assertEqual((air.link.carrier, self.said(rig, air)), (None, []))
+        air.unlock()
+        air.tick()
+        air.tick()
+        rig.excused.difference_update((work, codex))
+        rig.check()
+        self.assertTrue(air.engine.started and air.link.copied)
+        self.assertSignedOut(air, work, codex)
+        self.assertEqual(self.shown(air)[:2], ("standalone", "copied"))
+        rig.live(60)
+        self.assertEqual((air.link.carrier, self.said(rig, air)), (None, []))
+
+
+class ClaimTests(RigTestCase):
+    """A Linked Mac says it has an account that no move gave it (§0A A10 point 8, A12 point 4), on the real service and
+    the real moves: one line in the Main Mac's history, one alert, the notice `claimed`, which has no end of its own,
+    and the deck's `link.claimed`; only the Main Mac puts the notice away."""
+    service = LinkService
+    DAY = 24 * 3600
+
+    def claimed(self):
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add("claude_cli", test_link_copied.HOME, live=True)
+        work = main.add("claude_cli", WORK_EMAIL)
+        main.engine.update_settings({"quiet_hours": None})     # the rig's hours are the quiet ones, which it waits out
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        rig.may_lose(work)                      # the Laptop has no sign-in of it: the claim is false (S22)
+        key = main.account(work)["id"]
+        held = laptop.link.moves.holdings
+        claim = {"provider": "claude_cli", "identity": work.identity, "main_id": key, "epoch": 5, "status": "held",
+                 "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        patch = mock.patch.object(laptop.link.moves, "holdings", lambda: [*held(), claim])
+        patch.start()
+        self.addCleanup(patch.stop)
+        laptop.link.send_soon()
+        rig.run()
+        rig.live(alerts.HOLD + 30)              # the alert engine's quiet period after a start (P5)
+        return rig, main, laptop, work
+
+    @staticmethod
+    def notices(mac):
+        state = mac.engine.snapshot()
+        assert contract.validate_state(state) == [], contract.validate_state(state)
+        return [(one["kind"], one["args"]) for one in state["link"]["notice"] if one["kind"] == "claimed"]
+
+    @staticmethod
+    def told(mac, but=()):
+        """The history lines of claims, and the alerts `claimed` apart from those with an id in `but`."""
+        return ([event["message"] for event in mac.engine.store.events(50) if "says it has" in event["message"]],
+                [alert["title"] for alert in mac.engine.store.alerts(include_dismissed=True, limit=1000)
+                 if alert["window"] == "claimed" and alert["id"] not in but])
+
+    @staticmethod
+    def in_deck(laptop, work):
+        entry, = (one for one in laptop.link.deck["accounts"] if one["provider"] == "claude_cli"
+                  and one["link"]["ref"] == protocol.account_ref("claude_cli", work.identity))
+        return entry["link"]["claimed"]
+
+    def test_a_claim_is_said_once_and_its_notice_stands_until_the_main_mac_puts_it_away(self):
+        rig, main, laptop, work = self.claimed()
+        label = main.account(work)["label"]
+        said = (["Laptop says it has " + label + ". This Mac put its own sign-in for it away."],
+                ["Laptop says it has " + label])
+        self.assertEqual(self.told(main), said)
+        first = {alert["id"] for alert in main.engine.store.alerts(include_dismissed=True, limit=1000)}
+        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [label]})])
+        self.assertEqual((self.notices(laptop), self.told(laptop)), ([], ([], [])))
+        rig.pass_time(protocol.DECK_GAP)
+        laptop.link.send_soon()
+        rig.run()
+        self.assertEqual(self.in_deck(laptop, work), {"gone": None})
+        rig.pass_time(8 * self.DAY)              # no end of its own: a week later it still stands, said once
+        rig.live(120)
+        self.assertEqual((self.notices(main), self.told(main, first)), (
+            [("claimed", {"mac": "Laptop", "labels": [label]})], (said[0], [])))
+        with self.assertRaises(DeckError) as refused:
+            laptop.engine.action("link-dismiss", {"kind": "claimed"})
+        self.assertEqual(refused.exception.code, "invalid")
+        self.assertEqual(main.engine.action("link-dismiss", {"kind": "claimed"}), {})
+        self.assertEqual(self.notices(main), [])
+        rig.pass_time(protocol.DECK_GAP)
+        laptop.link.send_soon()
+        rig.run()
+        gone = self.in_deck(laptop, work)["gone"]
+        self.assertIsInstance(gone, (int, float))
+        rig.live(120)
+        self.assertEqual((self.notices(main), self.told(main, first)), ([], (said[0], [])))     # it doesn't come back
 
 
 class EngineAskTests(RigTestCase):

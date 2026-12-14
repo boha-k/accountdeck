@@ -126,6 +126,16 @@ def mac(name, *, this=False, state="ok", heard=None, older=True):
 SIGN_IN_AGAIN = "Sign in again"
 
 
+def removed_had(mac, provider):
+    """place_text on the Main Mac of an account that Mac had when it was removed and that nobody has (§6.9, the
+    removed Mac's `info.had`). The Codex sentence is §0A A20 point 1's: ChatGPT can't end one sign-in."""
+    head = f"Sign in again. {mac} was removed while it had this account"
+    if provider == "codex":
+        return (f"{head}. ChatGPT can’t end just that sign-in. Logging out of all devices in your ChatGPT account "
+                "settings is the closest, and OpenAI doesn’t say whether that reaches Codex.")
+    return f"{head}: end that Mac’s session in your Claude account settings."
+
+
 def held_by(name, in_use):
     return f"{'In use on' if in_use else 'Held by'} {name}"
 
