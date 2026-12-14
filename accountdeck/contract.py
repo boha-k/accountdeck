@@ -10,7 +10,7 @@ import copy
 import math
 import re
 
-from . import rules, updates
+from . import needs, rules, updates
 from .link import protocol as link_protocol
 from .updates import STATUSES as UPDATE_STATUSES
 # Re-exported for older importers (platform/menubar.py); new code imports accountdeck.rules.
@@ -407,6 +407,67 @@ def _check_state(state, r):
         _check_build(state["build"], r)
     if "update" in state:           # the update check (accountdeck/updates.py); every state this build makes has it
         _check_update(state["update"], state["version"], r)
+    if "needs" in state:            # what needs the owner (accountdeck/needs.py); every state this build makes has it
+        _check_needs(state["needs"], r)
+
+
+def _check_needs(block, r):
+    """`needs`: the one list of what needs the owner, worst first, which every surface draws as it is, and the count they
+    all show. Its kinds, buttons, sheets and panes are needs.py's."""
+    if not r.obj(block, ("count", "items"), "needs") or not r.seq(block["items"], "needs.items"):
+        return
+    _forbidden(block, "needs", r)
+    keys, levels, blue = [], [], 0
+    for index, item in enumerate(block["items"]):
+        path = f"needs.items[{index}]"
+        if not r.obj(item, needs.ITEM_KEYS, path):
+            continue
+        if r.text(item["key"], f"{path}.key"):
+            keys.append(item["key"])
+        if r.enum(item["level"], needs.LEVELS, f"{path}.level"):
+            levels.append(item["level"])
+        if r.enum(item["kind"], needs.KINDS, f"{path}.kind") and needs.KINDS[item["kind"]] not in (None, item["level"]):
+            r.add(f"{path}.level", f"a {item['kind']} item is {needs.KINDS[item['kind']]}, got {item['level']!r}")
+        r.enum(item["provider"], PROVIDERS, f"{path}.provider", nullable=True)
+        r.text(item["account"], f"{path}.account", nullable=True)
+        if not isinstance(item["args"], dict):
+            r.add(f"{path}.args", "must be an object")
+        if r.seq(item["actions"], f"{path}.actions"):
+            if len(item["actions"]) > 2:
+                r.add(f"{path}.actions", "an item has at most two buttons")
+            blue += sum(_check_need_action(action, f"{path}.actions[{number}]", r) for number, action in enumerate(item["actions"]))
+    if r.int(block["count"], "needs.count", low=0) and block["count"] != sum(level in needs.COUNTED for level in levels):
+        r.add("needs.count", f"must be the number of {' and '.join(needs.COUNTED)} items")
+    if levels != sorted(levels, key=needs.LEVELS.index):
+        r.add("needs.items", f"must come in the order {', '.join(needs.LEVELS)}")
+    for key in {key for key in keys if keys.count(key) > 1}:
+        r.add("needs.items", f"duplicate key {key!r}")
+    if blue > 1:
+        r.add("needs.items", "at most one button in the list is the blue one")
+
+
+def _check_need_action(action, path, r):
+    """One button of an item; answers whether it is the blue one."""
+    if not r.obj(action, needs.ACTION_KEYS, path):
+        return False
+    r.enum(action["id"], needs.BUTTONS, f"{path}.id")
+    r.enum(action["where"], needs.WHERE, f"{path}.where")
+    r.flag(action["primary"], f"{path}.primary")
+    args = action["args"] if isinstance(action["args"], dict) else None
+    if args is None:
+        r.add(f"{path}.args", "must be an object")
+    if r.enum(action["type"], needs.ACTION_TYPES, f"{path}.type"):
+        names = {"action": ACTIONS, "sheet": needs.SHEETS, "pane": needs.PANES}.get(action["type"])
+        if names is not None:
+            r.enum(action["name"], names, f"{path}.name")
+        elif action["name"] is not None:
+            r.add(f"{path}.name", f"a {action['type']} button has no name")
+        if action["type"] == "settings" and args is not None:
+            for key in args:
+                r.enum(key, _SETTING_RULES, f"{path}.args")
+        if action["type"] == "url" and args is not None and not str(args.get("url")).startswith("https://"):
+            r.add(f"{path}.args.url", "must be an https address")
+    return action["primary"] is True
 
 
 _UPDATE_KEYS = ("enabled", "current", "latest", "available", "url", "checked_at", "skipped", "status", "checking",

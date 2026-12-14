@@ -27,7 +27,7 @@ import threading
 import time
 import tomllib
 
-from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, intel, move_import, reset_auto,
+from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, intel, move_import, needs, reset_auto,
                switch_claude, switch_cli, switching, updates)
 from . import BUILD, doctor
 from .accounts import AccountService, default_label, restorable
@@ -985,6 +985,7 @@ class Engine:
                                           recommender_state=self.prefs.get("recommender_state"))
         self.prefs.set_internal("recommender_state", picks)
         self.link.decorate(state["accounts"], now)      # after enrich, which keeps only the account keys it knows
+        state["needs"] = needs.build(state, now=now)    # last: it reads all of the above
         errors = contract.validate_state(state)
         if errors:
             if safe_mode() or self.mode == "demo":
