@@ -3332,3 +3332,192 @@ class CopiedSeamTests(RigTestCase):
         self.assertEqual((key, air.account(work)["owner"]), (air.account(work)["id"], "v2"))
         self.assertEqual((rig.where(mine)["on"], rig.where(work)["on"]), (["Air"], ["Laptop"]))
         rig.nothing_lost()
+
+
+class ForgetTests(EpochTestCase):
+    """Forget This Move (§6.9): the giver gives up on an answer that hasn't come for a day. The account asks for a sign-in
+    here, the other Mac keeps what it may have, and the ledger item names nobody for it (§0A A8, A11, A16)."""
+
+    own = OfferBackTests.own
+    deck_says = staticmethod(OfferBackTests.deck_says)
+
+    def unanswered(self, provider="claude_cli", *, taken=False):
+        """(rig, Main, Laptop, Work, the lend): no note of the Laptop gets to the Main Mac for a day after Work was lent
+        to it. With `taken` the Laptop took it first."""
+        rig, main, laptop, work = self.two_macs(provider)
+        if not taken:
+            rig.partition(main, laptop)
+        rig.lend(work, laptop)
+        main.turn()
+        laptop.turn()
+        rig.partition(main, laptop)
+        laptop.tick()
+        rig.run()
+        self.assertEqual((main.move_state(work), laptop.move_state(work)), ("sent", "took" if taken else None))
+        (move,) = [one for one in main.tables().moves if one["state"] == "sent"]
+        return rig, main, laptop, work, move
+
+    @staticmethod
+    def forget(mac, move):
+        moves = mac.link.moves
+        plan = moves.forget_plan(move["id"])
+        moves.forget(move["id"])
+        return plan
+
+    def test_a_lend_nobody_took_asks_for_a_sign_in_here(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move = self.unanswered(provider)
+                rig.pass_time(protocol.FORGET_AFTER - 60)
+                with self.assertRaises(DeckError) as early:
+                    main.link.moves.forget_plan(move["id"])
+                self.assertEqual(early.exception.code, "invalid")
+                rig.pass_time(60)
+                plan = self.forget(main, move)
+                self.assertEqual(plan, {"move": protocol.short_ref("mv", move["id"]), "account": main.account(work)["id"],
+                                        "label": "work", "mac": "Laptop", "since": move["updated"]})
+                link, ref = self.link_of(main, work, provider), protocol.account_ref(provider, work.identity)
+                self.assertEqual((main.move_state(work), link["holder"], link["status"], link["epoch"]),
+                                 ("forgotten", None, "signin", move["epoch"]))
+                mark = main.link.keyring.load_ledger().out[ref]
+                self.assertEqual((mark.to, mark.epoch), (None, move["epoch"]))
+                moves = main.link.moves
+                self.assertEqual((main.record(work), moves._ids("link-out-"), moves._ids("link-retired-")),
+                                 (None, [], []))
+                with self.assertRaises(DeckError) as again:
+                    main.link.moves.forget(move["id"])
+                self.assertEqual(again.exception.code, "not_found")
+                rig.may_lose(work)
+                rig.partition(main, laptop, on=False)
+                rig.live(120)
+                self.assertEqual((laptop.move_state(work), rig.where(work)["on"]), (None, []))
+                again = main.sign_in(WORK, provider=provider)
+                for _ in range(3):
+                    main.tick()
+                self.assertEqual(rig.where(again)["on"], ["Main"])
+                self.assertNotIn(ref, main.link.keyring.load_ledger().out)
+                rig.nothing_lost(work)
+
+    def test_one_the_other_mac_took_is_shown_there_again(self):
+        """§6.9's last line: the Laptop's fresh holdings name Work at the lend's epoch, and the Main Mac shows it there."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move = self.unanswered(provider, taken=True)
+                rig.pass_time(protocol.FORGET_AFTER)
+                self.forget(main, move)
+                self.assertEqual((self.link_of(main, work, provider)["holder"], rig.where(work)["on"]),
+                                 (None, ["Laptop"]))
+                with self.assertRaises(DeckError) as theirs:          # the Mac that took it has nothing to forget
+                    laptop.link.moves.forget_plan(move["id"])
+                self.assertEqual(theirs.exception.code, "not_found")
+                rig.partition(main, laptop, on=False)
+                rig.live(120)
+                link = self.link_of(main, work, provider)
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (laptop.id, "lent", move["epoch"]))
+                self.assertEqual((main.move_state(work), rig.where(work)["on"]), ("forgotten", ["Laptop"]))
+                rig.nothing_lost()
+
+    def test_a_return_nobody_confirmed_asks_for_a_sign_in_there_too(self):
+        """On a Linked Mac: the Laptop gave Work back and never heard whether the Main Mac took it. Once forgotten nobody
+        holds it on either Mac, and the login that left the app doesn't go back into it later (`resume`). When the
+        Main Mac reads the old note after all (`late`), it has Work, and nothing is lost."""
+        for provider, late in (("claude_cli", False), ("codex", False), ("claude_cli", True), ("codex", True)):
+            with self.subTest(provider=provider, late=late):
+                rig, main, laptop, work = self.lent(provider)
+                rig.partition(main, laptop)
+                self.assertIn("move", rig.give_back(work))
+                rig.run()
+                (move,) = [one for one in laptop.tables().moves if one["state"] == "sent"]
+                self.assertTrue(self.link_of(laptop, work, provider)["resume"])
+                rig.pass_time(protocol.FORGET_AFTER)
+                rig.may_lose(work)              # a note on its way is no copy: until it is read, nobody has Work
+                self.forget(laptop, move)
+                link = self.link_of(laptop, work, provider)
+                self.assertEqual((link["holder"], link["status"], link["epoch"], link["resume"]),
+                                 (None, "signin", move["epoch"], False))
+                self.assertEqual((laptop.record(work), laptop.link.moves._ids("link-out-")), (None, []))
+                if not late:
+                    laptop.turn()               # its newer ctl, which no longer offers the move, goes first
+                rig.partition(main, laptop, on=False)
+                rig.live(120)
+                self.assertEqual((self.link_of(main, work, provider)["holder"], rig.where(work)["on"]),
+                                 (main.id, ["Main"]) if late else (None, []))
+                link = self.link_of(laptop, work, provider)         # the Main Mac's `accounts` say it took the move
+                self.assertEqual((link["holder"], link["status"]), (main.id, "held") if late else (None, "signin"))
+                rig.nothing_lost(*[work] * (not late))
+
+    def test_only_the_move_closes_once_something_newer_was_decided(self):
+        """§0A A11: a row that is usable again, or at a higher epoch, keeps what it has; the `link-out` goes all the
+        same."""
+        for case in ("usable", "higher"):
+            with self.subTest(case=case):
+                rig, main, laptop, work, move = self.unanswered()
+                rig.pass_time(protocol.FORGET_AFTER)
+                key = main.account(work)["id"]
+                if case == "usable":
+                    newer, login = rig.authority.sign_in("claude_cli", WORK)
+                    rig.stored(login[0])
+                    record = profile(*login, main.clock())
+                    main.engine.vault.put(key, {**record, "verified": record["fingerprint"]}, generation=False)
+                    main.engine.store.update(key, owner="v2")
+                else:
+                    main.link.store.set_account("claude_cli", work.identity, holder=laptop.id, status="lent",
+                                                epoch=move["epoch"] + 1)
+                before = self.link_of(main, work)
+                self.forget(main, move)
+                self.assertEqual((main.move_state(work), main.link.moves._ids("link-out-")), ("forgotten", []))
+                self.assertEqual({**self.link_of(main, work), "updated": None}, {**before, "updated": None})
+                self.assertEqual(is_frozen(main.account(work)), case == "higher")
+                if case == "usable":
+                    self.assertEqual(rig.where(newer)["on"], ["Main"])
+                rig.may_lose(work)
+                rig.nothing_lost(work)
+
+    def test_a_delivery_of_a_put_away_codex_sign_in_takes_it_along(self):
+        """§0A A16: the Main Mac may have taken that very Codex sign-in. A Claude Code one stays put away: it may be the
+        only one that works, and taking it has used up what was sent. A delivery changes no account here."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.own(provider)
+                moves = laptop.link.moves
+                (name,) = moves._ids("link-retired-")
+                rig.partition(main, laptop)
+                self.deck_says(laptop, work, holder=None, status="conflict", dead=True)
+                laptop.tick()
+                (offer,) = [one for one in laptop.tables().moves if one["kind"] == "deliver"]
+                self.assertEqual(offer["state"], "sent")
+                before = self.link_of(laptop, mine, provider)
+                rig.pass_time(protocol.FORGET_AFTER)
+                plan = self.forget(laptop, offer)
+                self.assertEqual((plan["account"], plan["label"], plan["mac"]),
+                                 (laptop.account(mine, provider)["id"], "work", "Main"))
+                self.assertEqual((laptop.move_state(mine), moves._ids("link-out-")), ("forgotten", []))
+                self.assertEqual(moves._ids("link-retired-"), [] if provider == "codex" else [name])
+                self.assertEqual({**(self.link_of(laptop, mine, provider) or {}), "updated": None},
+                                 {**(before or {}), "updated": None})
+                if provider == "codex":
+                    rig.may_lose(mine)
+                rig.nothing_lost(*[mine] * (provider == "codex"))
+
+    def test_a_forget_cut_short_anywhere(self):
+        """The crash column: the move is still `sent`, and the owner forgets it again; or it is `forgotten`, and the
+        start deletes what is left of it."""
+        def make():
+            rig, *_rest, self.work, self.move = self.unanswered()
+            rig.pass_time(protocol.FORGET_AFTER)
+            rig.may_lose(self.work)             # nobody took it: the owner gives it up
+            return rig
+
+        def act(rig):
+            rig["Main"].link.moves.forget(self.move["id"])
+
+        def then(rig, last):
+            main = rig["Main"]
+            main.tick()                         # the first pass deletes what a crash left
+            if main.move_state(self.work) == "sent":
+                main.link.moves.forget(self.move["id"])
+            link = self.link_of(main, self.work)
+            self.assertEqual((main.move_state(self.work), link["holder"], link["status"], main.record(self.work),
+                              main.link.moves._ids("link-out-")), ("forgotten", None, "signin", None, []))
+            rig.nothing_lost(self.work)
+        self.assertGreater(crash_everywhere(make, act, then, on="Main"), 3)

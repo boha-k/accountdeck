@@ -108,6 +108,7 @@ HOLDER_SILENT = "{label} is on {mac}, which hasn’t answered yet. The new sign-
 ELSEWHERE = "This account’s sign-in belongs to another computer, so it was not used here."
 TYPED_HERE = "{label} was signed in by hand on this Mac, while {mac} is using it. AccountDeck asks for it back."   # §7.4
 WAITS_FOR_OWNER = "Accept {label} on {main} first."
+FORGET_NOT_YET = "Only the Mac that sent a move can forget it, once nobody has confirmed it for 24 hours."    # §6.9
 # What a "declined" delivery leads to (§6.2): the same record again, with a new id, after `_rest`'s pause; one that a
 # restore marked `rebuilt` also after these three, as nothing would ever send it where it is put away (§0A A19 N61).
 # `taken` deletes it, `held_elsewhere` puts it away, and any other keeps it here as an account this Mac holds
@@ -1166,8 +1167,8 @@ class Moves:
         """What a closed give leaves to delete, once the ledger item knows how it ended. After "took" that is also every
         finished switch's record with a login of the account. A delivery that was made of a sign-in put away here takes
         that `link-retired` with it when it ended so (`_goes_with`). A lend or return that wasn't taken keeps its sign-in
-        (`_keep_out`). The `link-out` goes last: while it is there, a start and each pass do all this again (§0A A19
-        N59)."""
+        (`_keep_out`); one that was forgotten doesn't, as the other Mac may have it (§6.9). The `link-out` goes last:
+        while it is there, a start and each pass do all this again (§0A A19 N59)."""
         if not self._settled():
             return
         if move["kind"] == "deliver" and self._goes_with(move):
@@ -1183,7 +1184,7 @@ class Moves:
                 if move["identity"] in (codex.Codex.put_back(doc) if move["provider"] == CODEX else
                                         {before.get("accountUuid")}):
                     self.vault.remove("transaction-" + name)
-        elif move["kind"] in ("lend", "return"):
+        elif move["kind"] in ("lend", "return") and move["state"] != "forgotten":
             self._keep_out(move)
         self.vault.remove(OUT + move["id"])
 
@@ -2171,11 +2172,21 @@ class Moves:
         be the very sign-in that the other Mac has. Only an open move of the account, a switch of that app and an
         unfinished transaction come first. Where this Mac is named at a higher epoch, it takes that epoch over. Where
         nobody is named, or another Mac at a lower epoch, nothing changes: the copy here may be the only one that
-        works, and the Main Mac takes this Mac as the holder once it has read its holdings."""
-        me = self.store.meta("mac")
+        works, and the Main Mac takes this Mac as the holder once it has read its holdings. An account nobody had here
+        since its move was forgotten (§6.9) is the Main Mac's where it names itself at that epoch or a higher one: it
+        took that move after all."""
+        me, main = self.store.meta("mac"), self.store.meta("main")
         for link in self.store.accounts():
             provider, identity = link["provider"], link["identity"]
             entry = self._accounts.get(protocol.account_ref(provider, identity))
+            if entry is not None and (link["holder"], link["status"], entry["holder"]) == (None, "signin", main) and (
+                    entry["epoch"] >= link["epoch"] and self.store.open_move(provider, identity) is None) and (
+                    (row := self.rows.find(provider, identity)) is None or is_frozen(row)):
+                with self._step():
+                    self.store.set_account(provider, identity, holder=main, status="held", epoch=entry["epoch"])
+                diagnostics.log("link.given_back", provider=provider)
+                self._changed()
+                continue
             if entry is None or link["holder"] != me or link["status"] != "held" or self._switching(provider) or (
                     self.store.open_move(provider, identity) is not None):
                 continue
@@ -3450,13 +3461,55 @@ class Moves:
 
     # ---- the owner's decisions on a move or a Mac ----
     def forget_plan(self, move_id: str) -> dict:
-        """The plan of Forget This Move: {"plan_id", "expires", "move", "account", "label", "mac", "since"} (§8.3)."""
-        raise NotImplementedError("Moves.forget_plan: P3")
+        """The plan of Forget This Move: {"move", "account", "label", "mac", "since"} (§8.3); its id, its 300 seconds and
+        its one use are the service's. `account`: the row's id, or None when the row is gone; `mac`: the receiver."""
+        move = self._forgettable(move_id)
+        provider, identity = move["provider"], move["identity"]
+        row = self.rows.find(provider, identity)
+        return {"move": protocol.short_ref("mv", move["id"]), "account": row and row["id"],
+                "label": self._label_of(provider, identity, self._record(OUT + move["id"])),
+                "mac": self._name(move["receiver"]), "since": move["updated"] or move["created"]}
 
     def forget(self, move_id: str) -> None:
-        """Forget This Move (§6.9): the giver gives up on an answer. The move becomes `forgotten` and the account
-        nobody's, at the move's epoch; then `link-out` is deleted without restoring. It asks for a sign-in here."""
-        raise NotImplementedError("Moves.forget: P3")
+        """Forget This Move (§6.9), on the move thread: the giver gives up on an answer that hasn't come for a day."""
+        self._forgettable(move_id)
+        if self.queue.ask(lambda tell: tell(self._forget(self._forgettable(move_id)) or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def _forgettable(self, move_id):
+        """The move, when this Mac sent it to another one and nobody has confirmed it for FORGET_AFTER."""
+        move = self.store.move(move_id)
+        if move is None or move["closed"] is not None:
+            raise DeckError("That move is over.", "not_found")
+        if (move["side"], move["state"]) != ("giver", "sent") or move["kind"] not in protocol.MOVE_KINDS or (
+                move["receiver"] == move["giver"] or self.engine.clock() - (
+                move["updated"] or move["created"]) < protocol.FORGET_AFTER):
+            raise DeckError(FORGET_NOT_YET, "invalid")
+        return move
+
+    def _forget(self, move):
+        """One transaction: the move `forgotten`, and the account nobody's at the move's epoch (`signin`) while its row
+        is still frozen by that move. A row usable again or at a higher epoch keeps what it has, and only the move
+        closes (§0A A11); a delivery never froze one. Then the ledger item, which keeps the account in `out` for nobody
+        (§0A A8), and `_drop_sent`: the `link-out` goes without being put away, as the other Mac may have the sign-in,
+        and a Codex delivery takes the put-away sign-in it was made of along (§0A A16). Unlink Anyway's too (U3)."""
+        provider, identity, name = move["provider"], move["identity"], move["id"]
+        row = self.rows.find(provider, identity)
+        with self._account(row["id"]) if row else nullcontext():
+            move = self.store.move(name)
+            if (move["side"], move["state"]) != ("giver", "sent"):
+                return                          # its answer came first
+            row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+            ours = move["kind"] != "deliver" and (row is None or is_frozen(row)) and (
+                link is None or link["epoch"] <= move["epoch"])
+            with self._step():
+                if ours:
+                    self.store.set_account(provider, identity, holder=None, status="signin", epoch=move["epoch"],
+                                           **NEW_HOLDING)
+                self.store.set_move(name, "forgotten")
+        diagnostics.log("link.forgotten", kind=move["kind"], move=protocol.short_ref("mv", name), only_the_move=not ours)
+        self._drop_sent(self.store.move(name))
+        self._changed()
 
     def remove_plan(self, mac: str) -> dict:
         """The plan of Remove This Mac: {"plan_id", "expires", "mac", "holds", "lately", "moves"} (§6.9, §8.3).
