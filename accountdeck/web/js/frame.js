@@ -22,21 +22,48 @@
       words ? el('p', { class: ['toolbar__mood', `tone-${words.tone}`], role: words.waits ? null : 'status' }, words.waits ? spinner() : icon(words.icon, { small: true }), words.text) : null);
   }
 
-  // What the line under the name says. The count is the server's: the page never counts by itself.
+  /** What the line under the name says: {text, tone, icon or `waits`}, and `count` when it counts the list shown; null for
+   * nothing. The count is the server's: the page never counts by itself. */
   function line(ctx) {
     const T = AD.copy.toolbar;
-    const heard = () => ({ text: t(T.lastHeard, { when: `${age(ctx.now / 1000 - ctx.heard)} ago` }), tone: 'warn', icon: 'unlink' });
+    const heard = () => ({ text: t(T.lastHeard, { when: ago(ctx) }), tone: 'warn', icon: 'unlink' });
     if (!ctx.state) return ctx.connection === 'ok' ? { text: AD.copy.loading.reading, tone: 'muted', waits: true } : null;
     if (ctx.old && ctx.heard && (!ctx.gap || ctx.connection !== 'ok')) return heard();
     if (ctx.loading && !ctx.gap) return { text: AD.copy.loading.reading, tone: 'muted', waits: true };
-    if (ctx.device && ctx.mac.state === 'ok') return { text: T.connected, tone: 'muted', icon: 'check' };
-    if (ctx.device) return ctx.heard ? heard() : null;
+    if (ctx.device) return linked(ctx) || (ctx.heard ? heard() : null);
+    if (ctx.gap && ctx.behind && ctx.behind.ref === ctx.mac.ref) return apart(ctx);       // the Main Mac must update
     const special = AD.app.part('line', ctx);
     if (special) return special;
     const { count } = ctx.needs;
     if (count === null || (!count && !ctx.apps.length)) return null;       // nothing here yet to need anyone: first run
-    if (!count) return { text: T.calm, tone: 'muted', icon: 'check' };
-    return { text: count === 1 ? T.one : t(T.many, { n: count }), tone: 'warn', icon: 'warning' };
+    if (!count) return { text: T.calm, tone: 'muted', icon: 'check', count };
+    return { text: count === 1 ? T.one : t(T.many, { n: count }), tone: 'warn', icon: 'warning', count };
+  }
+
+  const ago = (ctx) => `${age(ctx.now / 1000 - ctx.heard)} ago`;
+
+  // A Linked Mac seen from the Main Mac. Its count is the picker's, which doesn't vanish when that Mac is looked at; what
+  // the things are is said on that Mac (DESIGN §0 point 27). Null for a Mac that can't be reached.
+  function linked(ctx) {
+    const T = AD.copy.toolbar;
+    const { mac } = ctx;
+    if (mac.state === 'update_needed') return apart(ctx);
+    if (mac.state !== 'ok') return null;
+    const n = AD.macs.asks(mac, ctx);
+    return n ? { text: n === 1 ? T.connectedOne : t(T.connectedMany, { n }), tone: 'warn', icon: 'warning' } : { text: T.connected, tone: 'muted', icon: 'check' };
+  }
+
+  // A Mac this one can't talk to because of their versions: one state, one word. "Update needed", as the picker says it
+  // by the Mac that must update (named when it is not the Mac looked at), then when that Mac was last heard from; never
+  // the words or the icon of a Mac that can't be reached (DESIGN §0 point 27). Not a number: the menu doesn't count a Mac
+  // this one can't talk to, and what needs doing stands in the list of the Mac that must update. While this Mac must
+  // update and you look at the Main Mac, the line counts that list, the item about the update with its button.
+  function apart(ctx) {
+    const T = AD.copy.toolbar;
+    const { mac, behind } = ctx;
+    const when = ctx.heard ? ago(ctx) : null;
+    const text = !behind || behind.ref === mac.ref ? (when ? t(T.updateHeard, { when }) : AD.copy.picker.old) : t(when ? T.updateOnHeard : T.updateOn, { mac: behind.name, when });
+    return { text, tone: 'warn', icon: 'down' };
   }
 
   function tools(ctx) {
@@ -183,5 +210,5 @@
     content.addEventListener('scroll', () => content.parentNode.classList.toggle('is-scrolled', content.scrollTop > 2), { passive: true });
   });
 
-  AD.frame = { draw, own, need, blocked };
+  AD.frame = { draw, own, need, blocked, line };
 })();

@@ -15,13 +15,25 @@
   // version gap "Update needed" stands by the Mac that must update, which may be this one (review M4).
   const late = (mac, ctx) => !!ctx.behind && ctx.behind.ref === mac.ref;
   const word = (mac, ctx) => (late(mac, ctx) ? AD.copy.picker.old : mac.this ? AD.copy.picker.thisMac : mac.state === 'offline' ? AD.copy.picker.offline : null);
-  const asks = (mac) => (mac.this || mac.state === 'ok' ? mac.needs : 0);
+
+  /** A Mac's count, as the picker shows it and the line under the name of a Linked Mac seen from the Main Mac. One thing
+   * is one number (DESIGN §0 point 27): while another Mac's list is shown and the line under its name counts it, what
+   * stands in that list and in this Mac's own (the same key, as `link_version` in a version gap) is not counted again in
+   * this Mac's count. The levels counted are the server's (bad and warn, needs.COUNTED). */
+  function asks(mac, ctx) {
+    if (!mac.this && mac.state !== 'ok') return 0;
+    if (!mac.this || ctx.mac.this || ctx.device || !ctx.mine || !(AD.frame.line(ctx) || {}).count) return mac.needs;
+    const counted = (item) => item.level === 'bad' || item.level === 'warn';
+    const shown = new Set(ctx.needs.items.filter(counted).map((item) => item.key));
+    const again = ((ctx.mine.needs || {}).items || []).filter((item) => counted(item) && shown.has(item.key)).length;
+    return Math.max(0, mac.needs - again);
+  }
 
   const count = (n) => (n ? el('span', { class: 'count', 'aria-hidden': 'true' }, String(n)) : null);
 
   function say(mac, ctx) {
     const P = AD.copy.picker;
-    const n = asks(mac);
+    const n = asks(mac, ctx);
     return [mac.this ? t(P.sayThis, { mac: mac.name }) : mac.name, mac.this && !late(mac, ctx) ? null : word(mac, ctx), n ? (n === 1 ? P.sayNeedsOne : t(P.sayNeeds, { n })) : null].filter(Boolean).join(', ');
   }
 
@@ -32,7 +44,7 @@
     return el('button', {
       type: 'button', role: 'radio', class: 'picker__mac', key: mac.ref, title: `⌥⌘${i + 1}`, 'aria-checked': String(on), tabindex: on ? '0' : '-1', 'aria-label': say(mac, ctx),
       on: { click: () => AD.app.look(mac.ref), keydown: (event) => step(event, ctx) },
-    }, icon(mac.kind), el('span', { class: 'name', title: mac.name }, mac.name), marked(mac, ctx), on ? null : count(asks(mac)));
+    }, icon(mac.kind), el('span', { class: 'name', title: mac.name }, mac.name), marked(mac, ctx), on ? null : count(asks(mac, ctx)));
   }
 
   function step(event, ctx) {
@@ -49,11 +61,11 @@
   function popup(ctx) {
     const P = AD.copy.picker;
     const { mac, macs } = ctx;
-    const elsewhere = macs.filter((one) => one.ref !== mac.ref).reduce((sum, one) => sum + asks(one), 0);
+    const elsewhere = macs.filter((one) => one.ref !== mac.ref).reduce((sum, one) => sum + asks(one, ctx), 0);
     const others = !elsewhere ? null : elsewhere === 1 ? P.elsewhereOne : t(P.elsewhere, { n: elsewhere });
     const entries = () => macs.map((one, i) => ({
       text: one.name, word: word(one, ctx), icon: one.kind, radio: true, checked: one.ref === mac.ref, hint: `⌥⌘${i + 1}`,
-      count: one.ref === mac.ref ? 0 : asks(one), say: say(one, ctx), run: () => { AD.app.look(one.ref); },
+      count: one.ref === mac.ref ? 0 : asks(one, ctx), say: say(one, ctx), run: () => { AD.app.look(one.ref); },
     }));
     const node = button(el('span', { class: 'name', title: mac.name }, mac.name), (event) => AD.menu.show(event.currentTarget, entries(), { label: P.label, className: 'menu--macs' }),
       { popup: true, haspopup: 'menu', icon: mac.kind, className: 'picker__popup', label: [`${P.label}: ${say(mac, ctx)}`, others].filter(Boolean).join('. '), attrs: { id: 'macs' } });
@@ -83,7 +95,7 @@
 
   function fit(ctx) {
     if (!ctx.macs.length || ctx.macs.length > 3) return;
-    const names = ctx.macs.map((mac) => [mac.name, word(mac, ctx), asks(mac), mac.ref === ctx.mac.ref].join('|')).join(' ');
+    const names = ctx.macs.map((mac) => [mac.name, word(mac, ctx), asks(mac, ctx), mac.ref === ctx.mac.ref].join('|')).join(' ');
     if (squeezed) {
       if (squeezed.names === names && window.innerWidth <= squeezed.width) return;
       squeezed = null;
@@ -327,5 +339,5 @@
   });
   AD.app.watch('opened from the menu bar', opened);
 
-  AD.macs = { ...AD.macs, foot, entries, after, about };
+  AD.macs = { ...AD.macs, foot, entries, after, about, asks };
 })();

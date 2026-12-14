@@ -20,7 +20,12 @@
       many: '{n} things need you',
       allOut: 'Every Claude Code account is out',
       connected: 'Connected',
+      connectedOne: 'Connected · 1 thing needs you there',
+      connectedMany: 'Connected · {n} things need you there',
       lastHeard: 'Last heard from {when}',
+      updateHeard: 'Update needed · Last heard from {when}',
+      updateOn: 'Update needed on {mac}',
+      updateOnHeard: 'Update needed on {mac} · Last heard from {when}',
       refresh: 'Refresh Now',
       updated: 'Updated {age}',
       settings: 'Settings',
@@ -88,6 +93,7 @@
       goesBackIn: 'Goes back to {main} in {countdown}',
       goesBackLater: 'Goes back when {main} can be reached',
       goesBackUpdate: 'Goes back once AccountDeck on {mac} is updated',
+      updateFirst: 'Update AccountDeck on {mac} first',
       kept: 'Kept on this Mac until you give it back',
       recalled: '{main} asked for it back',
       giveBack: 'Give Back',
@@ -213,6 +219,7 @@
       forget: 'Forget This Move…',
       restoredTitle: 'AccountDeck’s data on {mac} was restored from a copy',
       restoredDetail: 'It still held {label}, which is on {other}. That old sign-in was put away.',
+      restoredMoved: 'It still held {label}, which has moved since. That old sign-in was put away.',
       restoredSeveral: 'It still held {names}. Those old sign-ins were put away.',
       restoredSignin: '{label} needs a new sign-in. The one in the copy was out of date.',
       restoredSigninSeveral: '{names} need new sign-ins. The ones in the copy were out of date.',
@@ -409,7 +416,7 @@
 
     // The Main Mac looking at a Linked Mac: a short summary.
     device: {
-      version: 'AccountDeck version',
+      version: 'AccountDeck on {mac}',
       limits: 'You can’t change anything else on {mac} from here.',
       remove: 'Remove {mac}…'
     },

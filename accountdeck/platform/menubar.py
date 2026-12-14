@@ -1036,8 +1036,11 @@ def _entries(section, state, provider, rows, active, now, targets) -> list:
 
 
 def _held(section, state, now, targets) -> list:
-    """A Linked Mac seen from the Main Mac: a line for each account it holds, with Ask for It Back."""
+    """A Linked Mac seen from the Main Mac: a line for each account it holds, with Ask for It Back. While the two run
+    versions that can't talk, the ask can't reach that Mac: it is off, under the window's reason, the name of the Mac
+    that must update (DESIGN §0 points 24 and 27)."""
     lines, display = [], _display(state)
+    behind = _behind(state) if (section.entry or {}).get("state") == "update_needed" else None
     accounts = {a.get("id"): a for a in (state or {}).get("accounts") or () if isinstance(a, dict)}
     for hold in (section.entry or {}).get("holds") or ():
         if isinstance(hold, dict):
@@ -1055,8 +1058,10 @@ def _held(section, state, now, targets) -> list:
         submenu = ()
         if "ask_back" in actions or "never_mind" in actions:
             asked = "never_mind" in actions
-            submenu = (MenuItem(t("bar.askBack", mac=section.name, label=_label(account)),
-                                targets.add("recall", account=account.get("id"), on=not asked), checked=asked),)
+            ask = t("bar.askBack", mac=section.name, label=_label(account))
+            submenu = (MenuItem(t("bar.updateFirst", mac=behind), header=True, enabled=False),
+                       MenuItem(ask, enabled=False, checked=asked)) if behind else (
+                MenuItem(ask, targets.add("recall", account=account.get("id"), on=not asked), checked=asked),)
         lines.append(MenuItem(text, submenu=submenu, ring=line_ring(limit)))
     return lines
 

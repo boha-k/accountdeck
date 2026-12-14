@@ -23,14 +23,21 @@
 
   // ---- The cards --------------------------------------------------------------------------------------
 
+  // While the two Macs run versions that can't talk, nothing moves between them: an ask for the account back can't reach
+  // that Mac until the one that must update is updated (DESIGN §0 point 27). The state has no word for it on the account
+  // (its `link_actions` still offer the ask), so it is read from the Mac's: `update_needed`.
+  const apart = (ctx) => ctx.mac.state === 'update_needed';
+
   function foot(one, ctx) {
     const H = AD.copy.hero;
     const can = new Set(one.link_actions);
     const asked = can.has('never_mind');
-    const text = /^(moving|unknown)$/.test(one.place) ? mask(one.place_text)
+    const moving = /^(moving|unknown)$/.test(one.place);
+    // The button that can move nothing is off, with the reason beside it, as the line over the accounts says it (point 24).
+    const text = moving ? mask(one.place_text) : apart(ctx) ? t(H.updateFirst, { mac: (ctx.behind || ctx.mac).name })
       : one.recalled ? t(H.recalled, { main: ctx.main }) : one.kept ? t(H.heldKept, { mac: ctx.mac.name }) : AD.macs.after(H.heldBack, ctx);
     const act = asked || can.has('ask_back')
-      ? button(asked ? AD.copy.menu.neverMind : H.askBack, () => ctx.action('link-recall', { account: one.id, on: !asked }), { kind: 'hero', key: 'recall', disabled: ctx.off }) : null;
+      ? button(asked ? AD.copy.menu.neverMind : H.askBack, () => ctx.action('link-recall', { account: one.id, on: !asked }), { kind: 'hero', key: 'recall', disabled: ctx.off || apart(ctx) }) : null;
     return el('div', { class: ['hero__foot', act && 'hero__foot--tall'] }, el('span', 'hero__next', text), act ? el('span', 'hero__actions', act) : null);
   }
 
@@ -78,8 +85,9 @@
     const D = AD.copy.device;
     const { mac } = ctx;
     const line = (key, ...sides) => el('div', { class: 'about__row', key }, sides);
+    // Whose version it is stands in the row: beside "Update needed" a bare number could be read as this Mac's.
     return el('section', { class: 'panel about', 'aria-label': mac.name },
-      mac.version ? line('version', el('p', null, D.version), el('p', 'num tone-muted', mac.version)) : null,
+      mac.version ? line('version', el('p', null, t(D.version, { mac: mac.name })), el('p', 'num tone-muted', mac.version)) : null,
       line('remove', el('p', 'tone-muted', t(D.limits, { mac: mac.name })),
         button(t(D.remove, { mac: mac.name }), () => AD.app.run('remove-mac', { mac: mac.ref }), { kind: 'destructive', disabled: ctx.off || !(mac.actions || []).includes('remove') })));
   }

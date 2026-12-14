@@ -232,6 +232,20 @@ class WhatTheMenuSays(unittest.TestCase):
         dot, tip = said("link-offline", gone("Mac Studio", 3))
         self.assertEqual((dot, tip.split(".")[0]), (True, "1 thing needs you"), tip)
 
+    def test_nothing_is_asked_back_across_a_version_gap(self):
+        """An ask for an account back can't reach a Mac that must update (no move starts while two versions can't talk,
+        §4.8): Ask for It Back is off, under the window's reason (DESIGN §0 point 27). Anywhere else it stays."""
+        def asks(scenario):
+            _menu, _engine, _bar, items, targets = bar_on(scenario)
+            holding = [item for _, item in lines(items) if any(one.text.startswith("Ask ") for one in item.submenu)]
+            return [[(one.text, one.enabled) for one in item.submenu] for item in holding], targets
+
+        said, targets = asks("link-update")
+        self.assertEqual(said, [[("Update AccountDeck on MacBook Pro first", False), ("Ask MacBook Pro for Beta Back", False)]])
+        self.assertEqual([args for kind, args in targets.values() if kind == "recall"], [])
+        said, _targets = asks("link-main")
+        self.assertTrue(said and all(len(one) == 1 and one[0][1] for one in said), said)
+
     def test_antigravity_says_how_much_is_left(self):
         # Its rows have no `provider` of their own (contract.py): without one the menu read no number and no sign-in.
         _menu, _engine, _bar, items, _targets = bar_on("typical")
