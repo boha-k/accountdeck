@@ -8,7 +8,7 @@ from unittest import mock
 
 from accountdeck import cli_accounts
 from accountdeck.cli_locks import credential_locks
-from accountdeck.core import DeckError, json_bytes, read_json, recover_transactions
+from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
 from accountdeck.link.moves import Moves
 from accountdeck.link.store import TYPED
@@ -2583,3 +2583,134 @@ class SwapTests(TwoMacsTestCase):
             rig.nothing_lost()
         # Started again at once only: the sweeps of a lend and a return cover the Main Mac going on meanwhile.
         self.assertGreater(crash_everywhere(self.make, self.swapped, then, on="Laptop", meanwhile=(False,)), 20)
+
+
+class AdoptTests(EpochTestCase):
+    """§7.4 "Later": a sign-in made on a Linked Mac after its plan becomes `adopted` (the merge's ask 11), and so does a
+    login typed by hand for an account whose row is frozen there (`Moves.adopt`, its ask 12). On the Main Mac such a
+    login counts as Sign In Again, or the account is asked back."""
+
+    def returned(self):
+        """Work lent to the Laptop and given back: its row there is frozen."""
+        rig, main, laptop, work = self.lent()
+        rig.give_back(work)
+        self.settle(rig, main, laptop)
+        self.assertTrue(is_frozen(laptop.account(work)))
+        return rig, main, laptop, work
+
+    def test_a_row_without_a_link_row_becomes_adopted(self):
+        """Each tick, at next_epoch(), which goes beside the sign-in first, and the ledger item names it. Not while the
+        plan waits for the owner: then it joins the plan."""
+        for provider in ("claude_cli", "codex"):
+            for state in ("waiting", "ready", None, "running", "done"):
+                with self.subTest(provider=provider, state=state):
+                    rig, main, laptop, work = self.two_macs(provider)
+                    store = laptop.link.store
+                    if state is not None:
+                        store.set_meta(merge={"state": state, "outcomes": {}})
+                    floor = store.meta("epoch_floor") or 0
+                    lam = laptop.add(provider, LAMBDA)
+                    laptop.tick()
+                    link = store.account(provider, lam.identity)
+                    if state in ("waiting", "ready"):
+                        self.assertIsNone(link)
+                        continue
+                    self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+                    self.assertGreater(link["epoch"], floor)
+                    self.assertEqual(laptop.link.moves.epoch_of(laptop.account(lam)), link["epoch"])
+                    self.assertTrue(laptop.link.keyring.settled(store))
+                    self.assertEqual(laptop.link.moves._in_item(provider, lam.identity), link["epoch"])   # §3.4
+                    rig.nothing_lost()
+
+    def test_a_login_typed_by_hand_for_a_frozen_row_is_adopted(self):
+        """The record first, at next_epoch(), then owner "v2" and `adopted`; then the merge's two rules decide."""
+        rig, main, laptop, work = self.returned()
+        before = self.link_of(laptop, work)["epoch"]
+        typed = laptop.type_login("claude_cli", WORK)
+        laptop.tick()
+        link = self.link_of(laptop, work)
+        self.assertFalse(is_frozen(laptop.account(work)))
+        self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+        self.assertGreater(link["epoch"], before)
+        self.assertEqual(laptop.link.moves.epoch_of(laptop.account(work)), link["epoch"])
+        self.assertEqual(laptop.record(work)["verified"], laptop.record(work)["fingerprint"])
+        self.assertEqual((rig.where(typed)["on"], rig.where(work)["on"]), (["Laptop"], ["Main"]))
+        rig.nothing_lost()
+
+    def test_while_a_move_of_it_is_open_it_waits(self):
+        """§6.1: nobody knows yet whether the old sign-in comes back. The login stays in Claude Code, unsaved, and is
+        adopted at the first look after the move has closed."""
+        rig, main, laptop, work = self.lent()
+        main.stop()
+        rig.give_back(work)
+        laptop.tick()
+        typed = laptop.type_login("claude_cli", WORK)
+        laptop.tick()
+        self.assertTrue(is_frozen(laptop.account(work)))
+        self.assertNotEqual(self.link_of(laptop, work)["status"], "adopted")
+        self.assertIsNotNone(laptop.link.store.open_move("claude_cli", work.identity))
+        main.start()
+        self.settle(rig, main, laptop)
+        link = self.link_of(laptop, work)
+        self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+        self.assertEqual((rig.where(typed)["on"], rig.where(work)["on"]), (["Laptop"], ["Main"]))
+        rig.nothing_lost()
+
+    def test_one_of_another_account_is_not_adopted(self):
+        """A11 point 4: whose login it is, Claude says. One that a session wrote back under Work's name, which is Home's,
+        is left alone."""
+        rig, main, laptop, work = self.returned()
+        before = self.link_of(laptop, work)
+        with mock.patch.object(laptop.engine.cli, "owner", return_value="another-account"):
+            laptop.type_login("claude_cli", WORK)
+            laptop.tick()
+        self.assertTrue(is_frozen(laptop.account(work)))
+        self.assertEqual(self.link_of(laptop, work), before)
+
+    def test_on_the_main_mac_it_is_asked_back_while_another_mac_uses_it(self):
+        """§7.4: it stays in Claude Code, unsaved, and the Main Mac asks for the account back; once it is back, the
+        account is held here again and `mirror()` keeps the newer login."""
+        rig, main, laptop, work = self.lent()
+        main.type_login("claude_cli", WORK)
+        main.tick()
+        self.assertTrue(is_frozen(main.account(work)))
+        self.assertIsNotNone(self.link_of(main, work)["recall"])
+        rig.live(300)
+        link = self.link_of(main, work)
+        self.assertEqual((link["holder"], link["status"], link["recall"]), (main.id, "held", None))
+        self.assertFalse(is_frozen(main.account(work)))
+        rig.nothing_lost()
+
+    def test_on_the_main_mac_it_counts_as_sign_in_again_when_nobody_holds_it(self):
+        """The account is nobody's (`signin`): held here at next_epoch(), and the Laptop puts its dead copy away."""
+        rig, main, laptop, work = self.lent()
+        self.died(rig, main, laptop, work)
+        self.assertEqual(self.link_of(main, work)["status"], "signin")
+        before = self.link_of(main, work)["epoch"]
+        typed = main.type_login("claude_cli", WORK)
+        main.tick()
+        link = self.link_of(main, work)
+        self.assertEqual((link["holder"], link["status"]), (main.id, "held"))
+        self.assertGreater(link["epoch"], before)
+        self.settle(rig, main, laptop)
+        self.assertEqual(rig.where(typed)["on"], ["Main"])
+        rig.nothing_lost(work)
+
+    def test_an_adoption_cut_short(self):
+        """The crash column: before the transaction the record lies in the frozen row, and the next look does it again;
+        after it the account is adopted."""
+        def make():
+            rig, main, laptop, work = self.returned()
+            laptop.type_login("claude_cli", WORK)
+            return rig
+
+        def then(rig, last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            typed = [line for line in rig.authority.sign_ins if line.email == WORK][-1]
+            self.settle(rig, main, laptop)
+            link = laptop.link.store.account("claude_cli", typed.identity)
+            self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+            self.assertEqual(rig.where(typed)["on"], ["Laptop"])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop",
+                                            meanwhile=(False,)), 3)

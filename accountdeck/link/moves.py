@@ -106,6 +106,7 @@ DELIVER_WAITS = ("{label}’s new sign-in is waiting for {main}. It stays sealed
 HOLDER_HAS_IT = "{label} is on {mac}. Ask for it back to use it here."
 HOLDER_SILENT = "{label} is on {mac}, which hasn’t answered yet. The new sign-in waits here, sealed."
 ELSEWHERE = "This account’s sign-in belongs to another computer, so it was not used here."
+TYPED_HERE = "{label} was signed in by hand on this Mac, while {mac} is using it. AccountDeck asks for it back."   # §7.4
 WAITS_FOR_OWNER = "Accept {label} on {main} first."
 # What a "declined" delivery leads to (§6.2): the same record again, with a new id, after `_rest`'s pause; one that a
 # restore marked `rebuilt` also after these three, as nothing would ever send it where it is put away (§0A A19 N61).
@@ -307,6 +308,7 @@ class Moves:
         self._again = {}                        # (Mac, account id) -> (until when, swap_for): a lend that goes out again
         self._went_idle = set()                 # the returns that nobody asked for, for the Main Mac's alert
         self._newer = set()                     # returns taken over a usable row here, for the history line (§6.4)
+        self._by_hand = {}                      # {app: a login made by hand for a frozen row}, queued for `_adopt_live`
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
@@ -2328,6 +2330,7 @@ class Moves:
             self._try(self._watch_codex, machine)
             self._try(self._lend_again)
         else:
+            self._try(self._adopt_rows)
             self._try(self._outdated)
             self._try(self._offer_back)
             self._try(self._swapped)
@@ -3080,9 +3083,103 @@ class Moves:
         self._changed()
 
     def adopt(self, provider: str, record: dict) -> None:
-        """A login made by hand for an account whose row is frozen here (§7.4): the record is stored while the row is
-        still frozen, then in one transaction owner "v2" and the link row `adopted`, held here, at
-        LinkStore.next_epoch(). Step 4; until then the login stays in Claude Code, unsaved, as in 2.3."""
+        """A login made by hand for an account whose row is frozen here (§7.4), with a fingerprint this Mac never gave
+        away: `mirror()` found it in Claude Code (LinkService.frozen_live). Its caller holds `cli.mutex`, and whose login
+        it is has to be asked, so it is queued (`_adopt_live`); until then it stays in Claude Code, unsaved, as in 2.3."""
+        if _fingerprint(provider, record) is None or not _account_of(provider, record):
+            return
+        queued = provider in self._by_hand
+        self._by_hand[provider] = record
+        if not queued:
+            self.queue.add(lambda _tell: self._adopt_live(provider), wait=True)
+
+    def _adopt_live(self, provider):
+        """§7.4. On a Linked Mac the record first, while the row is still frozen, with its epoch; then one transaction:
+        owner "v2", the link row `adopted`, held here, at next_epoch(); then the ledger item. The merge's two rules
+        decide what becomes of it, and its alert `by_hand` says so (link/merge.py). On the Main Mac, for an account
+        that nobody holds (`signin`, `kept`, `conflict`) it counts as Sign In Again: the same, but `held`. For one that
+        another Mac uses it stays in Claude Code, unsaved, and the Main Mac asks for the account back (`recall`); once it
+        is back, `mirror()` saves the newer login as today. While a move of the account is open nothing happens: nobody
+        knows yet whether the old sign-in comes back, and the next look finds the login again once it has closed (§6.1,
+        §0A A10)."""
+        record = self._by_hand.pop(provider, None)
+        engine, me, main = self.engine, self.store.meta("mac"), self.store.role() == "main"
+        if record is None or self.store.role() == "standalone" or not engine.owns_login or engine.recovery or getattr(
+                self.service, "copied", False):
+            return
+        fp, identity = _fingerprint(provider, record), _account_of(provider, record)
+        row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+        if row is None or not is_frozen(row) or link is None or self._gave_away(provider, fp) or (
+                self.store.open_move(provider, identity) is not None):
+            return                              # a row frozen by 2.3, without a link row, is not the link's
+        if main and link["status"] not in NOBODYS:
+            if link["holder"] not in (None, me) and link["recall"] is None:
+                self.store.set_account(provider, identity, recall=engine.clock())
+                engine.notice(TYPED_HERE.format(label=row["label"], mac=self._name(link["holder"])), "warning")
+                diagnostics.log("link.typed_recall", provider=provider, acct=diagnostics.account_ref(row["id"]))
+                self._changed()
+            return
+        if provider == CLAUDE:
+            if self.cli.owner(record["credentials"]) != identity:
+                return                          # whose it is, Claude doesn't say yet, or it is another account's
+            record = {**{k: v for k, v in record.items() if k not in ("touched", "signed_in")}, "verified": fp}
+        key, epoch = row["id"], self.store.next_epoch()
+        with self._account(key), self._record_lock(provider, key):
+            if not is_frozen(self.rows.account(key)) or self.store.open_move(provider, identity) is not None or (
+                    self._live_fp(provider) != fp):
+                return                          # changed meanwhile: the next look decides anew
+            fields, digest, saved = self._fill(key, provider, record, epoch=epoch)
+            with self._step():
+                self.store.update_account(key, owner="v2", **fields)
+                self.store.set_account(provider, identity, holder=me, status="held" if main else "adopted",
+                                       epoch=epoch, **NEW_HOLDING, **({"main_id": key} if main else {}))
+            if digest is not None:
+                self.rows.record_generation(key, digest, source="mirror", health=saved["health"])
+            if provider == CLAUDE:
+                self.cli._note_live(key, fp)
+        diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(key), role=self.store.role())
+        self._changed()
+
+    def _adopt_rows(self):
+        """§7.4 "Later", on a Linked Mac: each usable row of Claude Code or Codex without a link row becomes `adopted`,
+        held here, at next_epoch(), which goes beside its sign-in first (§6.1); `ledger` + 1 and the ledger item right
+        after, because the item has to name it (§3.4). So none is missed: one made by hand, one whose step was cut short,
+        one that `_readopt` brought back, one added under 2.3 (§0A A15). Then the merge's two rules decide. While the
+        merge plan waits for the owner such a one joins the plan instead (link/merge.py), and one whose account has a
+        move open waits for its end."""
+        merge, me = self.store.meta("merge"), self.store.meta("mac")
+        if isinstance(merge, dict) and merge.get("state") in ("waiting", "ready"):
+            return
+        for row in self.rows.accounts():
+            provider, identity = row["provider"], row["identity"]
+            if provider not in protocol.LINK_PROVIDERS or is_frozen(row) or self.store.account(
+                    provider, identity) is not None or self.store.open_move(provider, identity) is not None:
+                continue
+            epoch = self.store.next_epoch()
+            with self._account(row["id"]):
+                if is_frozen(self.rows.account(row["id"])) or self.store.account(provider, identity) is not None:
+                    continue
+                self.set_epoch(row, epoch)
+                with self._step():
+                    self.store.set_account(provider, identity, holder=me, status="adopted", epoch=epoch,
+                                           **NEW_HOLDING)
+            diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(row["id"]), role="linked")
+            self._changed()
+
+    def _gave_away(self, provider, fp):
+        """This Mac gave the login away, used it up or put it away: a ghost, not a sign-in made by hand (§6.1 rule 3)."""
+        if provider == CLAUDE:
+            return self.cli.ghost(fp)
+        return self.store.ghost_of(provider, fp) is not None or self.engine.accounts.gone(fp)
+
+    def _live_fp(self, provider):
+        """The fingerprint of the login the app holds here now, or None."""
+        if provider == CLAUDE:
+            return self.cli.live_fingerprint()
+        try:
+            return codex.fingerprint(self.engine.providers[CODEX].current())
+        except DeckError:
+            return None
 
     # ---- the owner's decisions on a move or a Mac ----
     def forget_plan(self, move_id: str) -> dict:
