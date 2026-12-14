@@ -118,7 +118,7 @@
     const own = AD.accounts.borrowed(account, ctx);
     const signedOut = AD.model.signedOut(account, ctx);
     const parts = [];
-    const add = (text, tone, sign, help) => parts.push({ text, tone, sign, help });
+    const add = (text, tone, sign, help) => parts.push({ text: maskEmail(text), tone, sign, help });       // the server's sentences name accounts
     if (account.place === 'unknown') add(account.place_text, 'warn', 'clock');
     else if (account.place === 'moving') add(account.place_text, 'muted', 'clock');
     else if (account.place_text && (account.place === 'other' || account.in_use_on)) add(account.place_text, 'muted');

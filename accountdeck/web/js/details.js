@@ -99,8 +99,9 @@
       reset.expires ? t(D.useBy, { date: AD.date(reset.expires) }) : D.never,
       reset.usable ? null : reset.reason,
     ].filter(Boolean).join(' ');
+    const title = reset.count > 1 ? t(D.times, { title: reset.title, n: reset.count }) : reset.title;
     return el('div', { class: 'reset-item', key: reset.key }, icon('reset'),
-      el('div', null, el('div', 'reset-item__name', reset.count > 1 ? t(D.times, { title: reset.title, n: reset.count }) : reset.title), el('div', 'reset-item__what', what)),
+      el('div', null, el('div', 'reset-item__name', maskEmail(title)), el('div', 'reset-item__what', maskEmail(what))),
       button(D.use, () => AD.app.run('use-reset', { provider, ids: [id], key: reset.key }), { disabled: ctx.off || !usable || !reset.usable }));
   }
 
@@ -111,7 +112,7 @@
     const { blocked, note } = account.resets;
     // A reason that stands beside every one of them is not said twice.
     const said = doubt ? t(AD.copy.detail.resetDoubt, { clock: AD.clock(doubt.since) }) : [blocked, note].find((text) => text && !rows.some((row) => row.reason === text));
-    return el('div', 'detail__resets', said ? el('p', doubt ? 'tone-warn' : 'tone-muted', said) : null, rows.map((row) => resetItem(row, account, ctx)));
+    return el('div', 'detail__resets', said ? el('p', doubt ? 'tone-warn' : 'tone-muted', maskEmail(said)) : null, rows.map((row) => resetItem(row, account, ctx)));
   }
 
   // ---- What can be done ---------------------------------------------------------------------------------------
