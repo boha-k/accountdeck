@@ -28,12 +28,12 @@ COUNTED = ("bad", "warn")           # only these need a person: the count every 
 # Every kind and its level, in the order of the list within a level; None for the one that takes the level of what it
 # shows. The contract refuses any other kind.
 KINDS = {
-    "keychain": "bad", "recover": "bad", "all_out": "bad", "switch_failed": "bad", "self_protect": "bad",
-    "stuck": "bad", "damaged": "bad", "health": "bad",
+    "keychain": "bad", "copied": "bad", "recover": "bad", "all_out": "bad", "switch_failed": "bad",
+    "self_protect": "bad", "stuck": "bad", "damaged": "bad", "health": "bad",
     "link_down": "warn", "link_version": "warn", "signed_out": "warn", "signins_end": "warn", "reconfirm": "warn",
     "runway": "warn", "stopped": "warn", "outage": "warn", "stale": "warn", "agy_missing": "warn", "agy_store": "warn",
-    "service": "warn", "link_keys": "warn", "relay_lost": "warn", "unusable": "warn", "keeping": "warn",
-    "move_unknown": "warn", "mac_quiet": "warn", "job_failed": "warn",
+    "service": "warn", "link_keys": "warn", "relay_lost": "warn", "claimed": "warn", "unusable": "warn",
+    "keeping": "warn", "move_unknown": "warn", "mac_quiet": "warn", "job_failed": "warn",
     "switching": "wait", "adding": "wait", "job": "wait", "request": "wait", "delivery": "wait",
     "use_it": "info", "suggest_switch": "info", "paused": "info", "degraded": "info", "read_only": "info",
     "pc_import": "info", "link_review": "info", "recall": "info", "by_hand": "info", "swap": "info", "restored": "info",
@@ -47,7 +47,8 @@ ACTION_KEYS = ("id", "type", "name", "args", "where", "primary")
 # a sheet, a Settings pane or a web page.
 ACTION_TYPES = ("action", "settings", "sheet", "pane", "url")
 # Who can press a button when the list is about another Mac: someone at any linked Mac ("any": the request goes to the
-# Mac the list is about), only someone sitting at that Mac ("there"), or it acts on the Mac you sit at anyway ("here").
+# Mac the list is about), only someone sitting at that Mac ("there": drawn off, and the page says where to go), or it
+# acts on the Mac you sit at anyway ("here").
 WHERE = ("any", "there", "here")
 # Every button, and what it can be: its type and the name of the action, sheet or pane.
 BUTTONS = {
@@ -65,13 +66,14 @@ BUTTONS = {
     "review": (("sheet", "switch"), ("sheet", "import"), ("sheet", "merge")), "forget": (("sheet", "forget-move"),),
     "give_back": (("action", "link-give-back"),), "open_settings": (("pane", "macs"),),
     "relay_again": (("sheet", "link-setup"),), "stop": (("sheet", "link-stop"),),
+    "use_here": (("sheet", "link-copy-use"),),
 }
 SHEETS = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "sheet"}))
 PANES = tuple(sorted({name for does in BUTTONS.values() for type_, name in does if type_ == "pane"}))
 # The one blue button of the whole list is the first of these: the kinds whose button puts the thing right at once, or
 # is the only way on.
-BLUE = {"recover": "recover", "all_out": "use_reset", "link_down": "try_again", "link_version": "update",
-        "signins_end": "renew"}
+BLUE = {"copied": "use_here", "recover": "recover", "all_out": "use_reset", "link_down": "try_again",
+        "link_version": "update", "signins_end": "renew"}
 
 APPS = ("claude_cli", "codex", "claude", "antigravity")           # the design's order of the apps
 COMPANY = {"claude_cli": "anthropic", "claude": "anthropic", "codex": "openai", "antigravity": "google"}
@@ -741,6 +743,7 @@ def _link_news(view):
             continue
         app, account, text = _app(notice.get("provider")), _text(notice.get("account")), _text(notice.get("text"))
         label = _text(told.get("label")) or view.by_id.get(account, {}).get("label")
+        labels = [name for name in told["labels"] if _text(name)] if isinstance(told.get("labels"), list) else []
         main = None if view.role == "main" else view.mac(told.get("main")) or view.main
         about = {"provider": app, "account": account,
                  "actions": [_link_button(name, notice, view) for name in (names if isinstance(names, list) else [])]}
@@ -749,8 +752,15 @@ def _link_news(view):
             # `waiting`: the keychain is locked, so nothing can be read, switched or saved until it is open.
             yield _item("keychain" if told.get("waiting") is True else "link_keys",
                         {"mac": view.mac(told.get("mac")) or view.me, "text": text}, **about)
+        elif kind == "copied":              # with its button, whatever the notice names: only the owner can decide
+            yield _item("copied", {"mac": view.mac(told.get("mac")), "text": text},
+                        actions=[_button("use_here", "sheet", "link-copy-use", "there")])
         elif kind == "relay_lost":
             yield _item("relay_lost", {"main": main, "deleted": told.get("deleted") is True, "text": text}, **about)
+        elif kind == "claimed":
+            mac = view.mac(told.get("mac"))
+            yield _item("claimed", {"mac": mac, "main": view.main, "labels": labels, "text": text},
+                        key=_key("claimed", _ref_of((mac,), view)), **about)
         elif kind == "unusable":
             giver, taker = view.mac(told.get("from")), view.mac(told.get("to"))
             yield _item("unusable", {"from": giver, "to": taker, "label": label, "text": text}, **about,
@@ -771,9 +781,8 @@ def _link_news(view):
             yield _item("swap", {"old": _text(told.get("old")), "new": _text(told.get("new")), "main": main,
                                  "text": text}, key=_key("swap", one), **about)
         elif kind == "restored":
-            labels = told.get("labels") if isinstance(told.get("labels"), list) else []
             yield _item("restored", {"mac": view.mac(told.get("mac")) or view.me, "other": view.mac(told.get("other")),
-                                     "labels": [name for name in labels if _text(name)], "text": text}, **about)
+                                     "labels": labels, "text": text}, **about)
         elif kind == "removed":
             yield _item("removed", {"main": main, "text": text}, **about)
         elif kind == "budget":
@@ -832,10 +841,10 @@ def _open_here(view):
 
 
 def _from_the_deck(view):
-    """The Main Mac's own items, as far as this build knows them: that Mac may run a newer one. A button that only works
-    there is left out, and so is what its list says about the Mac you sit at: this Mac's own list says it, with the
-    button. Without a fresh word from the Main Mac nobody knows whether a job still runs; while the two can't talk, no
-    deck is shown at all."""
+    """The Main Mac's own items, as far as this build knows them: that Mac may run a newer one. What its list says about
+    the Mac you sit at is left out: this Mac's own list says it, with the button. A button that only works there stays,
+    for the page to draw off and to say where it works (DESIGN §5.1). Without a fresh word from the Main Mac nobody
+    knows whether a job still runs; while the two can't talk, no deck is shown at all."""
     apart = view.connection.get("state") == "update_needed"
     for item in _rows(_dict(view.state.get("needs")).get("items")) if not apart else ():
         key, kind, level, provider = (_text(item.get(part)) for part in ("key", "kind", "level", "provider"))
@@ -845,7 +854,7 @@ def _from_the_deck(view):
             continue
         yield _item(kind, _dict(item.get("args")), key=key, level=level, provider=provider, account=item.get("account"),
                     actions=[_again(button, button["where"]) for button in _rows(item.get("actions"))
-                             if _known(button) and button.get("where") in ("any", "here")])
+                             if _known(button) and button.get("where") in WHERE])
 
 
 # ---- the list ----
@@ -862,7 +871,10 @@ def build(state, *, now):
     link = _dict(state.get("link"))
     if _dict(link.get("view")).get("this") is False:    # the Main Mac's view on a Linked Mac: its list came in the deck
         return join(state.get("needs"), link, now=now)
-    return _listed(_gather(SOURCES, _View(state, now)))
+    view, sources = _View(state, now), SOURCES
+    if view.connection.get("state") == "copied":        # this data is another Mac's, and so are its moves and its Macs
+        sources = [source for source in SOURCES if source is _link_news or source not in OF_THE_LINK]
+    return _listed(_gather(sources, view))
 
 
 def join(theirs, link, *, now, mine=None):
@@ -870,7 +882,7 @@ def join(theirs, link, *, now, mine=None):
     how its `link` to the Main Mac is. `mine` is this Mac's own list: a sign-in that is open here for the shared deck
     then stands in both."""
     view = _View({"link": link, "needs": theirs, "own_needs": mine}, now, joined=True)
-    return _listed(_gather(JOINED, view), off=view.silent)
+    return _listed(_gather(JOINED, view), works=("here",) if view.silent else ("any", "here"))
 
 
 def _gather(sources, view):
@@ -884,16 +896,16 @@ def _gather(sources, view):
     return items
 
 
-def _listed(items, *, off=False):
-    """The list: each key once, in order, counted, with its one blue button. `off`: the Main Mac can't be asked for
-    anything now, so a button that would ask it is no way on."""
+def _listed(items, *, works=WHERE):
+    """The list: each key once, in order, counted, with its one blue button. `works`: the buttons that can be pressed on
+    this Mac now, by their `where`. No other is a way on."""
     by_key = {}
     for item in items:
         by_key.setdefault(item["key"], item)
     place = {kind: index for index, kind in enumerate(KINDS)}
     items = sorted(by_key.values(), key=lambda item: (LEVELS.index(item["level"]), place[item["kind"]]))
     for button in (button for item in items for button in item["actions"] if button["id"] == BLUE.get(item["kind"])):
-        if button["where"] == "here" or not off:
+        if button["where"] in works:
             button["primary"] = True
             break
     return {"count": sum(item["level"] in COUNTED for item in items), "items": items}

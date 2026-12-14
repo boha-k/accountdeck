@@ -16,7 +16,7 @@ NOW = 1_797_000_000.0
 HOUR, DAY = 3600, 86400
 STUDIO, BOOK, AIR = "Mac Studio", "MacBook Pro", "MacBook Air"
 REFS = {STUDIO: "mac_5d0001", BOOK: "mac_b00002", AIR: "mac_a10003"}
-BLUE = {"recover", "all_out", "link_down", "link_version", "signins_end"}       # whose button may be the blue one
+BLUE = {"copied", "recover", "all_out", "link_down", "link_version", "signins_end"}     # whose button may be the blue one
 AWAITED = ("link-dismiss", "link-lend-again", "hide-stopped")               # actions the service still gets (SPEC §8.3)
 # (app, account) of the items `every_item` lists, by key or kind; both are None for the rest.
 ABOUT = {
@@ -158,6 +158,8 @@ def every_item():
         ("keychain", "keychain", {"mac": BOOK, "text": "About keys_missing."},
          [press("open_settings", "pane", "macs", "here")],
          studio(told("keys_missing", "open_macs", mac=BOOK, waiting=True))),
+        ("copied", "copied", {"mac": BOOK, "text": "About copied."}, [press("use_here", "sheet", "link-copy-use", "there")],
+         book(told("copied", mac=BOOK))),
         ("recover", "recover:claude",
          {"from": "Alpha", "to": "Beta", "title": "A title", "text": "A message.", "reason": "Claude is open."},
          [press("recover", "sheet", "recover", provider="claude")],
@@ -238,6 +240,9 @@ def every_item():
          main(told("relay_lost", "relay_again", main=STUDIO, deleted=False))),
         ("relay_lost", "relay_lost", {"main": None, "deleted": True, "text": "About relay_lost."},
          [press("stop", "sheet", "link-stop", "there")], main(told("relay_lost", "stop", main=STUDIO, deleted=True))),
+        ("claimed", "claimed:mac_b00002", {"mac": BOOK, "main": STUDIO, "labels": ["Beta"], "text": "About claimed."},
+         [open_macs, press("dismiss", "action", "link-dismiss", "there", kind="claimed")],
+         main(told("claimed", "open_macs", "dismiss", mac=BOOK, labels=["Beta"]))),
         ("unusable", "unusable:claude_cli:mac_b00002",
          {"from": STUDIO, "to": BOOK, "label": "Beta", "text": "About unusable."},
          [press("try_again", "action", "link-lend-again", "there", mac="mac_b00002", provider="claude_cli")],
@@ -402,6 +407,8 @@ class NeedsTests(unittest.TestCase):
             ("bad", "recover"), ("bad", "notice"), ("warn", "signed_out"), ("warn", "signins_end"),
             ("wait", "switching"), ("info", "paused"), ("info", "demo"), ("good", "switched")])
         self.assertEqual((block["count"], self.blue(block)), (4, ["recover"]))      # a job, news, a result: nobody needed
+        copied = linked("linked", notice=[told("copied", mac=BOOK)])
+        self.assertEqual(self.blue(needs.build({**given, "link": copied}, now=NOW)), ["copied"])
         given.update(recovery=None, banners=[])
         self.assertEqual(self.blue(needs.build(given, now=NOW)), ["signins_end"])
         for said, level, count in (("info", "info", 0), ("good", "good", 0), ("warning", "warn", 1),
@@ -594,6 +601,7 @@ class NeedsTests(unittest.TestCase):
                 (notice("deliver"), [], ["delivery"], None), (notice("budget"), [], ["slowed"], ["slowed"]),
                 (notice("keys_missing", waiting=True), ["keychain"], ["keychain"], ["keychain"]),
                 (notice("keys_missing"), ["link_keys"], ["link_keys"], ["link_keys"]),
+                (notice("copied"), ["copied"], [], ["copied"]),
                 (notice("relay_lost"), ["relay_lost"], ["relay_lost"], ["relay_lost"]),
                 (notice("unusable"), ["unusable"], [], ["unusable"]), (notice("restored"), ["restored"], [], ["restored"]),
                 (notice("keeping"), ["keeping"], [], None), (notice("recall"), ["recall"], [], None),
@@ -611,6 +619,14 @@ class NeedsTests(unittest.TestCase):
                 self.assertEqual(self.kinds(state(link=linked("linked", this=False, **parts))), there)
                 if main is not None:
                     self.assertEqual(self.kinds(state(link=linked("main", **parts))), main)
+        # On a copy of the Mac Studio the moves and the Macs are the Mac Studio's business: the copy hears nobody.
+        for connection, kinds in (("ok", ["copied", "move_unknown", "mac_quiet", "paused", "link_review"]),
+                                  ("copied", ["copied", "paused"])):
+            copied = linked("main", macs=(BOOK, AIR), connection={"state": connection}, moves=[move(STUDIO)],
+                            notice=[told("copied", mac=STUDIO)])
+            copied["macs"][1]["review"] = True
+            copied["macs"][2].update(state="offline", heard_at=NOW - 4 * DAY, holds=["Beta"])
+            self.assertEqual(self.kinds(state(link=copied, banners=[banner("paused")])), kinds)
         # Two that can't talk: the Main Mac's list there says it, not this Mac's own.
         apart = linked("linked", connection={"state": "update_needed"})
         apart["macs"][0]["state"] = "update_needed"
@@ -639,7 +655,9 @@ class NeedsTests(unittest.TestCase):
 
     def main_macs_list(self):
         """What the Mac Studio's deck brings: some with a button for whoever sits there, some about the MacBook Pro."""
-        link = linked("main", macs=(BOOK, AIR))
+        link = linked("main", macs=(BOOK, AIR), notice=[
+            told("claimed", "open_macs", "dismiss", mac=AIR, labels=["Gamma"]),
+            told("unusable", "lend_again", provider="codex", label="Beta", **{"from": STUDIO, "to": AIR})])
         for mac in link["macs"][1:]:
             mac["review"] = True
         return needs.build(state(
@@ -653,34 +671,42 @@ class NeedsTests(unittest.TestCase):
 
     def test_the_main_macs_list_on_a_linked_mac(self):
         theirs = self.main_macs_list()
-        signed_out, ends, degraded = theirs["items"][0], theirs["items"][1], theirs["items"][4]
+        signed_out, ends, degraded = theirs["items"][0], theirs["items"][1], theirs["items"][6]
         self.assertEqual([item["kind"] for item in theirs["items"]], [
-            "signed_out", "signins_end", "switching", "adding", "degraded", "link_review", "link_review"])
-        # Everything as that Mac has it, less the buttons that only work there and what it says about this Mac: this
-        # Mac's own list says that, with the button.
-        expected = [{**item, "actions": [button for button in item["actions"] if button["where"] != "there"]}
-                    for item in copy.deepcopy(theirs["items"]) if item["key"] != f"link_review:{REFS[BOOK]}"]
+            "signed_out", "signins_end", "claimed", "unusable", "switching", "adding", "degraded", "link_review",
+            "link_review"])
+        # Everything as that Mac has it, also the buttons that only work there: the page draws them off and says where.
+        # Less what it says about this Mac: this Mac's own list says that, with the button.
+        expected = [item for item in copy.deepcopy(theirs["items"]) if item["key"] != f"link_review:{REFS[BOOK]}"]
         # That Mac may run a newer build: an item, an app and buttons this one can't draw are left out and not counted.
         theirs["items"] += [{**signed_out, "key": "k1", "kind": "from_the_future"},
                             {**signed_out, "key": "k2", "provider": "hal"}, {**signed_out, "key": "k3", "level": "bad"}]
         ends["actions"] += [{**ends["actions"][0], "id": "ask_a_friend"},
-                            {**degraded["actions"][0], "args": {"url": "file:///etc/passwd"}}]
+                            {**degraded["actions"][0], "args": {"url": "file:///etc/passwd"}},
+                            {**ends["actions"][0], "where": "on the moon"}]
         ends["actions"][0]["hint"] = "new here"
         theirs["count"] += 3
         before = copy.deepcopy(theirs)
         block = self.join(theirs)
-        self.assertEqual((block["count"], block["items"]), (2, expected))
-        self.assertEqual([(item["kind"], len(item["actions"])) for item in block["items"]], [
-            ("signed_out", 0), ("signins_end", 1), ("switching", 2), ("adding", 0), ("degraded", 1), ("link_review", 0)])
+        self.assertEqual((block["count"], block["items"]), (4, expected))
+        self.assertEqual([(item["kind"], *(button["where"] for button in item["actions"])) for item in block["items"]], [
+            ("signed_out", "there"), ("signins_end", "any"), ("claimed", "there", "there"), ("unusable", "there"),
+            ("switching", "any", "any"), ("adding", "there", "there"), ("degraded", "here"), ("link_review",)])
         self.assertEqual(self.blue(block), ["signins_end"])
         self.assertEqual(theirs, before)
         given = {**state(link=linked("linked", this=False)), "needs": theirs}
         self.assertEqual(self.checked(needs.build(given, now=NOW)), block)              # `build` does it by itself
+        # Its own blue button is here too only if it works from here. Else the next one that does is the way on.
+        newer = linked("main", macs=(BOOK, AIR))
+        newer["macs"][2].update(state="update_needed", version="2.10.0")
+        theirs = needs.build(state(account("Gamma"), link=newer, terminal={"signin_due": [due("Gamma", DAY, "soon")]}),
+                             now=NOW)
+        self.assertEqual((self.blue(theirs), self.blue(self.join(theirs))), (["link_version"], ["signins_end"]))
 
     def test_the_main_macs_list_while_the_link_has_trouble(self):
         theirs = self.main_macs_list()
         # No fresh word from it: none of its buttons is the way on, and whether its jobs still run, nobody knows.
-        standing = ["signed_out", "signins_end", "degraded", "link_review"]
+        standing = ["signed_out", "signins_end", "claimed", "unusable", "degraded", "link_review"]
         for trouble in ("connecting", "relay_lost"):
             block = self.join(theirs, connection={"state": trouble}, remote_actions=False)
             self.assertEqual([item["kind"] for item in block["items"]], standing)
@@ -689,7 +715,7 @@ class NeedsTests(unittest.TestCase):
         offline = {"connection": {"state": "offline", "heard_at": NOW - HOUR}, "remote_actions": False}
         block = self.join(theirs, **offline)
         self.assertEqual([item["kind"] for item in block["items"]], ["link_down", *standing])
-        self.assertEqual((block["count"], self.blue(block)), (3, ["link_down"]))
+        self.assertEqual((block["count"], self.blue(block)), (5, ["link_down"]))
         asks = needs.build(state(account("Beta", "claude"), pending=pending(phase="needs_reconfirm")), now=NOW)
         self.assertEqual([[item["kind"] for item in self.join(asks, **parts)["items"]] for parts in ({}, offline)],
                          [["reconfirm"], ["link_down"]])
