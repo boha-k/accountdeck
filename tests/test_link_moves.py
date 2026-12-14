@@ -3581,3 +3581,223 @@ class DeclinedAgainTests(TwoMacsTestCase):
                 else:
                     self.assertEqual((rig.where(work)["on"], moves._ids("link-retired-")), (["Main"], []))
                     rig.nothing_lost()
+
+
+class GoodbyeTests(EpochTestCase):
+    """§6.8, the Main Mac after a Linked Mac's last word: it keeps that note's `holdings` and `answers` as
+    `info.goodbye`, and then, on the move thread, takes the answers, finishes or declines each take from that Mac, closes
+    each lend still `sent` to it by what the note says, makes each account it keeps `kept` and each other one it held
+    nobody's, and last marks it removed and deletes its relay member. The Laptop's U1 and U5 are set by hand here."""
+
+    unanswered = ForgetTests.unanswered
+
+    @staticmethod
+    def says_goodbye(laptop):
+        """The Laptop's U1 and U5: it declines every lend from now on, and each ctl it sends is its last word."""
+        laptop.link.store.set_meta(status="unlinking")
+        laptop.link.unlinked = True
+        laptop.link.send_soon()
+
+    def assertGone(self, main, laptop):
+        peer = main.link.store.peer(laptop.id)
+        self.assertIsNotNone(peer["removed"])
+        self.assertNotIn("goodbye", peer["info"])
+        self.assertIn("gone", peer["info"])             # the memory carrier deletes a member at once
+
+    def test_what_it_borrowed_and_keeps_is_kept_there(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                epoch = self.link_of(main, work, provider)["epoch"]
+                self.says_goodbye(laptop)
+                self.assertEqual([(one["status"], one["epoch"]) for one in laptop.link.moves.holdings()],
+                                 [("kept", epoch)])
+                rig.run()
+                link = self.link_of(main, work, provider)
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (laptop.id, "kept", epoch))
+                self.assertGone(main, laptop)
+                main.tick()
+                rig.run()
+                self.assertEqual((rig.where(work)["on"], main.link.store.peers()), (["Laptop"], []))
+                rig.nothing_lost()
+
+    def test_a_lend_still_sent_is_took_only_where_the_note_names_its_epoch(self):
+        """Step 3: the Laptop took it, and its answer never got to the Main Mac before its last word, which names Work
+        `kept` at the lend's epoch: `took`. It never read the offer, and now it never will: `declined`, `not_linked`,
+        and the sign-in is back."""
+        for provider, taken in (("claude_cli", True), ("codex", True), ("claude_cli", False), ("codex", False)):
+            with self.subTest(provider=provider, taken=taken):
+                rig, main, laptop, work, move = self.unanswered(provider, taken=taken)
+                self.says_goodbye(laptop)
+                laptop.turn()
+                laptop.stop()                   # it has left: nothing more of the link runs there
+                rig.partition(main, laptop, on=False)
+                rig.run()
+                link = self.link_of(main, work, provider)
+                if taken:
+                    self.assertEqual((main.move_state(work), link["holder"], link["status"], link["epoch"]),
+                                     ("took", laptop.id, "kept", move["epoch"]))
+                    self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                else:
+                    moved = main.link.store.move(move["id"])
+                    self.assertEqual((moved["state"], moved["reason"], link["holder"], link["status"]),
+                                     ("returned", "not_linked", main.id, "held"))
+                    self.assertEqual((rig.where(work)["on"], laptop.move_state(work)), (["Main"], None))
+                self.assertEqual(main.link.moves._ids("link-out-"), [])
+                self.assertGone(main, laptop)
+                rig.nothing_lost()
+
+    def test_its_answers_come_first(self):
+        """Step 1: the Laptop declined the lend for a reason of its own (an epoch it knows to be higher), and that answer
+        reached the Main Mac only with its last word: the lend closes for that reason, not as `not_linked`."""
+        rig, main, laptop, work = self.two_macs()
+        laptop.link.store.set_account("claude_cli", work.identity, holder=None, status="retired", epoch=10 ** 6)
+        rig.lend(work, laptop)
+        main.turn()
+        laptop.turn()
+        self.assertEqual(laptop.move_state(work), "declined")
+        rig.partition(main, laptop)
+        self.says_goodbye(laptop)
+        laptop.turn()
+        laptop.stop()
+        rig.partition(main, laptop, on=False)
+        rig.run()
+        (move,) = [one for one in main.tables().moves if one["kind"] == "lend"]
+        self.assertEqual((move["state"], move["reason"], rig.where(work)["on"]), ("returned", "stale_epoch", ["Main"]))
+        self.assertGone(main, laptop)
+        rig.nothing_lost()
+
+    def test_a_lend_named_at_another_epoch_comes_back(self):
+        """Step 3: the note names Work `kept`, but not at the epoch of the lend still `sent`, so the Laptop has it from
+        an earlier lend that was forgotten here (§0A A14), and this one counts as declined. (The goodbye is the one the
+        service would have kept.)"""
+        rig, main, laptop, work, move = self.unanswered()
+        laptop.stop()
+        holding = {"provider": "claude_cli", "identity": work.identity, "main_id": main.account(work)["id"], "epoch": 0,
+                   "status": "kept", "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        main.link.store.note_peer(laptop.id, goodbye={"answers": [], "holdings": [holding]})
+        main.link.moves.left(laptop.id, [holding], [])
+        moved = main.link.store.move(move["id"])
+        self.assertEqual((moved["state"], moved["reason"], rig.where(work)["on"]), ("returned", "not_linked", ["Main"]))
+        self.assertEqual(self.link_of(main, work)["holder"], main.id)
+        self.assertGone(main, laptop)
+        rig.nothing_lost()
+
+    def test_a_step_that_can_t_be_done_now_is_done_at_the_next_pass(self):
+        """The lend can't be closed while the note is read (a lock, say): the Laptop stays a Mac of the link, with its
+        `info.goodbye`, until the next pass has closed it. Marked removed first, the lend would stay `sent` for ever."""
+        rig, main, laptop, work, move = self.unanswered()
+        self.says_goodbye(laptop)
+        laptop.turn()
+        laptop.stop()
+        rig.partition(main, laptop, on=False)
+        def _close(*_args):
+            raise OSError("held up")
+        with mock.patch.object(main.link.moves, "_close", _close):
+            rig.run()
+        peer = main.link.store.peer(laptop.id)
+        self.assertEqual((peer["removed"], "goodbye" in peer["info"], main.move_state(work)), (None, True, "sent"))
+        main.tick()
+        self.assertEqual(main.move_state(work), "returned")
+        self.assertGone(main, laptop)
+        self.assertEqual(rig.where(work)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_one_it_held_and_no_longer_names_asks_for_a_sign_in(self):
+        """Step 4: Work was lent to the Laptop, which has lost it since (removed there): its last word doesn't name it, so
+        nobody has it."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                rig.may_lose(work)
+                laptop.engine.store.remove(laptop.account(work)["id"])
+                self.says_goodbye(laptop)
+                rig.run()
+                link = self.link_of(main, work, provider)
+                self.assertEqual((link["holder"], link["status"]), (None, "signin"))
+                self.assertGone(main, laptop)
+
+    def test_its_own_accounts_go_with_it(self):
+        """Its own sign-in (`adopted`) isn't in its last word: the row that only showed it on the Main Mac goes, and the
+        Laptop keeps its account."""
+        rig, main, laptop, work = self.two_macs()
+        lam = ShownTests.own(self, rig, main, laptop)
+        self.assertEqual(self.link_of(main, lam)["status"], "adopted")
+        self.says_goodbye(laptop)
+        self.assertEqual(laptop.link.moves.holdings(), [])
+        rig.run()
+        self.assertIsNone(self.link_of(main, lam))
+        self.assertEqual([one for one in main.engine.store.accounts() if one["identity"] == lam.identity], [])
+        self.assertEqual((rig.where(lam)["on"], rig.where(work)["on"]), (["Laptop"], ["Main"]))
+        rig.nothing_lost()
+
+    def test_a_take_from_it_is_finished(self):
+        """Step 2: the Laptop's return of Work is on the Main Mac with its sign-in, which couldn't be put in its place
+        yet, and the Laptop has given up on it (Unlink Anyway). No note will ever withdraw it: the Main Mac finishes it."""
+        rig, main, laptop, work = self.lent()
+        self.assertIn("move", rig.give_back(work))
+        laptop.turn()
+        with mock.patch.object(main.link.moves, "_place", side_effect=OSError("held up")):
+            main.turn()
+        (take,) = [one for one in main.tables().moves if one["state"] == "taking"]
+        self.assertTrue(main.link.moves.vault.path("link-in-" + take["id"]).exists())
+        laptop.link.moves._forget(laptop.link.store.move(take["id"]))
+        self.says_goodbye(laptop)
+        rig.run()
+        self.assertEqual((main.link.store.move(take["id"])["state"], rig.where(work)["on"]), ("took", ["Main"]))
+        self.assertGone(main, laptop)
+        rig.check()                     # the Laptop asks for Work until its own Unlink ends there (U6)
+
+    def test_a_sign_in_of_its_own_here_goes_by_the_epoch(self):
+        """Step 4: the Main Mac has a usable sign-in of Work of its own, at a lower epoch than the lend's (a folder put
+        back whole from before it; here a sign-in of its own, so that the rig's check allows it). The note names Work
+        above that row's epoch, so the Laptop keeps it. A Codex one here is put away first, as it can be the very same
+        one; a Claude Code one stays with its row, as a real lend has used it up (Seal)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                key, epoch = main.account(work)["id"], self.link_of(main, work, provider)["epoch"]
+                mine, login = rig.authority.sign_in(provider, WORK)
+                if provider == "codex":
+                    record = login
+                    rig.stored(login)
+                else:
+                    record = profile(*login, main.clock())
+                    record["verified"] = record["fingerprint"]
+                    rig.stored(login[0])
+                main.engine.vault.put(key, record, generation=False)
+                main.engine.store.update(key, owner="v2")
+                main.link.store.drop_account(provider, work.identity)
+                main.link.store.set_account(provider, work.identity, main_id=key, holder=main.id, status="held",
+                                            epoch=epoch - 1)
+                self.says_goodbye(laptop)
+                rig.run()
+                link = self.link_of(main, work, provider)
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (laptop.id, "kept", epoch))
+                self.assertEqual(is_frozen(main.account(work)), provider == "codex")
+                self.assertEqual((rig.where(work)["on"], rig.where(mine)["on"]),
+                                 (["Laptop"], [] if provider == "codex" else ["Main"]))
+                self.assertEqual(len(rig.where(mine)["put away"]), provider == "codex")
+                rig.nothing_lost()
+
+    def test_a_goodbye_cut_short_anywhere(self):
+        """A crash anywhere in the five steps: what the note said is in `info.goodbye`, and a pass does the rest."""
+        def make():
+            rig, main, laptop, work, move = self.unanswered(taken=True)
+            self.says_goodbye(laptop)
+            laptop.turn()
+            laptop.stop()
+            rig.partition(main, laptop, on=False)
+            self.work, self.move = work, move
+            return rig
+
+        def then(rig, _last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            main.tick()
+            rig.run()
+            link = self.link_of(main, self.work)
+            self.assertEqual((main.link.store.move(self.move["id"])["state"], link["holder"], link["status"]),
+                             ("took", laptop.id, "kept"))
+            self.assertGone(main, laptop)
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].turn(), then, on="Main"), 3)

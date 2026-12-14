@@ -40,6 +40,7 @@ from ..providers.claude_cli import merge
 from ..switch_cli import CLISwitch, CLITransaction, _undoing
 from ..switching import context
 from . import crypto, protocol
+from .carrier import CarrierError
 from .store import TYPED
 
 CLAUDE, CODEX = "claude_cli", "codex"
@@ -119,6 +120,7 @@ FULL_THERE = "{main} has {count} accounts from this Mac to accept first."
 NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds the account, whoever is named (§6.5)
 BROUGHT = "brought"                             # the mark of a row another Mac brought to the Main Mac (§3.1, §0A A23)
 DAY = 86400.0
+MEMBER_EVERY = 60.0                             # M4: a relay member that couldn't be deleted is tried again so often
 RENEWED_BY = 60.0                               # T5: a sign-in whose access token ends this much apart was renewed
 WRONG_KEPT = 32                                 # the sign-ins of another account that a Mac offered, remembered for each
 SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
@@ -317,6 +319,7 @@ class Moves:
         self._went_idle = set()                 # the returns that nobody asked for, for the Main Mac's alert
         self._newer = set()                     # returns taken over a usable row here, for the history line (§6.4)
         self._by_hand = {}                      # {app: a login made by hand for a frozen row}, queued for `_adopt_live`
+        self._member_tried = {}                 # M4: {Mac: when its relay member was last asked to go}
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
@@ -2117,18 +2120,21 @@ class Moves:
 
     def holdings(self):
         """A Linked Mac: what it holds, as ctl.holdings items (protocol.HOLDING), by its rows. An account whose move is
-        still `freezing` is one of them, since nothing was sent."""
-        items, me = [], self.store.meta("mac")
+        still `freezing` is one of them, since nothing was sent. From U5 of Unlink on (LinkService.unlinked), the last
+        word of this Mac: each account it had borrowed and keeps, with status `kept`, and not its own (`adopted`), which
+        the Main Mac would take for an account it has just lent here (§6.8, §0A A14)."""
+        items, me, unlinked = [], self.store.meta("mac"), getattr(self.service, "unlinked", False)
         for link in self.store.accounts():
             provider, identity = link["provider"], link["identity"]
             row, move = self.rows.find(provider, identity), self.store.open_move(provider, identity)
             if link["holder"] != me or link["status"] not in protocol.HOLDING_STATUSES or row is None or (
-                    move["state"] != "freezing" if move else is_frozen(row)):
+                    move["state"] != "freezing" if move else is_frozen(row)) or unlinked and link["status"] == "adopted":
                 continue
             about = {part: row[part] or None for part in ("email", "plan", "org")} if link["status"] == "adopted" else {}
             items.append({
                 "provider": provider, "identity": identity, "main_id": link["main_id"], "epoch": link["epoch"],
-                "status": link["status"], "keep": link["keep"], "idle_s": self._idle.get((provider, identity), link["idle_s"] or 0.0),
+                "status": "kept" if unlinked else link["status"], "keep": link["keep"],
+                "idle_s": self._idle.get((provider, identity), link["idle_s"] or 0.0),
                 "login_ends_at": login_ends(row["flags"]) if provider == CLAUDE else None,
                 "health": "needs_signin" if not self._works(row) else "refused" if self._refused(row) else (
                     row["flags"].get("health", "ok")),
@@ -2445,6 +2451,7 @@ class Moves:
             if peer["mac"] in self._listed:
                 self._try(self._consider, peer["mac"])
         if self.store.role() == "main":
+            self._try(self._goodbyes)
             self._try(self._holders)
             self._try(self._bring_back)
             self._try(self._watch_codex, machine)
@@ -3528,6 +3535,125 @@ class Moves:
         diagnostics.log("link.forgotten", kind=move["kind"], move=protocol.short_ref("mv", name), only_the_move=not ours)
         self._drop_sent(self.store.move(name))
         self._changed()
+
+    # ---- the Main Mac, when a Linked Mac has left (§6.8) ----
+    def left(self, mac: str, holdings: list, answers: list) -> None:
+        """The last ctl of Linked Mac `mac`, which left by Unlink (§6.8). The service has kept its `holdings` and `answers`
+        as `info.goodbye` of that Mac, in the transaction that accepted it, and they are read from there: the steps run
+        on the move thread, so never in the middle of a lend, and each pass runs them again while that key is there,
+        also after a crash (`_goodbyes`). From a Mac removed before, the note only says that it knows: M4 (§6.9)."""
+        self.queue.add(lambda _tell: self._goodbye(mac))
+
+    def _goodbyes(self):
+        """The Main Mac's pass: each goodbye that isn't through (§6.8), and M4 for each removed Mac whose relay member is
+        still there, once it has said that it left or after REMOVED_KEEP (§6.9)."""
+        now = self.engine.clock()
+        for peer in self.store.peers(removed=True):
+            info = peer["info"]
+            if peer["removed"] is None and isinstance(info.get("goodbye"), dict):
+                self._try(self._goodbye, peer["mac"])
+            elif peer["removed"] is not None and "gone" not in info and (
+                    "unlinked" in info or now - peer["removed"] >= protocol.REMOVED_KEEP):
+                self._try(self._drop_member, peer["mac"])
+
+    def _goodbye(self, mac):
+        """The Main Mac's five steps after a Linked Mac's last word (§6.8), from `info.goodbye`: its answers; each take
+        from it that is still open, as M1 (§6.9); each lend to it that is still `sent`, which is `took` when the note
+        names its account `kept` at exactly that lend's epoch, as R5 writes it, and else counts as `declined`,
+        `not_linked`, so its sign-in comes back here (§0A A10); then what it holds (`_kept_there`); last, the peer is
+        removed, `info.goodbye` goes, and its relay member with it (§0A A11). A step that can't be done now leaves the
+        rest for the next pass. Marked removed first, a crash would leave a lend `sent` to a Mac that is gone."""
+        peer = self.store.peer(mac)
+        if peer is None or "gone" in peer["info"] or self.store.role() != "main":
+            return
+        if peer["removed"] is not None:         # removed before: it knows now, and its relay member can go (M4)
+            if "unlinked" not in peer["info"]:
+                self.store.note_peer(mac, unlinked=self.engine.clock())
+            self._drop_member(mac)
+            return
+        said = peer["info"].get("goodbye")
+        if not isinstance(said, dict):
+            return
+        holdings, answers = said.get("holdings") or [], said.get("answers") or []
+        self._heard[mac] = {answer["id"]: answer for answer in answers}
+        self._hear(mac)
+        kept = {(one["provider"], one["identity"]): one for one in holdings if one.get("status") == "kept"}
+        for move in self.store.moves(open_only=True, peer=mac):
+            if (move["side"], move["state"], move["giver"]) == ("receiver", "taking", mac):
+                if self.vault.path(IN + move["id"]).exists():
+                    self._try(self._take, move)
+                else:
+                    self._try(self._decline, move, "not_linked")
+            elif (move["side"], move["state"], move["receiver"]) == ("giver", "sent", mac):
+                one = kept.get((move["provider"], move["identity"]))
+                took = move["kind"] == "lend" and one is not None and one["epoch"] == move["epoch"]
+                self._try(self._close, move, "took" if took else "declined", None if took else "not_linked")
+        if self.store.moves(open_only=True, peer=mac):
+            return                              # the next pass goes on
+        self._kept_there(mac, kept)
+        with self.store.transaction():
+            self.store.remove_peer(mac)
+            self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock())
+        with self._lock:
+            for name in self._listed.pop(mac, {}):
+                self._offers.pop(name, None)
+                self._since.pop(name, None)
+        self._heard.pop(mac, None)
+        self._held_there.pop(mac, None)
+        diagnostics.log("link.goodbye", mac=protocol.short_ref("mac", mac), kept=len(kept))
+        self._changed()
+        self._drop_member(mac)
+
+    def _kept_there(self, mac, kept):
+        """Step 4 of the goodbye (§6.8): each account that Mac names `kept` is `kept` there ("Kept by MacBook Pro after it
+        was unlinked"), at the note's epoch; each other one it held is nobody's (`signin`), and a row that only showed
+        one of its own goes (`_unshown`). Where this Mac has a usable sign-in of a named one itself, it was put back
+        whole and has forgotten the lend, and the epoch counts as for any holding (§6.11, §0A A14): not above its
+        row's, nothing changes; above it, a Codex one of its own is put away first (T3, T4), as it can be the very same
+        one, and a Claude Code one stays with its row, as a real lend has used it up (Seal, `prove`). An account with an
+        open move is left alone, as is one that another Mac holds at the note's epoch or a higher one."""
+        for link in self.store.accounts():
+            who = link["provider"], link["identity"]
+            if link["holder"] != mac or who in kept or self.store.open_move(*who) is not None:
+                continue
+            if link["status"] == "adopted":
+                self._unshown(mac, link)
+            elif link["status"] == "lent":
+                with self._step():
+                    self.store.set_account(*who, holder=None, status="signin")
+                diagnostics.log("link.nobodys", provider=who[0], mac=protocol.short_ref("mac", mac))
+        for who, one in kept.items():
+            row, link, epoch = self.rows.find(*who), self.store.account(*who), one["epoch"]
+            if row is None or self.store.open_move(*who) is not None or link is not None and (
+                    link["holder"] not in (None, mac) and link["epoch"] >= epoch):
+                continue
+            if not is_frozen(row):
+                if epoch <= (link["epoch"] if link else 0):
+                    continue
+                if who[0] == CODEX:
+                    self._now_there(mac, row, epoch, status="kept")
+                    continue
+            with self._step():
+                self.store.set_account(*who, main_id=row["id"], holder=mac, status="kept", epoch=epoch, **NEW_HOLDING)
+            diagnostics.log("link.kept_there", provider=who[0], mac=protocol.short_ref("mac", mac))
+
+    def _drop_member(self, mac):
+        """M4 (§6.9): that Mac's relay member goes, and the slots with it; then it is `gone`, and nothing it sends is read
+        any more. Tried again at the pass, at most every MEMBER_EVERY, while the carrier can't do it. A link that the
+        relay has deleted has no member left."""
+        carrier, now = self.service.carrier, self._now()
+        if carrier is None or now - self._member_tried.get(mac, -MEMBER_EVERY) < MEMBER_EVERY:
+            return
+        self._member_tried[mac] = now
+        try:
+            carrier.remove_member(mac)
+        except CarrierError as error:
+            if error.kind != "gone":
+                diagnostics.log("link.member_waits", lvl="warning", mac=protocol.short_ref("mac", mac), kind=error.kind)
+                return
+        self.store.note_peer(mac, gone=self.engine.clock())
+        self._member_tried.pop(mac, None)
+        diagnostics.log("link.member_gone", mac=protocol.short_ref("mac", mac))
 
     def remove_plan(self, mac: str) -> dict:
         """The plan of Remove This Mac: {"plan_id", "expires", "mac", "holds", "lately", "moves"} (§6.9, §8.3).
