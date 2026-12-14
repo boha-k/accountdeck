@@ -269,8 +269,8 @@
       copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
       useHere: 'Use Them Here…',
       claimedTitle: '{mac} says it has {names}',
-      claimedOne: '{main} put its own sign-in for it away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and it comes back.',
-      claimedMany: '{main} put its own sign-ins for them away for 7 days. If that’s wrong, remove {mac} in Settings › Macs, and they come back.'
+      claimedOne: '{main} put its own sign-in for it away. If that’s wrong, remove {mac} in Settings › Macs.',
+      claimedMany: '{main} put its own sign-ins for them away. If that’s wrong, remove {mac} in Settings › Macs.'
     },
 
     list: {
@@ -584,6 +584,50 @@
       after: 'Keep {label} (the switch’s target)', keep: 'Keep what agy has now',
       nowSignedIn: 'It is signed in to {email}.', nowSignedOut: 'It is signed out.', nowUnknown: 'AccountDeck can’t read its sign-in right now.'
     },
+
+    // What the More menu opens: to read, with Done.
+    activity: { title: 'Activity', titleOn: 'Activity on {mac}', none: 'Your account changes will appear here.' },
+
+    explain: {
+      title: 'Last switch', titleOn: 'Last switch on {me}',
+      when: 'When', took: 'Took', seconds: '{n} s', unfinished: 'It didn’t finish',
+      signIn: 'Sign-in', verified: 'Confirmed', unconfirmed: 'Not confirmed yet', failed: 'The check failed',
+      why: 'Why', moved: 'Moved', movedAfter: '{n} s after {label} hit its {limit}', someone: 'an account',
+      limits: { session: '5-hour limit', weekly: 'weekly limit', model: 'model limit' },
+      record: 'Full record', yes: 'Yes', no: 'No', notRecorded: 'Not recorded'
+    },
+
+    health: {
+      title: 'Diagnostics', titleOn: 'Diagnostics for {me}',
+      ok: 'AccountDeck is working normally', okNote: 'AccountDeck is working, with 1 thing to look at', okNotes: 'AccountDeck is working, with {n} things to look at',
+      ago: 'checked {age} ago', waiting: 'The first health check runs a minute after AccountDeck starts.',
+      all: 'All checks ({n})', levels: { ok: 'OK', warn: 'To look at', fail: 'Problem' },
+      restored: 'When it started, it went back to the database backup of {clock}.',
+      watchdog: 'Watchdog', watchdogStates: { off: 'Off', watching: 'On', braked: 'Stopped restarting', stopping: 'Restarting' },
+      restartsOne: '1 restart in the last hour', restarts: '{n} restarts in the last hour',
+      database: 'Database', checked: 'Checked {age} ago', backupsOne: '1 backup', backups: '{n} backups', noBackup: 'No backup yet',
+      setup: 'Shared setup', review: 'Needs a look', kept: 'Kept as it is', notSetUp: 'Not set up',
+      log: 'Log', logHint: 'It never contains tokens, cookies, keys or emails.'
+    },
+
+    shortcuts: {
+      title: 'Keyboard shortcuts',
+      withMacs: { '⌥⌘1 – ⌥⌘9': 'Look at that Mac', '← →': 'In the picker: the Mac before or after' },
+      keys: {
+        '⌘1 – ⌘4': 'Claude Code, Codex, Claude Desktop, Antigravity',
+        '↑ ↓': 'From one account’s name to the next',
+        Return: 'On a name: open or close its details. In a sheet: the default button',
+        '⌘Return': 'The row’s button, such as Switch',
+        '⌘F': 'Filter a long list',
+        '⌘N': 'Add an account',
+        '⌘R': 'Refresh now',
+        '⌘,': 'Settings',
+        '⌘?': 'These shortcuts',
+        Esc: 'Close a menu, a sheet or Settings'
+      }
+    },
+
+    demo: { title: 'Demo clock', now: 'At the demo’s own time', later: '{time} later', earlier: '{time} earlier', reset: 'Reset' },
 
     terms: {
       title: 'Antigravity accounts and Google’s terms',
