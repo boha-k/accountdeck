@@ -9,7 +9,9 @@ It only reads, with the service up or down, and never shows a secret, an email o
 - the Keychain item by its attributes only: `security find-generic-password` without -w or -g reads no secret and
   asks nothing, also on a locked keychain (measured on macOS 27 with a locked test keychain: rc 0 in 10 ms);
 - Claude Code's files by key names and classes, nothing executed: the version comes from the ~/.local/bin/claude
-  link or the session files.
+  link or the session files. Whether its Keychain item still has a login is asked only when ~/.claude.json names no
+  account, and only of the service, which reads that item on every tick anyway; the report run by hand goes by what
+  the service last saw (`_emptied`).
 - Antigravity's agy: whether it is installed (file checks), its sign-in store by the keychain item's attributes only
   (or, inside the service, as the service last sensed it), a file store only by whether the file exists; the saved
   accounts by id, label and reading time, and whether each one's vault record file exists (never opened). agy's
@@ -33,12 +35,15 @@ import shutil
 import sqlite3
 import stat
 import sys
+import threading
 import time
 import urllib.request
 
 from . import BUILD, __version__, activity, alerts, build_text, cli_auto, cli_policy, config, core, diagnostics, procs
 from .config import SETTINGS_SCHEMA, Settings, safe_mode
+from .link.store import LinkStore
 from .platform import autostart_mac as agent, credstore, keychain as keychains
+from .providers.claude_cli import SHARED_KEYS
 from .rules import age_text
 from .resets import MEMORY as RESETS_MEMORY
 from .usage import claude_usage, has_weekly, report_status, reset_rows, shape_change
@@ -46,7 +51,9 @@ from .usage import claude_usage, has_weekly, report_status, reset_rows, shape_ch
 # Claude Code's formats: a fail in one of these is what the compatibility watch reports. Not cc.usage_answers: those
 # come from Claude's servers whatever the version, and AlertEngine.usage_report already has its one alert for them.
 STRUCTURAL = frozenset({"cc.config", "cc.login", "cc.projects", "cc.sessions", "cc.usage_cache"})
-COMPAT_KEY = "claude_code_compat"       # the watch's memory in the store: {"seen", "passed", "alerted", "strikes"}
+# The watch's memory in the store: {"seen", "passed", "alerted", "strikes"}, and "signed_out" while the last report said
+# so (for the next one run by hand).
+COMPAT_KEY = "claude_code_compat"
 STRIKES = 2                             # cycles a fail must last before it is reported: a file caught mid-write isn't news
 # What else the app reads in oauthAccount (accountUuid is the one it cannot do without).
 ACCOUNT_KEYS = ("emailAddress", "organizationUuid", "planDisplayName", "organizationRateLimitTier", "organizationType")
@@ -92,6 +99,7 @@ class _Database:
         wal = Path(str(path) + "-wal")
         self.db = core._read_only(path, immutable=quiet and not (wal.is_file() and wal.stat().st_size > 0))
         self.db.row_factory = sqlite3.Row
+        self.lock, self.clock = threading.RLock(), time.time        # what LinkStore asks of a store
 
     def accounts(self):
         return [core._account(row) for row in self.db.execute(core._SELECT_ACCOUNTS + " ORDER BY provider, created, rowid")]
@@ -129,6 +137,15 @@ class _View:
                     self.store, self.store_error = None, type(exc).__name__
         self.config, self.config_problem = _claude_config(paths)
         self._terminals = None
+        try:
+            self.link_meta = {} if self.store is None else LinkStore(self.store).all_meta()
+        except (sqlite3.Error, ValueError):     # a database that 2.4 has not opened yet has no tables for it
+            self.link_meta = {}
+
+    def role(self):
+        """This Mac's part in a link: "standalone", "main" or "linked"; "copied" while its data is another Mac's and its
+        owner has not decided yet what it is to be here."""
+        return "copied" if "copied" in self.link_meta else self.link_meta.get("role") or "standalone"
 
     def terminals(self):
         if self._terminals is None:
@@ -378,22 +395,59 @@ def _claude_code(v):
     if config.cli_custom_home():
         yield _check("cc.custom_home", "warn", "A custom CLAUDE_CONFIG_DIR makes terminal management read-only in this environment.",
                      "Unset CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR.")
-    login = _login_item(v.paths, v.keychain)
-    yield from _config_checks(v.config, v.config_problem, login, terminals)
+    login, here = _login_item(v.paths, v.keychain), [row for row in terminals if not core.is_frozen(row)]
+    if login in ("keychain", "file") and _unnamed(v) and _emptied(v, here):
+        login = "none"
+    yield from _config_checks(v.config, v.config_problem, login, here, v.role())
     yield _sessions(v.paths)
     yield _projects(v.paths)
     yield _usage_cache(v.config, v.now)
     yield _usage_answers(v)
 
 
-def _config_checks(value, problem, login, terminals):
+def _unnamed(v):
+    """~/.claude.json is there as it should be, or not there at all, and names no account."""
+    return v.config_problem == "missing" or isinstance(v.config, dict) and v.config.get("oauthAccount") is None
+
+
+def _emptied(v, here):
+    """True when the place where Claude Code keeps its login is there, and no login is in it. A login that goes to
+    another Mac, or that came along from one, is taken out of the item, which stays with the sign-ins to MCP servers in
+    it (CredStore.clear): its name can't tell. Anything else in there counts as a login, because one in a form that this
+    build doesn't know is what the watch is for.
+
+    A report run by hand can't look inside. It goes by what the service last said (`watch`) and, in the minutes before
+    that looks again, by the accounts: on a Mac that is or was linked none is `here`."""
+    if v.engine is not None:
+        try:
+            return set(v.engine.cli.adapter.store.read(missing=True)) <= SHARED_KEYS
+        except core.DeckError as exc:
+            if exc.code == "identity":                      # it can be read, and is not what it used to be
+                return False
+    memory = v.store.setting(COMPAT_KEY) if v.store is not None else None
+    return isinstance(memory, dict) and memory.get("signed_out") is True or bool(v.link_meta) and not here
+
+
+def _signed_out(here, role):
+    """Claude Code without a login and without an account's name. `here`: the terminal accounts this Mac may use."""
+    if here:
+        return _check("cc.signed_out", "fail", "Claude Code is not signed in on this Mac.",
+                      "Choose Sign In Again on a terminal account in AccountDeck.")
+    if role == "linked":                                    # its everyday state: it has an account only while it uses one
+        return _check("cc.signed_out", "ok", "No Claude Code account is on this linked Mac now, so Claude Code is not signed in.")
+    if role == "copied":
+        return _check("cc.signed_out", "warn", "Claude Code is signed out on this Mac: its sign-ins came from another Mac.",
+                      "Open AccountDeck and choose what happens to them.")
+    return _check("cc.signed_out", "warn", "Claude Code is not signed in on this Mac.", "Sign in to Claude Code.")
+
+
+def _config_checks(value, problem, login, here, role):
     if problem == "unreadable" or (problem is None and not isinstance(value, dict)):
         yield _check("cc.config", "fail", "~/.claude.json can no longer be read as a JSON object.", UPDATE)
         return
     account = None if value is None else value.get("oauthAccount")
     if account is None and login == "none":                 # signed out: nothing changed its format
-        yield _check("cc.signed_out", "fail" if terminals else "warn", "Claude Code is not signed in on this Mac.",
-                     "Choose Sign In Again on a terminal account in AccountDeck." if terminals else "Sign in to Claude Code.")
+        yield _signed_out(here, role)
         return
     if account is None:
         yield _check("cc.config", "fail", "Claude Code has a login, but ~/.claude.json has no oauthAccount.", UPDATE)
@@ -835,6 +889,9 @@ def watch(engine, report):
     before = engine.store.setting(COMPAT_KEY)
     failing = [check for check in report["checks"] if check["id"] in STRUCTURAL and check["level"] == "fail"]
     memory, reported = compat_step(before, version, failing, running)
+    memory.pop("signed_out", None)
+    if any(check["id"] == "cc.signed_out" for check in report["checks"]):
+        memory["signed_out"] = True
     if memory == before:
         return
     engine.store.set_setting(COMPAT_KEY, memory)
