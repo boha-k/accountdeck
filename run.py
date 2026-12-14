@@ -11,12 +11,26 @@
     run.py --doctor [--json]        is it healthy, and does it fit the Claude Code just installed? (read-only;
                                     exit 0 healthy, 1 problems)
     run.py --version                the version and the build install.sh stamped
+
+Linked Macs, through the running service (a secret comes from stdin, never from the arguments):
+    run.py --link-setup --relay URL | --folder DIR    make this Mac the Main Mac (the relay's setup token from stdin)
+    run.py --link-invite            on the Main Mac: an invite for another Mac, printed here only
+    run.py --link-confirm           on the Main Mac: the code the new Mac shows
+    run.py --link-remove NAME       on the Main Mac: remove that Linked Mac, after its plan
+    run.py --link-stop              on the Main Mac: stop linking, after its plan
+    run.py --link-accept            on the Main Mac: use the accounts another Mac added, asked one by one
+    run.py --link-join [--folder DIR]   link this Mac to a Main Mac (the invite from stdin): shows the code to type
+                                    there, then what linking does here, and asks
+    run.py --link-merge             on a Linked Mac: that review again, when the terminal of --link-join was closed
+    run.py --link-unlink            on a Linked Mac: unlink it
+    run.py --link-status            the link as JSON, nothing secret
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime
 import errno
+import getpass
 import http.cookiejar
 import importlib
 import json
@@ -53,6 +67,22 @@ def parse_args(argv=None):
     mode.add_argument("--move-status", action="store_true", help="print the import status from the running service")
     mode.add_argument("--doctor", action="store_true", help="the read-only health report; exit 0 healthy, 1 problems")
     mode.add_argument("--version", action="store_true", help="print the version and build")
+    mode.add_argument("--link-setup", action="store_true",
+                      help="make this Mac the Main Mac, with --relay URL (its setup token from stdin) or --folder DIR")
+    mode.add_argument("--link-invite", action="store_true", help="on the Main Mac: an invite for another Mac")
+    mode.add_argument("--link-confirm", action="store_true", help="on the Main Mac: the code the new Mac shows, from stdin")
+    mode.add_argument("--link-remove", metavar="NAME", help="on the Main Mac: remove that Linked Mac, after its plan")
+    mode.add_argument("--link-stop", action="store_true", help="on the Main Mac: stop linking, after its plan")
+    mode.add_argument("--link-accept", action="store_true",
+                      help="on the Main Mac: use the accounts another Mac added, asked one by one")
+    mode.add_argument("--link-join", action="store_true",
+                      help="link this Mac to a Main Mac: the invite from stdin, then the code to type there")
+    mode.add_argument("--link-merge", action="store_true", help="on a Linked Mac: review what linking does here")
+    mode.add_argument("--link-unlink", action="store_true", help="on a Linked Mac: unlink it")
+    mode.add_argument("--link-status", action="store_true", help="the link as JSON, nothing secret")
+    parser.add_argument("--relay", metavar="URL", help="with --link-setup: your relay's address")
+    parser.add_argument("--folder", type=Path, metavar="DIR",
+                        help="with --link-setup or --link-join: the shared folder, where it is on this Mac")
     parser.add_argument("--json", action="store_true", help="with --doctor: the report as JSON")
     parser.add_argument("--synthetic-root", type=Path, metavar="DIR",
                         help="with --doctor, in safe mode only: report on this synthetic home (tools/check.sh)")
@@ -70,6 +100,12 @@ def parse_args(argv=None):
         parser.error("--import-from-pc and --passphrase-file go together")
     if (args.json or args.synthetic_root is not None) and not args.doctor:
         parser.error("--json and --synthetic-root work only with --doctor")
+    if args.relay is not None and not args.link_setup:
+        parser.error("--relay works only with --link-setup")
+    if args.folder is not None and not (args.link_setup or args.link_join):
+        parser.error("--folder works only with --link-setup or --link-join")
+    if args.link_setup and (args.relay is None) == (args.folder is None):
+        parser.error("--link-setup takes --relay URL or --folder DIR")
     return args
 
 
@@ -105,6 +141,8 @@ def main(argv=None) -> int:
         paths = Paths.live(args.data)
         if args.import_from_pc is not None or args.move_status:
             return run_move_cli(args, paths)
+        if link_command(args):
+            return run_link_cli(args, paths)
         if args.serve:
             serve(paths, args.port)
             return 0
@@ -211,13 +249,18 @@ class MoveClient:
                 raise ValueError()
             return result
         except urllib.error.HTTPError as exc:
-            # Never echo server bodies: errors can contain submitted data.
+            refused = None if exc.code in (401, 403) else self.refused(exc)
             exc.close()
-            if exc.code in (401, 403):
+            if refused is None:
                 raise MoveCLIError("The running service refused authentication. Reopen AccountDeck 2.") from None
-            raise MoveCLIError("The service refused the import. Check the dashboard for details.") from None
+            raise refused from None
         except (OSError, ValueError):
             raise MoveCLIError("The service did not answer. Check the dashboard before retrying.") from None
+
+    def refused(self, exc):
+        """What to say when the service refused a request with HTTPError EXC (not an authentication one)."""
+        # Never echo server bodies: errors can contain submitted data.
+        return MoveCLIError("The service refused the import. Check the dashboard for details.")
 
     def action(self, name, body=None):
         return self.request("/api/action", {**(body or {}), "action": name})
@@ -262,6 +305,426 @@ def run_move_cli(args, paths) -> int:
     except (KeyError, TypeError):
         print("The service returned an incomplete import result. Check the dashboard.", file=sys.stderr)
         return 1
+
+
+# ---- linked Macs, through the running service (SPEC §8.4, "Command line") ----
+
+LINK_COMMANDS = ("link_setup", "link_invite", "link_confirm", "link_remove", "link_stop", "link_accept", "link_join",
+                 "link_merge", "link_unlink", "link_status")
+LINK_POLL = 1.0                 # --link-join asks the service this often how the join goes
+JOIN_WAIT = 20 * 60             # an invite works for 15 minutes: the join is watched a little longer
+LINK_APPS = {"claude_cli": "Claude Code", "codex": "Codex"}
+
+
+class LinkRefused(MoveCLIError):
+    """A link action that the service refused, in its own words (fixed sentences, which its window shows too), with
+    its code (`confirm_required`, `not_found`, …)."""
+
+    def __init__(self, text, code=None):
+        super().__init__(text)
+        self.code = code
+
+
+class LinkClient(MoveClient):
+    """MoveClient for the `--link-*` commands. A refused action says the service's own sentence. Whatever this command
+    sent as a secret is taken out of that sentence first, should one ever quote it."""
+
+    def __init__(self, paths):
+        self.secrets = []
+        super().__init__(paths)
+
+    def refused(self, exc):
+        try:
+            body = json.loads(exc.read(65536) or b"{}")
+        except (OSError, ValueError):
+            body = None
+        text = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            return MoveCLIError("AccountDeck refused it. Its window says why.")
+        for secret in self.secrets:
+            if secret:
+                text = text.replace(secret, "…")
+        return LinkRefused(text, body.get("code") if isinstance(body.get("code"), str) else None)
+
+    def link(self):
+        """(the state's link block, each account's label by its id)."""
+        state = self.request("/api/state")
+        labels = {a["id"]: a["label"] for a in state.get("accounts") or () if isinstance(a, dict) and "id" in a}
+        return state["link"], labels
+
+
+def link_command(args):
+    """The `--link-*` command that ARGS name, as its attribute (`link_join`), or None."""
+    return next((name for name in LINK_COMMANDS if getattr(args, name, None) not in (None, False)), None)
+
+
+def run_link_cli(args, paths) -> int:
+    """The `--link-*` commands. Each one uses the running service through /api/action, as --import-from-pc does. A
+    secret (the relay's setup token, an invite, a code) comes from stdin, never from the arguments, and the only one
+    ever printed is the invite that --link-invite makes, on this terminal. --link-merge, --link-remove, --link-stop and
+    --link-unlink show what they do and ask first. Exit 0 when it is done, 1 when it was refused or not confirmed."""
+    command = globals()["_" + link_command(args)]
+    try:
+        return command(LinkClient(paths), args)
+    except MoveCLIError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("\nNothing was changed.", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, StopIteration):
+        print("AccountDeck answered in a way this command doesn't know. Check its window.", file=sys.stderr)
+        return 1
+
+
+def _ask(prompt, *, secret=False):
+    """One line from stdin, never from the arguments; the prompt goes to stderr. In a terminal a secret isn't shown as
+    it is typed or pasted."""
+    if secret and sys.stdin.isatty():
+        return getpass.getpass(prompt).strip()
+    print(prompt, end="", file=sys.stderr, flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError
+    return line.strip()
+
+
+def _yes(question):
+    """Yes to QUESTION, typed on stdin; anything else is no."""
+    return _ask(f"{question} [y/N] ").lower() in ("y", "yes")
+
+
+def _not_done():
+    print("Nothing was changed.", file=sys.stderr)
+    return 1
+
+
+def _names(labels):
+    """'A', 'A and B', 'A, B and C'."""
+    labels = list(labels)
+    return labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+
+
+def _say_each(rows, one, many, **words):
+    """ONE about the single account of ROWS ({label}), MANY about several, nothing about none."""
+    labels = [row["label"] for row in rows]
+    if not labels:
+        return []
+    return [one.format(label=labels[0], **words) if len(labels) == 1 else many.format(names=_names(labels), **words)]
+
+
+def _lost(mac, rows):
+    """What the owner can do at each provider if MAC is lost while it has the accounts ROWS ({label, provider}): each
+    app in its own sentence, Claude's first, as the window says it (SPEC §0A A20)."""
+    claude = sum(row["provider"] == "claude_cli" for row in rows)
+    codex = sum(row["provider"] == "codex" for row in rows)
+    lines = []
+    if claude:
+        lines.append(f"If {mac} is lost, also end {'that session' if claude == 1 else 'those sessions'} in your Claude "
+                     "account settings.")
+    if codex:
+        lines.append(f"If {mac} is lost, ChatGPT can’t end just {'that sign-in' if codex == 1 else 'those sign-ins'}. "
+                     "Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t "
+                     "say whether that reaches Codex.")
+    return lines
+
+
+def _main_only(link):
+    """Refuses, in the service's words, a command for the Main Mac on any other."""
+    from accountdeck.link import pairing, words
+    if link["role"] == "linked":
+        raise LinkRefused(words.do_this_on(link["main"]["name"]), "unsupported")
+    if link["role"] != "main":
+        raise LinkRefused(pairing.NOT_MAIN, "unsupported")
+
+
+def _linked_only(link):
+    """Refuses, in the service's words, a command for a Linked Mac on any other."""
+    from accountdeck.link import words
+    if link["role"] != "linked":
+        raise LinkRefused(words.ON_A_LINKED_MAC if link["role"] == "main" else words.NOT_LINKED, "unsupported")
+
+
+def _copied_from(link):
+    """The Mac this AccountDeck was copied from, as the notice `copied` names it, or None."""
+    return next((notice["args"].get("mac") for notice in link["notice"] if notice["kind"] == "copied"), None)
+
+
+def _link_status(client, args):
+    link, labels = client.link()
+    print(json.dumps({"role": link["role"], "this_mac": (link.get("this_mac") or {}).get("name"),
+                      "macs": [{"name": mac["name"], "state": mac["state"],
+                                "holds": [labels.get(held["account"]) or held["account"] for held in mac["holds"]]}
+                               for mac in link["macs"]],
+                      "moves": len(link["moves"]), "connection": link["connection"]["state"]}, ensure_ascii=True))
+    return 0
+
+
+def _link_setup(client, args):
+    from accountdeck.link import pairing
+    link, _ = client.link()
+    if link["connection"]["state"] == "copied":
+        raise LinkRefused(pairing.IS_A_COPY.format(mac=_copied_from(link) or "another Mac"), "unsupported")
+    if link["role"] != "standalone":
+        raise LinkRefused(pairing.IS_SET_UP if link["role"] == "main" else pairing.IS_LINKED, "unsupported")
+    if args.relay is not None:
+        token = _ask("Setup token (made when you deployed the relay; used once and never stored): ", secret=True)
+        client.secrets.append(token)
+        body = {"carrier": {"kind": "relay", "url": args.relay}, "setup_token": token}
+    else:
+        body = {"carrier": {"kind": "folder", "path": str(args.folder.expanduser().absolute())}}
+    client.action("link-setup", body)
+    print("Linking is set up, and this Mac is the Main Mac. To add a Mac, run run.py --link-invite.")
+    return 0
+
+
+def _link_invite(client, args):
+    link, _ = client.link()
+    _main_only(link)
+    answer = client.action("link-invite")
+    print(answer["text"], flush=True)       # the invite alone on its line: a secret, so only this terminal shows it
+    until = time.strftime("%H:%M", time.localtime(answer["expires_at"]))
+    print("On the other Mac, run run.py --link-join and paste this invite, or paste it in AccountDeck there: Settings › "
+          f"Macs › Link to a Main Mac. It works once, until {until}. Then run run.py --link-confirm here and type the "
+          "code that Mac shows.", file=sys.stderr)
+    return 0
+
+
+def _link_confirm(client, args):
+    from accountdeck.link import pairing
+    link, _ = client.link()
+    _main_only(link)
+    invite = link["invite"]
+    if invite is None:
+        raise LinkRefused(pairing.NO_INVITE, "not_found")
+    if invite["state"] != "code_needed":
+        raise LinkRefused(invite["text"], "invalid")
+    mac = invite["joiner"]
+    print(f"{mac or 'The other Mac'} will show this deck and can act on it: switch these terminals, use limit resets, "
+          "rename, remove, change settings. It can also use one Claude Code and one Codex account from it at a time.")
+    code = _ask(f"Type the code {mac or 'the other Mac'} shows: ")
+    client.secrets.append(code)
+    answer = client.action("link-confirm", {"code": code})
+    if answer["ok"]:
+        print(f"Linked {mac or 'the other Mac'}. Nothing changes on it until what linking does is reviewed there.")
+        return 0
+    left = answer["tries_left"]
+    if left:
+        print(f"That code doesn’t match. {left} {'try' if left == 1 else 'tries'} left: run run.py --link-confirm again.",
+              file=sys.stderr)
+    else:       # the invite is burned: the state says how
+        print((client.link()[0]["invite"] or {}).get("text") or "Too many wrong codes. Make a new invite.",
+              file=sys.stderr)
+    return 1
+
+
+def _link_remove(client, args):
+    link, _ = client.link()
+    _main_only(link)
+    wanted = args.link_remove.strip()
+    linked = [mac for mac in link["macs"] if mac["role"] == "linked"]
+    mac = next((mac for mac in linked if mac["name"].casefold() == wanted.casefold()), None)
+    if mac is None:
+        raise LinkRefused(f"No Linked Mac is called {wanted}. " + (
+            f"The Linked Macs are {_names([one['name'] for one in linked])}." if linked else "No Mac is linked."),
+            "not_found")
+    plan = client.action("link-remove-plan", {"mac": mac["ref"]})["plan"]
+    name = mac["name"]
+    moving = [move for move in link["moves"] if move["ref"] in plan["moves"] and move["to"] == mac["ref"]]
+    lines = [f"{name} will no longer show or change this deck."]
+    lines += _say_each(plan["holds"], "{label} is on {mac} now and can’t come back by itself. Here it will show Sign In "
+                       "Again.", "{names} are on {mac} now and can’t come back by themselves. Here they will show Sign "
+                       "In Again.", mac=name)
+    lines += [f"{move['label']} was on its way to {name}. Here it will show Sign In Again." for move in moving]
+    lines += _say_each(plan["back"], "{label} comes back to this Mac: {mac} only said it had it.",
+                       "{names} come back to this Mac: {mac} only said it had them.", mac=name)
+    if plan["lately"]:
+        lines.append(f"In the last 30 days {name} also had {_names([row['label'] for row in plan['lately']])}.")
+    lines += _lost(name, [*plan["holds"], *moving, *plan["lately"]])
+    print("\n".join(lines), flush=True)
+    if not _yes(f"Remove {name}?"):
+        return _not_done()
+    client.action("link-remove", {"mac": mac["ref"], "plan_id": plan["plan_id"]})
+    print(f"Removed {name}.")
+    return 0
+
+
+def _link_stop(client, args):
+    link, _ = client.link()
+    _main_only(link)
+    plan = client.action("link-stop-plan")["plan"]
+    me, names = link["this_mac"]["name"], {mac["ref"]: mac["name"] for mac in link["macs"]}
+    if plan["macs"]:            # Linked Macs are left only when the relay has deleted the link
+        lines = [f"The relay has deleted this link. {me} works on its own again, and every account it has stays here."]
+        left = [names.get(entry["mac"], "a Linked Mac") for entry in plan["macs"]]
+        for mac, entry in zip(left, plan["macs"]):
+            lines += _say_each(entry["holds"], "{label} is on {mac} and can’t come back by itself. Here it will show "
+                               "Sign In Again.", "{names} are on {mac} and can’t come back by themselves. Here they "
+                               "will show Sign In Again.", mac=mac)
+            lines += _lost(mac, entry["holds"])
+        lines.append(f"The relay can’t tell {left[0]}. Choose Unlink there, then Unlink Anyway." if len(left) == 1 else
+                     f"The relay can’t tell {_names(left)}. On each of them, choose Unlink, then Unlink Anyway.")
+    else:
+        carrier = "the relay" if link["setup"]["carrier"] == "relay" else "the shared folder"
+        lines = [f"No Linked Mac is left. {me} works on its own again, and the link is deleted from {carrier}. Every "
+                 "account stays here."]
+    print("\n".join(lines), flush=True)
+    if not _yes("Stop linking?"):
+        return _not_done()
+    client.action("link-stop", {"plan_id": plan["plan_id"]})
+    print(f"Linking has stopped. {me} works on its own again.")
+    return 0
+
+
+def _link_accept(client, args):
+    state = client.request("/api/state")
+    _main_only(state["link"])
+    added = [item for item in state["needs"]["items"] if item["kind"] == "added"]
+    if not added:
+        print("No account that another Mac added waits here.")
+        return 0
+    for item in added:
+        about, accept = item["args"], next(button for button in item["actions"] if button["id"] == "accept")
+        mac, who = about.get("mac") or "Another Mac", about.get("email") or about["label"]
+        print(f"{mac} added {who} ({LINK_APPS.get(item['provider'], item['provider'])}), saved as {about['label']}. "
+              "This Mac doesn’t use it until you accept it here.", flush=True)
+        if _yes(f"Use {who} here?"):
+            client.action("link-accept", accept["args"])
+            print(f"{who} is an account like any other here now.")
+        else:
+            print(f"{who} still waits. If you don’t know it, remove {mac}: run.py --link-remove \"{mac}\".",
+                  file=sys.stderr)
+    return 0
+
+
+def _link_join(client, args):
+    from accountdeck.link import pairing
+    link, _ = client.link()
+    if link["role"] != "standalone":
+        raise LinkRefused(pairing.IS_MAIN if link["role"] == "main" else pairing.IS_LINKED, "unsupported")
+    if link["connection"]["state"] == "copied":         # the sheet's three sentences, before anything is sent
+        mac = _copied_from(link)
+        print(f"The sign-ins that came with the copy stay off on this Mac. They keep working on {mac}. If {mac} is gone, "
+              "cancel and choose Use Them Here." if mac else "The sign-ins that came with the copy stay off on this "
+              "Mac. They keep working on the other Mac. If it’s gone, cancel and choose Use Them Here.", flush=True)
+        if not _yes("Link this Mac to a Main Mac?"):
+            return _not_done()
+    invite = _ask("Paste the invite from the Main Mac (made there by run.py --link-invite, or in Settings › Macs › "
+                  "Add a Mac): ", secret=True)
+    client.secrets.append(invite)
+    body = {"invite": invite}
+    if args.folder is not None:
+        body["folder"] = str(args.folder.expanduser().absolute())
+    try:
+        client.action("link-join", body)
+    except LinkRefused as exc:
+        if exc.code == "not_found" and args.folder is None:        # the invite uses a shared folder
+            raise LinkRefused(f"{exc} Run run.py --link-join --folder DIR with that folder.", exc.code) from None
+        raise
+    try:
+        _watch_join(client)
+    except KeyboardInterrupt:
+        print("\nThe join goes on in AccountDeck. run.py --link-status shows how it is, and run.py --link-merge reviews "
+              "what linking does once this Mac is linked.", file=sys.stderr)
+        return 130
+    return _review_when_ready(client)
+
+
+def _watch_join(client):
+    """Follows `link.join` until it is done or failed (SPEC §4.7): prints the code once it is to be typed on the Main
+    Mac. That the Main Mac wasn't the right one shows only after the code: then the join fails here."""
+    shown, ends = None, time.monotonic() + JOIN_WAIT
+    while True:
+        link, _ = client.link()
+        join = link.get("join")
+        if join is None:
+            if link["role"] == "linked":
+                return                                  # done, and its join block is gone already
+            raise LinkRefused("The join was cancelled.", "not_found")
+        if join["state"] == "failed":
+            raise LinkRefused(join["text"], "failed")
+        if join["state"] == "done":
+            print(join["text"], flush=True)
+            return
+        if join["state"] == "show_code" and join["code"] != shown:
+            shown = join["code"]
+            print(f"{join['text']}: {shown}", flush=True)
+        if time.monotonic() >= ends:
+            raise LinkRefused("The Main Mac hasn’t answered. The join goes on in AccountDeck: run.py --link-status shows "
+                              "how it is.", "network")
+        time.sleep(LINK_POLL)
+
+
+def _review_when_ready(client):
+    """The review of what linking does here, once the Main Mac's deck has come (SPEC §7.4, §0A A8)."""
+    ends = time.monotonic() + JOIN_WAIT
+    while True:
+        link, _ = client.link()
+        merge = link.get("merge")
+        if merge is None or merge["state"] in ("running", "done"):
+            return 0                    # nothing to review here, or it was confirmed in the window
+        if merge["state"] == "ready":
+            return _review(client, link)
+        if time.monotonic() >= ends:
+            raise LinkRefused("This Mac is linked, but the Main Mac’s deck hasn’t come yet. Review what linking does "
+                              "with run.py --link-merge once it has.", "network")
+        time.sleep(LINK_POLL)
+
+
+def _link_merge(client, args):
+    link, _ = client.link()
+    _linked_only(link)
+    return _review(client, link)
+
+
+def _review(client, link):
+    """What linking does with this Mac's own sign-ins, shown and asked about; only this Mac confirms it."""
+    plan = client.action("link-merge-plan")["plan"]
+    main = link["main"]["name"]
+    deck = (link.get("merge") or {}).get("deck")
+    lines = ["Nothing has changed yet. This is what linking does:"]
+    if deck:
+        lines.append(f"{main}’s deck replaces this Mac’s list: {deck.get('claude_cli', 0)} Claude Code and "
+                     f"{deck.get('codex', 0)} Codex accounts.")
+    lines += [row["text"] for row in plan["rows"]]
+    lines.append("Claude Desktop and Antigravity on this Mac stay as they are.")
+    print("\n".join(lines), flush=True)
+    if not _yes(f"Link this Mac to {main}?"):
+        print("Nothing was changed. Review it again with run.py --link-merge, or in AccountDeck’s window.",
+              file=sys.stderr)
+        return 1
+    client.action("link-merge", {"plan_id": plan["plan_id"]})
+    print("Confirmed. What linking does here goes ahead as shown.")
+    return 0
+
+
+def _link_unlink(client, args):
+    link, labels = client.link()
+    _linked_only(link)
+    main = link["main"]["name"]
+    this = next(mac for mac in link["macs"] if mac["this"])
+    held = [{"label": labels.get(one["account"]) or one["account"]} for one in this["holds"] if one["account"]]
+    lines = [f"This Mac stops showing {main}’s deck and works on its own again."]
+    lines += _say_each(held, "{label} goes back to {main} first.", "{names} go back to {main} first.", main=main)
+    lines += _say_each(held, "If {main} can’t be reached, this Mac keeps {label} as its own account. It is still the "
+                       "only sign-in; {main} shows {label} as Sign In Again.", "If {main} can’t be reached, this Mac "
+                       "keeps {names} as its own accounts. They are still the only sign-ins; {main} shows them as Sign "
+                       "In Again.", main=main)
+    lines += ["Any sign-ins put away when you linked come back to this Mac.", "Nothing else is deleted."]
+    print("\n".join(lines), flush=True)
+    if not _yes(f"Unlink from {main}?"):
+        return _not_done()
+    try:
+        client.action("link-unlink")
+    except LinkRefused as exc:
+        if exc.code != "confirm_required":
+            raise
+        print(str(exc), file=sys.stderr)                # it can't reach the Main Mac
+        if not _yes("Unlink anyway?"):
+            return _not_done()
+        client.action("link-unlink", {"anyway": True})
+    print(f"Unlinking from {main}. run.py --link-status shows when it is done.")
+    return 0
 
 
 # ---- the app and the service ----
