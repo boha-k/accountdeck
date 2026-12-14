@@ -123,9 +123,17 @@ class SwapTests(RoleTestCase):
             said = [(at, *need.look(at, "work", can=can)) for at in range(start, end, 5)]
             return [at for at, ask, _ in said if ask], [at for at, _, tell in said if tell]
         self.assertEqual(looks(0, 125, True), ([0, 60, 120], []))
-        self.assertEqual(looks(125, 400, False), ([], [125]))            # blocked: said once
-        self.assertEqual(looks(400, 465, True), ([400, 460], []))
-        self.assertEqual(looks(1000, 1200, False), ([], [1120]))         # a new need: not in its first two minutes
+        self.assertEqual(looks(125, 400, False), ([], [125]))            # blocked: said once ...
+        self.assertEqual(looks(700, 900, False), ([], []))               # ... also when a job held auto-switch meanwhile
+        self.assertEqual(looks(900, 965, True), ([900, 960], []))
+        self.assertEqual(looks(3000, 3200, False), ([], [3120]))         # a new need: not in its first two minutes
+        # Each swap it asks for is refused 45 s later: it goes on asking, and the owner hears of it once all the same.
+        need = cli_auto.SwapNeed()
+        said = [(at, *need.look(at, "work", can=at % 105 == 0, trying=0 < at % 105 < 50), need.keeping(at))
+                for at in range(0, 400, 5)]
+        self.assertEqual([[at for at, *answers in said if answers[which]] for which in range(3)],
+                         [[0, 105, 210, 315], [155], list(range(155, 400, 5))])
+        self.assertFalse(need.keeping(440))                              # the account was left, or has room again
 
     def test_leave_is_there_only_when_no_account_of_this_mac_can_take_over(self):
         def leave(used, *others, history=None, **fields):

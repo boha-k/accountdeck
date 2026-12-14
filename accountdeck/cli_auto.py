@@ -55,8 +55,9 @@ MADE_WAY = "Cancelled so your terminals could change accounts. Nothing was chang
 REPAIRED_WAY = "Cancelled so your terminals could get their login back. Nothing was changed; start it again when you're ready."
 # A Linked Mac asks for a swap once a minute while it needs one. That none can be made is news only after SWAP_GRACE (a
 # Mac that has just woken reaches its Main Mac within seconds), and the need is over SWAP_LASTS after the last tick
-# that said so.
-SWAP_EVERY, SWAP_GRACE, SWAP_LASTS = 60.0, 120.0, 30.0
+# that said so. One that is back within SWAP_AGAIN is the same news: no account refills and runs out again that soon, it
+# was a job that held auto-switch.
+SWAP_EVERY, SWAP_GRACE, SWAP_LASTS, SWAP_AGAIN = 60.0, 120.0, 30.0, 900.0
 
 
 class SwapNeed:
@@ -72,12 +73,23 @@ class SwapNeed:
     def lasts(self, now):
         return self.seen is not None and 0 <= now - self.seen <= SWAP_LASTS
 
-    def look(self, now, account, *, can):
-        """(ask now, tell the owner now). `can`: the Main Mac is heard and has an account to give. Asked at most once a
-        minute, and at once when that can work again; told once, until the account is left or has room again."""
+    def keeping(self, now):
+        """Whether the link's notice `keeping` stands: from when the owner was told until the need is over. It stays while
+        the next try is under way, so that the list of what needs the owner does not change with each."""
+        return self.told and self.lasts(now)
+
+    def look(self, now, account, *, can, trying=False):
+        """(ask now, tell the owner now). `can`: the Main Mac is heard, has an account to give, and no swap came to nothing
+        within SWAP_EVERY. `trying`: one is under way, so there is nothing to ask or to tell, but the need goes on. Asked
+        at most once a minute, and at once when that can work again; told once, until the account is left or has room
+        again."""
         if account != self.account or not self.lasts(now):
-            self.account, self.since, self.can, self.told = account, now, can, False
-        again, self.can, self.seen = can and not self.can, can, now
+            known = account == self.account and self.seen is not None and 0 <= now - self.seen <= SWAP_AGAIN
+            self.account, self.since, self.can, self.told = account, now, can or trying, self.told and known
+        self.seen = now
+        if trying:
+            return False, False
+        again, self.can = can and not self.can, can
         ask = can and (again or self.asked is None or not 0 <= now - self.asked < SWAP_EVERY)
         if ask:
             self.asked = now
