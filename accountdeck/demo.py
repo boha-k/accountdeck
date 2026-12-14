@@ -418,11 +418,17 @@ class _DemoLink(LinkService):
 
     def __init__(self, engine, shared, me, records, theirs=None):
         super().__init__(engine)
+        self.ready = True                   # put in place after the engine's start: nothing waits for a keychain
         self.shared, self.me, self.theirs = shared, me, theirs
         self.records = records          # saved id -> the sign-in of an account that is on another Mac, for its return
         self.seen, self.views, self.last = None, {}, None
         shared.links.append(self)
         self.sync()
+
+    def recover(self):
+        """A demo keeps nothing in a keychain, and its world is always as the scenario says (§6.11 has nothing to put
+        right)."""
+        return True
 
     # ---- the link's tables ----
     def sync(self):

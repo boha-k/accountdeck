@@ -66,6 +66,10 @@ def ask_back_first(label):
     return f"Ask for {label} back first."
 
 
+# The start waits for the keychain (§6.11): the notice `keys_missing` with `waiting`, and every switch, save, renewal,
+# Add and move that is refused meanwhile.
+KEYCHAIN_WAIT = "AccountDeck is waiting for the keychain. Unlock it, or choose Allow when macOS asks."
+
 # ---- how the link is (§8.1) ----
 CARRIER = {"relay": "Linked through your relay", "folder": "Linked through a folder: updates can take a few minutes"}
 CONNECTION_LEVELS = {"copied": "critical", "off": "info", "removed": "warning", "keys_missing": "warning",
@@ -218,7 +222,7 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
     said = {"account": account, "provider": provider or LINK_PROVIDERS[0]}
     if kind == "keys_missing":
         level, actions = "bad" if args["waiting"] else "warn", ["open_macs"]
-        text = ("AccountDeck is waiting for the keychain. Unlock it, or choose Allow when macOS asks." if args["waiting"] else
+        text = (KEYCHAIN_WAIT if args["waiting"] else
                 f"{args['mac']}’s link keys are missing. Set up linking again. The accounts on {args['mac']} keep working.")
     elif kind == "copied":
         level, actions = "bad", ["use_here", "open_macs"]

@@ -82,6 +82,14 @@ RESTARTS_PER_HOUR = 3         # past this the service stays up as it is and says
 BRAKE_ALERT_EVERY = 86400.0
 WATCHDOG_FILE = "watchdog.json"
 BACKUP_EVERY = 86400.0        # the database's check and backup (wall clock: a Mac asleep at the time does it on waking)
+# What a switch, a save, a renewal, an Add or a move waits for while the link's start waits for the keychain (§6.11).
+STARTING_REFUSES = ("switch-plan", "switch", "cli-undo", "recover", "capture", "add", "finish-login", "refresh",
+                    "verify", "import-bundle")
+
+
+def uptime():
+    """Seconds that go on while the Mac sleeps, unlike time.monotonic(): the link's third clock (SPEC §6.11)."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
 CARE_RETRY, CARE_URGENT = 3600.0, 600.0     # ... again after a failure; after a tick phase saw a damaged database
 LOST_LOGIN = "This account's saved sign-in is missing or can't be read. Sign in again, or remove the account."
 STATUS_MIN = 1.0
@@ -157,16 +165,18 @@ class Engine:
 
     def __init__(self, paths, *, owner_lock=None, providers=None, procs=None, vault=None, status_sources=None,
                  timings=None, clock=time.time, start=True, inline=False, mode="live",
-                 real_time=time.time, real_monotonic=time.monotonic, update_fetch=None, antigravity=None):
+                 real_time=time.time, real_monotonic=time.monotonic, update_fetch=None, antigravity=None,
+                 real_uptime=uptime):
         """`owner_lock` is the machine-wide lock run.py took: None means this engine owns the
         sign-ins outright (tests, demo), an unheld lock means another AccountDeck 2 does. `clock`
         is the engine's time (the demo passes a virtual one); `real_time` and `real_monotonic`
-        only detect a resume from sleep and age cached observations. `update_fetch(url)` stands in for GitHub in
+        only detect a resume from sleep and age cached observations; `real_uptime` goes on while the Mac sleeps, and
+        the link measures how recent a note is by it (§6.11). `update_fetch(url)` stands in for GitHub in
         the update check (tests, the demo; updates.Updater, updates.stand_in). `antigravity` stands in for agy
         (providers.fake.FakeAntigravity in tests and the demo); it is not one of `providers`, which nothing
         automatic about Antigravity may reach (agy_accounts)."""
         self.paths, self.owner_lock, self.clock, self.mode = paths, owner_lock, clock, mode
-        self.real_time, self.real_monotonic, self.inline = real_time, real_monotonic, inline
+        self.real_time, self.real_monotonic, self.real_uptime, self.inline = real_time, real_monotonic, real_uptime, inline
         self.timings = timings or Timings()
         self.lock = threading.RLock()
         # Liveness (`health()`): ticks, failing tick phases and the last read per provider.
@@ -221,22 +231,10 @@ class Engine:
         self.cli = CLIAccounts(self, self.providers["claude_cli"])
         self.agy = AgyService(self, antigravity or Antigravity(paths, procs=self.procs))
         self.resets = Resets(self)           # limit resets: the count, Claude's resets read, plans and the use
-        # Linked Macs (link/service.py); standalone until linking is set up. Made before the steps below, which settle
-        # saved sign-ins, so that the link's own recovery can come first.
+        # Linked Macs (link/service.py); standalone until linking is set up. Its recovery comes before every step of
+        # the start that settles, adopts, rescues, restores or senses an account (`_finish_start`, SPEC §6.11).
         self.link = LinkService(self)
-        self._restored = self._reconcile_restored()
-        if self.owns_login and not self.cli.adapter.readonly_reason:
-            self.cli.adopt_stashes()
-            self.cli.restore_enrollment()
-        if self.owns_login:
-            self.store.cap_pauses(RETRY_AFTER_CAP + RATE_LIMIT_MARGIN)
-            self.accounts.settle_renewals()
-            self.accounts.rescue_sign_ins()
-            try:
-                self.agy.recover_at_start()
-            except Exception as exc:     # Claude's and Codex's accounts must still start
-                diagnostics.log_exception("agy.recover_failed", exc)
-        self.recovery = self._scan_recovery()
+        self._restored, self.started = None, False
         self.alert_engine = alerts.AlertEngine(started=clock())
         self.watch = LimitWatch(self)        # limit errors in Claude Code's transcripts (cli_watch)
         self.updates = updates.Updater(self, fetch=update_fetch)     # its own thread, never the tick (updates.py)
@@ -250,11 +248,51 @@ class Engine:
         self.woke_at = None                  # the engine's time when the Mac last woke from sleep (`_check_resume`)
         self._previous_state, self._alerts_rev, self._invalid_logged = None, None, False
         self.tray_handle = None              # the menu bar item while it shows (run.py, update_settings)
-        self.sense_active()
-        self._restore_login()
-        self._counts = self._count_accounts(self.store.accounts())
+        self._try_start()
         if start:
             self.start()
+
+    def _try_start(self):
+        """The link's recovery, then the engine's own steps. While the keychain can't be read the link answers False:
+        readings stay held, `STARTING_REFUSES` waits, and each tick asks again."""
+        if not self.started and self.link.recover():
+            self._finish_start()
+
+    def _finish_start(self):
+        """The steps of a start that settle, adopt, rescue, restore or sense an account (SPEC §6.11): after the link's
+        recovery has put the rows right (LinkService.recover), at once or at the tick that finds the keychain open."""
+        self._restored = self._reconcile_restored()
+        if self.owns_login and not self.cli.adapter.readonly_reason:
+            self.cli.adopt_stashes()
+            self.cli.restore_enrollment()
+        if self.owns_login:
+            self.store.cap_pauses(RETRY_AFTER_CAP + RATE_LIMIT_MARGIN)
+            self.accounts.settle_renewals()
+            self.accounts.rescue_sign_ins()
+            try:
+                self.agy.recover_at_start()
+            except Exception as exc:     # Claude's and Codex's accounts must still start
+                diagnostics.log_exception("agy.recover_failed", exc)
+        self.recovery = self._scan_recovery()
+        self.sense_active()
+        if self.link.told is not None and self.owns_login:
+            self._repair_codex()
+        self._restore_login()
+        self._counts = self._count_accounts(self.store.accounts())
+        self.started = True
+        self.bump()
+
+    def _repair_codex(self):
+        """After the link put a data folder right (Moves.restore): a Codex account that asks for a sign-in because the
+        one saved for it was older than its last change of hands (`old`, §6.11) is repaired at once when Codex is signed
+        in to it here, as Claude Code's is by `mirror()`. Only that account: no other login is saved by this."""
+        row = self.store.find("codex", self.active_identity.get("codex"))
+        if row is None or is_frozen(row) or self.vault.path(row["id"]).exists():
+            return
+        try:
+            self.accounts.capture("codex")
+        except DeckError as exc:
+            diagnostics.log("link.codex_repair_failed", lvl="warning", code=exc.code)
 
     def _default_sources(self):
         """The real status pages, only where the network is allowed at all."""
@@ -263,13 +301,14 @@ class Engine:
         return {"claude": StatuspageSummary(clock=self.clock), "codex": StatuspageStatus(clock=self.clock)}
 
     def start(self):
-        """Starts the `ad2-sched` thread (once)."""
+        """Starts the `ad2-sched` thread (once), and the link's own (`ad2-link`, when this Mac is linked)."""
         with self.lock:
             if self.thread is None and not self._stopped:
                 self.thread = threading.Thread(target=self._loop, name="ad2-sched", daemon=True)
                 self.thread.start()
                 self.watch.start()
                 self.updates.start()
+                self.link.start()
 
     # ---- what switch code and the server read ----
     @property
@@ -358,7 +397,7 @@ class Engine:
 
     @recovery.setter
     def recovery(self, keys):
-        apps, held, unknown, cuts = set(), set(), bool(self.unreadable), []
+        apps, held, unknown, cuts, kept = set(), set(), bool(self.unreadable), [], []
         if unknown:                    # whose it is cannot be told: it holds every app's switches and every login
             apps.update(self.providers)
         for key in keys:
@@ -367,7 +406,11 @@ class Engine:
             except DeckError:          # likewise
                 apps.update(self.providers)
                 unknown = True
+                kept.append(key)
                 continue
+            if doc.get("link_move"):    # a move's transaction: the link settles it (Moves.recover, §6.11), not Recover
+                continue
+            kept.append(key)
             app = doc.get("provider") or "claude"         # Claude Desktop's oldest records name no provider
             apps.add(app)
             left, opened = doc.get("outgoing_id"), doc.get("target_id")
@@ -381,7 +424,7 @@ class Engine:
                 held.update(back)
                 left = left or next(iter(back), None)
             cuts.append((app, left, opened))
-        self._recovery = (list(keys), frozenset(apps), frozenset(held), unknown, tuple(cuts))     # one swap: readers see one scan
+        self._recovery = (kept, frozenset(apps), frozenset(held), unknown, tuple(cuts))     # one swap: readers see one scan
 
     def _cut_short(self, rows):
         """The state's `recovery`: how many switches were cut short, and of the one Recover speaks of first the app, the
@@ -635,15 +678,19 @@ class Engine:
         self._tick_assertions = []
         phase = self._phase
         phase("resume", self._check_resume, now)
+        phase("start", self._try_start)                 # the keychain was locked at the start (§6.11)
+        started = self.started
         phase("observe", self._observe, fresh=True)
-        phase("recover", switch_cli.auto_recover, self)
+        if started:
+            phase("recover", switch_cli.auto_recover, self)
         # A job waiting for sessions touches no terminal login, so the terminals stay in view (and a sign-in lands).
-        if not self.runner.busy or self.runner.yields():
+        if started and (not self.runner.busy or self.runner.yields()):
             phase("sense", self.sense_active, only="claude_cli" if self.runner.busy else None)
             # A stuck enrollment must not stop every account's reads.
             phase("enrollment", self.cli.poll_enrollment, event="cli.enrollment_failed")
             phase("agy_enrollment", self.agy.poll_enrollment, event="agy.enrollment_failed")
-        phase("link", lambda: self.link.tick(now, self._observe()))      # its sessions and who is signed in are known now
+        if started:
+            phase("link", lambda: self.link.tick(now, self._observe()))  # its sessions and who is signed in are known now
         phase("status", self._poll_status, now)
         phase("watch", self.watch.tick)      # before `schedule`: the read a limit error asks for starts in this tick
         phase("schedule", self._schedule, now)
@@ -653,10 +700,12 @@ class Engine:
         phase("verifiers", self._tick_verifiers, now)
         # Before auto-switch: with every terminal account out, a limit reset comes first (the setting `auto_reset`),
         # and auto-switch then waits for the reading that shows the room.
-        phase("autoreset", reset_auto.tick, self)
-        phase("autoswitch", cli_auto.tick, self)
+        if started:
+            phase("autoreset", reset_auto.tick, self)
+            phase("autoswitch", cli_auto.tick, self)
         phase("tidy", self._tidy, now)
-        phase("convert", self._convert_deferred, now)
+        if started:
+            phase("convert", self._convert_deferred, now)
         if now - self._last_heartbeat >= HEARTBEAT:
             self._last_heartbeat = now
             self.bump()
@@ -763,6 +812,7 @@ class Engine:
         # sleep, and usage went on under it). The burn-rate forecast forgets the readings from before (cli_auto).
         if (wall - self._wall) - (mono - self._mono) > WATCHDOG_GAP:
             self.woke_at = now
+            self.link.woke()                 # the old connection may be dead: the link opens a new one (§4.10)
         self._wall, self._mono = wall, mono
         if jumped:
             self._read_baseline = self.real_monotonic()
@@ -1266,6 +1316,8 @@ class Engine:
         if name not in contract.ACTIONS or not isinstance(body, dict):
             raise DeckError("That action is not available.", "invalid")
         where = self.link.route(name, body)
+        if not self.started and where == "local" and name in STARTING_REFUSES:
+            raise DeckError(words.KEYCHAIN_WAIT, "busy")
         if where == "remote":
             return self.link.remote(name, {key: value for key, value in body.items() if key not in ("action", "mac")},
                                     query=name in protocol.QUERIES)
@@ -1719,16 +1771,18 @@ class Engine:
         note = self.store.setting(RESTORED)
         if not isinstance(note, dict):
             return None
-        back, lost, checked = int(note.get("back") or 0), 0, True
+        if note.get("believed") is False:      # the link's stamp says the folder was put back by hand (§6.11, N62)
+            diagnostics.log("db.restore_not_believed", lvl="warning", why=note.get("why"), backup_at=note.get("backup_at"))
+            self.store.set_setting(RESTORED, None)
+            return None
+        back, lost, checked = int(note.get("back") or 0), 0, note.get("readopted", True) is not False
         try:
-            known = {row["id"] for row in self.store.accounts()}
-            for key in sorted(self.vault.account_keys() - known):
-                back += self._readopt(key)
-            for row in self.store.accounts():
-                if not is_frozen(row):
-                    lost += self._follow_record(row)
-            agy_back, agy_lost = self.agy.reconcile_restored()      # Antigravity's own table and records
-            back, lost = back + agy_back, lost + agy_lost
+            if checked:                         # the rows came back first (`readopt_restored`), or the next start tries
+                for row in self.store.accounts():
+                    if not is_frozen(row):
+                        lost += self._follow_record(row)
+                agy_back, agy_lost = self.agy.reconcile_restored()      # Antigravity's own table and records
+                back, lost = back + agy_back, lost + agy_lost
         except (DeckError, OSError) as exc:
             diagnostics.log_exception("db.restore_unchecked", exc)
             checked = False
@@ -1738,8 +1792,38 @@ class Engine:
                         lost=lost, checked=checked)
         return note
 
+    def readopt_restored(self, *, believed=True):
+        """The first half of `_reconcile_restored`, which LinkService.recover runs before it asks the keychain (SPEC
+        §6.11): a row for each saved sign-in whose row a restore of AccountDeck's own database lost, so that the ledger
+        item finds it. `believed`: the note is taken for what it says only when the link's stamp agrees (§0A A19, A23);
+        otherwise the data folder counts as one put back by hand, and the link's restore puts it right. The ids of the
+        rows it gave back; KeychainError when the vault can't be read now, and then the link waits (each tick asks
+        again). Anything else that stops it is logged, and as in 2.3 the next start tries again."""
+        note = self.store.setting(RESTORED)
+        if not isinstance(note, dict) or note.get("readopted"):
+            return set()
+        back, done = set(), True
+        try:
+            if believed:
+                known = {row["id"] for row in self.store.accounts()}
+                for key in sorted(self.vault.account_keys() - known):
+                    if self._readopt(key):
+                        back.add(key)
+        except KeychainError:
+            done = False
+            raise
+        except (DeckError, OSError) as exc:
+            diagnostics.log_exception("db.restore_unchecked", exc)
+            done = False
+        finally:                                # what came back is counted, also when it stopped half-way
+            self.store.set_setting(RESTORED, {**note, "back": int(note.get("back") or 0) + len(back), "readopted": done,
+                                              "believed": bool(believed)})
+        return back
+
     def _readopt(self, key):
-        """A row for the account record `key`, which has none: 1 when it got one. Read offline, without a provider."""
+        """A row for the account record `key`, which has none: 1 when it got one. Read offline, without a provider.
+        The very sign-in that a move is bringing here gets its row frozen ("moved"): R5 was cut short after it had
+        written the record, and the offer that comes again has to find a frozen row (§6.11, §0A A14)."""
         try:
             record = self.vault.get(key)
         except KeychainError:
@@ -1758,6 +1842,8 @@ class Engine:
                 return 0
             self.store.remove(other["id"])      # removed and added again since the backup: this record is the account
         self.store.adopt_account(key, *account)
+        if self.link.moves.arriving(account[0], record):
+            self.store.update(key, owner="moved")
         return 1
 
     def _follow_record(self, row):
@@ -1808,6 +1894,10 @@ class Engine:
         self._wake.set()
         self.watch.stop()
         self.updates.stop()
+        try:
+            self.link.stop()
+        except Exception as exc:     # what the link can't end must not keep the rest from ending
+            diagnostics.log_exception("link.stop_failed", exc)
         if self.tray_handle is not None:
             try:
                 self.tray_handle.stop()

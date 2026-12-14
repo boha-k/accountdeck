@@ -2,14 +2,19 @@
 Mac's view and asks it, refuses with the spec's sentence what belongs elsewhere, and every link action answers in its
 documented shape, with plans that are good once and for 300 s."""
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
 from accountdeck import alerts, contract, demo, fixtures
-from accountdeck.core import DeckError
-from accountdeck.link import protocol
+from accountdeck.core import RESTORED, DeckError, is_frozen
+from accountdeck.link import moves, protocol, service, words
+from accountdeck.link.keyring import NewerItem, Standing
 from accountdeck.link.service import HERE_ONLY, LINK_ACTIONS, SIGN_IN
+from accountdeck.platform.keychain import KeychainError
 
 
 class DemoCase(unittest.TestCase):
@@ -337,6 +342,172 @@ class BroughtAloneTests(SyntheticTestCase):
                           "Another Mac added other@example.test."])
         engine.update_settings({"link_accept_new": False})
         self.assertIs(engine.snapshot()["link"]["accept_new"], False)
+
+
+class Ring:
+    """Keyring as LinkService.recover asks it, for a start (§6.11): `check` answers `standing`, or raises `error`, and
+    every write is written down."""
+
+    def __init__(self, standing=None, error=None):
+        self.standing, self.error, self.writes = standing or Standing("none", "none"), error, []
+        self.keychain, self.account = None, "test"
+
+    def check(self, store, epoch_of=None):
+        if self.error is not None:
+            raise self.error
+        return self.standing
+
+    def load(self):
+        return self.standing.doc
+
+    def load_ledger(self):
+        return self.standing.ledger
+
+    def record(self, store):
+        self.writes.append("record")
+
+    def delete(self):
+        self.writes.append("delete")
+
+    def save(self, doc):
+        self.writes.append("save")
+
+    def reserve(self, store, top):
+        self.writes.append("reserve")
+
+    def settled(self, store):
+        return True
+
+
+class StartTests(SyntheticTestCase):
+    """The link's part of a start (§6.11): `recover` before the engine's own steps, which wait while the keychain can't
+    be read; a Mac that was never linked starts as 2.3.0 did."""
+
+    def start(self, ring=None, **kwargs):
+        with mock.patch.object(service, "Keyring", lambda _folder, **_options: ring or Ring()):
+            return self.make_engine(**kwargs)
+
+    def test_a_mac_that_was_never_linked_starts_as_before(self):
+        """2.3.0: no thread, no carrier, no keychain item. With the keyring of safe mode, which may read no keychain
+        (only a test's), and with one that finds neither item."""
+        for ring in (None, Ring()):
+            with self.subTest(ring=ring):
+                engine = self.make_engine() if ring is None else self.start(ring)
+                link = engine.link
+                self.assertTrue(engine.started and link.ready)
+                self.assertEqual((link.role, link.carrier, link.copied, link.newer, link.keys_missing, engine.holds),
+                                 ("standalone", None, False, False, False, set()))
+                link.start()
+                engine.tick()
+                self.assertEqual([thread.name for thread in threading.enumerate() if thread.name.startswith("ad2-link")],
+                                 [])
+                self.assertEqual(ring.writes if ring else [], [])
+                state = engine.snapshot()                    # safe mode: an invalid state raises AssertionError
+                self.assertEqual((state["link"]["role"], state["link"]["connection"]["state"]), ("standalone", "off"))
+                engine.stop()
+
+    def test_a_locked_keychain_holds_the_start_until_it_opens(self):
+        """An item that can't be read: the engine's steps wait, readings are held, and every switch, save, renewal,
+        Add and move is refused as busy, each tick asking again. The page still has its state."""
+        ring = Ring(error=KeychainError("The keychain is locked.", "locked"))
+        with mock.patch.object(service.keychain, "attributes", return_value=b"an item") as attributes:
+            engine = self.start(ring)
+        attributes.assert_called()
+        self.assertFalse(engine.started or engine.link.ready)
+        self.assertIn("link", engine.holds)
+        for action, body in (("switch", {"provider": "claude_cli", "id": "acc_x"}), ("capture", {"provider": "claude_cli"}),
+                             ("refresh", {"id": "acc_x"}), ("add", {"provider": "codex"}),
+                             ("link-borrow", {"provider": "claude_cli"}), ("link-accept", {"provider": "codex", "ids": []})):
+            with self.assertRaises(DeckError) as refused:
+                engine.action(action, body)
+            self.assertEqual((refused.exception.code, str(refused.exception)), ("busy", words.KEYCHAIN_WAIT), action)
+        engine.snapshot()
+        engine.tick()                                       # still locked
+        self.assertFalse(engine.started)
+        ring.error = None                                   # unlocked: the next tick goes on
+        engine.tick()
+        self.assertTrue(engine.started and engine.link.ready)
+        self.assertNotIn("link", engine.holds)
+        self.assertEqual(ring.writes, [])
+
+    def test_a_locked_keychain_without_an_item_holds_nothing_up(self):
+        ring = Ring(error=KeychainError("The keychain is locked.", "locked"))
+        with mock.patch.object(service.keychain, "attributes", return_value=None):
+            engine = self.start(ring)
+        self.assertTrue(engine.started)
+        self.assertEqual((engine.link.role, engine.holds), ("standalone", set()))
+
+    def test_an_item_of_a_newer_accountdeck_is_left_alone(self):
+        """The accounts work as the database says, no note is sent and nothing is written over (§6.11)."""
+        ring = Ring(error=NewerItem())
+        with mock.patch.object(moves.Moves, "recover") as recover:
+            engine = self.start(ring)
+        recover.assert_not_called()
+        self.assertTrue(engine.started and engine.link.newer)
+        self.assertEqual((engine.link.role, engine.link.carrier, ring.writes), ("standalone", None, []))
+
+    def test_a_copied_mac_freezes_what_came_along_and_runs_without_its_link(self):
+        standing = Standing("copied", "none")
+        with mock.patch.object(moves.Moves, "freeze_copy", create=True) as freeze:
+            engine = self.start(Ring(standing))
+        freeze.assert_called_once_with(standing)
+        self.assertTrue(engine.started and engine.link.copied)
+        self.assertEqual(engine.link.role, "standalone")
+
+    def test_what_a_restore_of_the_database_lost_comes_back_first(self):
+        """The rows of accounts added since the backup come back before the ledger item is asked (`_readopt`). One the
+        item says waits for the owner waits again, brought by "another Mac" (§3.4, §0A A21); the very sign-in of a
+        `link-in` comes back frozen (§0A A14)."""
+        engine = self.make_engine()
+        waits = self.save_terminal(engine, *terminal_login(new_uuid(), "waits@example.test", token="waits"))
+        moving = self.save_terminal(engine, *terminal_login(new_uuid(), "moving@example.test", token="moving"))
+        rows = {key: engine.store.account(key) for key in (waits, moving)}
+        for key in rows:
+            engine.store.remove(key)                        # the backup is older than these two: the vault keeps them
+        engine.store.set_setting(RESTORED, {"why": "test", "at": engine.clock(), "backup_at": engine.clock() - 600})
+        engine.stop()
+        ref = protocol.account_ref("claude_cli", rows[waits]["identity"])
+        ledger = SimpleNamespace(held={ref: SimpleNamespace(waits=True)})
+
+        def arriving(_moves, provider, record):
+            return record.get("identity") == rows[moving]["identity"]
+        with mock.patch.object(moves.Moves, "arriving", arriving):
+            engine = self.start(Ring(Standing("none", "none", None, ledger)))
+        back = {key: engine.store.account(key) for key in rows}
+        self.assertEqual(back[waits]["flags"]["brought"], {"mac": None, "name": None, "at": back[waits]["flags"]["brought"]["at"],
+                                                           "accepted": None})
+        self.assertFalse(is_frozen(back[waits]))
+        self.assertEqual(back[moving]["owner"], "moved")
+        self.assertNotIn("brought", back[moving]["flags"])
+        self.assertEqual(engine.link.waiting("claude_cli"), {rows[waits]["identity"]})
+        self.assertEqual(engine._restored["back"], 2)
+        self.assertEqual(engine.snapshot()["link"]["role"], "standalone")
+
+    def test_a_moves_transaction_is_the_links_to_settle(self):
+        """The engine's recovery scan leaves out a transaction that carries `link_move` (§6.11): Recover never sees it,
+        whoever scans (Claude Desktop's check sets the list too)."""
+        engine = self.make_engine()
+        engine.vault.put("transaction-" + "cd" * 16, {"status": "prepared", "link_move": "ab" * 16,
+                                                     "provider": "claude_cli"})
+        engine.recovery = engine._scan_recovery()
+        self.assertEqual((engine.recovery, engine.recovering("claude_cli")), ([], False))
+        engine.vault.put("transaction-" + "ef" * 16, {"status": "prepared", "provider": "codex"})
+        engine.recovery = engine._scan_recovery()
+        self.assertEqual((engine.recovery, engine.recovering("claude_cli")), (["transaction-" + "ef" * 16], False))
+        self.assertTrue(engine.recovering("codex"))
+
+    def test_a_wake_tells_the_link(self):
+        """A sleep the two clocks show (`_check_resume`) opens a new connection (§4.10)."""
+        wall, awake = [1000.0], [50.0]
+        engine = self.make_engine(real_time=lambda: wall[0], real_monotonic=lambda: awake[0], real_uptime=lambda: wall[0])
+        with mock.patch.object(engine.link, "woke") as woke:
+            wall[0] += 5
+            awake[0] += 5
+            engine.tick()
+            woke.assert_not_called()
+            wall[0] += 3600                                 # asleep for an hour
+            engine.tick()
+            woke.assert_called_once_with()
 
 
 if __name__ == "__main__":

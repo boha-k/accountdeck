@@ -14,21 +14,31 @@ before enrich on a Linked Mac, and `deck.main_raw` for the Main Mac's view there
 """
 from __future__ import annotations
 
+import os
 import socket
 import subprocess
 import threading
 
-from .. import diagnostics
-from ..config import LOCAL_SETTINGS, safe_mode
+from .. import core, diagnostics
+from ..config import LOCAL_SETTINGS, SafetyViolation, safe_mode
 from ..core import DeckError, is_frozen
-from ..platform import idle
-from . import protocol, words
+from ..platform import idle, keychain
+from ..platform.keychain import KeychainError
+from . import keyring as keyring_module, protocol, words
+from .keyring import Keyring, NewerItem, NoteCounter, came_along
+from .moves import Moves
+from .pairing import Pairing
 from .store import LinkStore
 
 # The per-account fields of §8.2 on a standalone Mac, and for the per-Mac apps (Claude Desktop) on any Mac.
 ACCOUNT_DEFAULTS = {"place": None, "in_use_on": None, "place_text": None, "remote": False, "returns_at": None,
                     "returns_text": None, "kept": False, "recalled": False, "link_actions": [], "lend_block": None,
                     "brought": None}
+# What waits while the start waits for the keychain (§6.11): every move, and what makes a Mac's link. The rest of the
+# `link-*` actions only show or end something, and say themselves what is in their way.
+WAITS_FOR_THE_KEYCHAIN = ("link-setup", "link-join", "link-invite", "link-confirm", "link-recall", "link-remove",
+                          "link-stop", "link-lend-again", "link-merge", "link-borrow", "link-give-back", "link-keep",
+                          "link-unlink", "link-forget", "link-copy-use", "link-accept")
 # An account that a delivery from a Linked Mac made where there was no row is marked in its row's flags (§3.1, §0A A18
 # point 1, A21, A23): {"mac": that Mac's id, or null when nothing names it any more, "name": its name then, "at",
 # "accepted": when the owner accepted it, or null}. Moves writes it at R5; the mark stays with the row, also after the
@@ -106,10 +116,25 @@ class LinkService:
         self.engine = engine
         self.store = LinkStore(engine.store)
         self.role = "standalone"
-        # The parts: keyring.Keyring, pairing.Pairing and moves.Moves, which P4 makes here, and the carrier.Carrier in
-        # use, None while this Mac is neither linked nor joining (`connect` sets it).
-        self.keyring = self.pairing = self.moves = self.carrier = None
         self._name, self._name_lock = None, threading.Lock()
+        # The parts: the keychain's two items and the note counter over them, pairing and the moves, and the
+        # carrier.Carrier in use, None while this Mac is neither linked nor joining (`connect` sets it). Made here, and
+        # none of them asks the keychain before `recover`.
+        self.keyring = Keyring(engine.paths.data_dir)
+        self.counter = NoteCounter(self.keyring, self.store)
+        self.carrier = None
+        self.pairing = Pairing(self)
+        self.moves = Moves(self)
+        # How the start went (§6.11). `ready`: `recover` is through. `copied`: the folder is another Mac's, and nothing
+        # of its link runs here. `newer`: a newer AccountDeck wrote the items. `keys_missing`: the link's secrets are
+        # gone. `locked`: the KeychainError the start waits on, None when it waits on nothing.
+        self.ready = self.copied = self.newer = self.keys_missing = False
+        self.locked = None
+        self.told = None                    # what a restore put right (Moves.restore), for its words
+        self._readopted = None              # the rows Engine.readopt_restored gave back at this start
+        self._doc = None                    # the secrets item, once the start has read it
+        self.hello = os.urandom(16).hex()   # this start's, in every ctl; in memory only (§6.11)
+        self.unsent = True                  # a ctl is due to every peer
 
     def name(self):
         """This Mac's display name: the one its owner gave it (link_meta's `name`), else its own, read once."""
@@ -122,8 +147,114 @@ class LinkService:
     def recover(self):
         """The link's part of a start (§6.11): what Keyring.check found is put right, then the moves left open. False
         while the keychain can't be read: the engine's own steps (Engine._finish_start) wait, and each tick asks again.
-        Standalone, with no link before this one: True."""
+        Standalone, with no link before this one: True. Called again after True it answers True and does nothing.
+
+        In safe mode with no keychain of a test (the login keychain is refused there) nothing can be read and nothing
+        was ever written: this is a Mac without a link, as in 2.3."""
+        if self.ready:
+            return True
+        try:
+            if self._readopted is None:        # first, so that the ledger item finds those rows (§6.11)
+                self._readopted = self.engine.readopt_restored(believed=self._believes_restore())
+            standing = self.keyring.check(self.store, self.moves.epoch_of)
+            self._recover(standing)
+        except SafetyViolation:
+            self.role = "standalone"
+        except NewerItem:                       # never written over: the accounts work, and no note is sent
+            diagnostics.log("link.newer_item", lvl="error")
+            self.newer, self.role = True, self.store.role()
+        except KeychainError as exc:
+            if not self._may_go_on():
+                return self._wait(exc)
+            self.role = "standalone"            # no item: nothing of a link is in this keychain (§6.11)
+        held, self.ready, self.locked = self.locked is not None, True, None
+        if held:
+            self.engine.release_readings("link")
         return True
+
+    def _recover(self, standing):
+        """What `recover` does with Keyring.check's answer (§6.11's table). The order is the spec's: a copied Mac first,
+        then a folder put back, a start that finishes leaving, a ledger item behind the database; the open moves last."""
+        if standing.keys == "copied":           # F1 and F2: then a Mac without a link
+            self._moves_step("freeze_copy", standing)
+            self.copied, self.role = True, "standalone"
+            return
+        if standing.data == "restored":        # whatever its `status` says: a folder put back is put right first
+            self.told = self._moves_step("restore", standing)
+        elif standing.data == "ahead":
+            self.keyring.record(self.store)
+        meta = self.store.all_meta()
+        if standing.keys == "none" and standing.data == "none" and standing.doc is not None:
+            self.keyring.delete()               # a set-up, a join or an ending cut short; the ledger item stays
+        self._brought_again(standing)
+        self.role = self.store.role()
+        self.keys_missing = standing.keys == "missing"
+        if meta.get("status") == "leaving" and self.role != "standalone":
+            copied = meta.get("copied")
+            if not isinstance(copied, dict) or copied.get("decided"):      # X2 would end the other Mac's link (§6.11)
+                self._moves_step("finish_leaving")
+            self.role = self.store.role()
+        elif self.role != "standalone":
+            if standing.data != "restored" and "copied" not in meta and any(
+                    came_along(row) for row in self.engine.store.accounts()):
+                self._moves_step("copy_gone")   # J3, cut short after the ledger item (§6.11)
+            self.moves.recover()
+        self._doc = standing.doc if standing.keys == "ok" else None
+
+    def _moves_step(self, name, *args):
+        """One of Moves' steps of a start. One that the moves engineer hasn't built yet is logged and left out, so that
+        the start goes on as far as it can (and says so in the log)."""
+        step = getattr(self.moves, name, None)
+        try:
+            if step is None:
+                raise NotImplementedError(name)
+            return step(*args)
+        except NotImplementedError:
+            diagnostics.log("link.recover_skipped", lvl="error", step=name)
+            return None
+
+    def _believes_restore(self):
+        """Whether `db_restored` is believed (§6.11, N62, §0A A19, A23): only when the number in `link-sync` is the
+        ledger item's. Before the keyring can tell (Keyring.stamped), and on a Mac that never had a link: yes."""
+        stamped = getattr(self.keyring, "stamped", None)
+        if stamped is None:
+            return True
+        try:
+            return self.keyring.load_ledger() is None or bool(stamped())
+        except SafetyViolation:
+            return True
+
+    def _brought_again(self, standing):
+        """Rows that `readopt_restored` gave back wait for the owner again when the ledger item says so (the sixth
+        element of `held`, §3.4): as brought by another Mac, which nothing here names any more (§0A A21)."""
+        held = standing.ledger.held if standing.ledger is not None else {}
+        now = self.engine.clock()
+        for key in sorted(self._readopted or ()):
+            row = self.engine.store.account(key)
+            mark = held.get(protocol.account_ref(row["provider"], row["identity"])) if row is not None else None
+            if mark is not None and getattr(mark, "waits", False) and not _waits((row["flags"] or {}).get(BROUGHT_FLAG)):
+                self.engine.store.update(key, flags={**(row["flags"] or {}), BROUGHT_FLAG: {
+                    "mac": None, "name": None, "at": now, "accepted": None}})
+
+    def _may_go_on(self):
+        """A locked keychain still says whether an item is there (§6.11). None of the two, and nothing in the database
+        of a link or of a copy: there is nothing to wait for."""
+        if self.store.role() != "standalone" or "copied" in self.store.all_meta():
+            return False
+        try:
+            return not any(keychain.attributes(service, self.keyring.account, keychain=self.keyring.keychain)
+                           for service in (keyring_module.SERVICE, keyring_module.LEDGER_SERVICE))
+        except (DeckError, OSError):
+            return False
+
+    def _wait(self, exc):
+        """The start waits for the keychain: readings are held, every switch, save, renewal, Add and move is refused as
+        `busy` (Engine.action, `action`), and each tick asks again (§6.11). Logged once."""
+        if self.locked is None:
+            diagnostics.log("link.keychain_waits", lvl="warning", reason=getattr(exc, "reason", None))
+            self.engine.hold_readings("link")
+        self.locked = exc
+        return False
 
     def start(self):
         """Starts the link's threads (`ad2-link` for the carrier, `ad2-link-act` for remote actions) when this Mac is
@@ -131,11 +262,19 @@ class LinkService:
 
     def stop(self):
         """Stops the link's threads; returns once they have ended. Standalone: nothing to stop."""
+        carrier, self.carrier = self.carrier, None
+        if carrier is not None:
+            carrier.close()
 
     def tick(self, now, machine):
         """Once per engine tick: the moves' idle counting and automatic returns (Moves.tick), the merge's next step
-        (merge.step), a changed deck. `machine` is the tick's ProcessSet (sessions decide "in use", §6.10).
-        Standalone: nothing."""
+        (merge.step), a changed deck. `machine` is the tick's ProcessSet (sessions decide "in use", §6.10). A Mac
+        without a link has nothing to do, unless a copy is waiting for its owner or a login waits to go back into its
+        app after a link's end (§6.11, F3, C5). Nothing before `recover` is through, nor while an item is newer."""
+        if not self.ready or self.newer:
+            return
+        if self.copied or self.role != "standalone" or self.store.all_meta().get("resume"):
+            self.moves.tick(now, machine)
 
     def woke(self):
         """The Mac woke from sleep. The old connection may be dead and could need 35 s to notice, so the carrier is
@@ -319,6 +458,8 @@ class LinkService:
             raise DeckError(OTHER_OWNER, "read_only")
         if body.get("via") is not None:     # done only by someone at this Mac (`serve` never brings one here)
             raise DeckError(words.do_this_on(self.name()), "unsupported")
+        if not self.ready and name in WAITS_FOR_THE_KEYCHAIN:
+            raise DeckError(words.KEYCHAIN_WAIT, "busy")
         roles = LINK_ACTIONS.get(name, protocol.ROLES)
         if self.role not in roles:
             raise DeckError(words.do_this_on(self.main_name()) if self.role == "linked" and "main" in roles else
@@ -367,13 +508,14 @@ class LinkService:
         """This Mac's crypto.Identity, asked of the keyring (`keyring.load().identity`) each time, because a set-up and
         a join make new keys; None before the first one. It answers during a join already, so it is no sign of a link:
         `store.role()` is. KeychainError when the keychain cannot be read."""
-        raise NotImplementedError("LinkService.identity: P4")
+        doc = self.keyring.load()
+        return doc.identity if doc is not None else None
 
     def next_seq(self):
         """The next number of this Mac's one note counter (§4.3); every note it seals takes one, whoever seals it. A
         new block is reserved first when the counter passes the last one: in the keychain item, then
         LinkStore.raise_seq_block."""
-        raise NotImplementedError("LinkService.next_seq: P4")
+        return self.counter.next()
 
     def open_carrier(self, settings, *, group, member, token):
         """The carrier.Carrier for `settings` (link_meta's `carrier`: {"kind": "relay", "url"} or {"kind": "folder",
@@ -392,8 +534,16 @@ class LinkService:
         """The keychain's half of a durable step, after its commit and before any note tells of it (§3.4, §6.1). A step
         of Moves has raised `ledger` in its own transaction (LinkStore.bump_ledger); pairing's have not, so it is raised
         here first when `Keyring.settled(store)` says that the two agree. Then `Keyring.record(store)`, whose
-        KeychainError goes to the caller. While `settled` is False no note leaves this Mac."""
-        raise NotImplementedError("LinkService.raise_ledger: P4")
+        KeychainError goes to the caller. While `settled` is False no note leaves this Mac. Then the disk keeps it all
+        (`barrier`), and `link-sync` has the database's number (§0A A19)."""
+        if self.keyring.settled(self.store):
+            self.store.bump_ledger()
+        self.keyring.record(self.store)
+        self.barrier()
+
+    def barrier(self):
+        """The disk has everything before a note tells of it (§6.1): core.full_sync on the data folder."""
+        core.full_sync(self.engine.paths.data_dir)
 
     def send_soon(self):
         """This Mac's ctl changed (a move, an answer, a request, a Mac added): the link thread builds and sends every
