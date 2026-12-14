@@ -2714,3 +2714,71 @@ class AdoptTests(EpochTestCase):
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop",
                                             meanwhile=(False,)), 3)
+
+
+class CodexByHandTests(EpochTestCase):
+    """§7.4 for Codex, which has no mirror(): the tick saves a login made by hand on a Linked Mac, and hands one of an
+    account whose row is frozen to `Moves.adopt`, on either Mac."""
+
+    def test_a_codex_login_typed_by_hand_is_saved_and_adopted(self):
+        """On a Linked Mac; while its plan waits for the owner it is saved and joins the plan instead."""
+        for state in (None, "waiting"):
+            with self.subTest(state=state):
+                rig, main, laptop, work = self.two_macs("codex")
+                if state is not None:
+                    laptop.link.store.set_meta(merge={"state": state, "outcomes": {}})
+                lam = laptop.type_login("codex", LAMBDA)
+                laptop.tick()
+                laptop.tick()
+                row, link = laptop.account(lam), self.link_of(laptop, lam, "codex")
+                self.assertFalse(is_frozen(row))
+                if state is None:
+                    self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+                else:
+                    self.assertIsNone(link)
+                self.assertEqual(rig.where(lam)["on"], ["Laptop"])
+                rig.nothing_lost()
+
+    def test_on_the_main_mac_one_without_a_row_stays_unsaved(self):
+        """As in 2.3: the Main Mac only shows it as unsaved, and the owner saves it if they want."""
+        rig, main, laptop, work = self.two_macs("codex")
+        lam = main.type_login("codex", LAMBDA)
+        main.tick()
+        self.assertIsNone(main.account(lam))
+
+    def test_a_codex_login_typed_by_hand_for_a_frozen_row_is_adopted(self):
+        rig, main, laptop, work = self.lent("codex")
+        rig.give_back(work)
+        self.settle(rig, main, laptop)
+        self.assertTrue(is_frozen(laptop.account(work)))
+        typed = laptop.type_login("codex", WORK)
+        laptop.tick()
+        laptop.tick()
+        link = self.link_of(laptop, work, "codex")
+        self.assertFalse(is_frozen(laptop.account(work)))
+        self.assertEqual((link["holder"], link["status"]), (laptop.id, "adopted"))
+        self.assertEqual(laptop.link.moves.epoch_of(laptop.account(work)), link["epoch"])
+        self.assertEqual((rig.where(typed)["on"], rig.where(work)["on"]), (["Laptop"], ["Main"]))
+        rig.nothing_lost()
+
+    def test_one_it_gave_away_is_no_login_made_by_hand(self):
+        """§6.1 rule 3: the very login that went back is not taken in, were it in auth.json again. (The rig can't have
+        it there: two Macs could use it, which it reports at once.)"""
+        rig, main, laptop, work = self.lent("codex")
+        old = laptop.record(work)
+        rig.give_back(work)
+        self.settle(rig, main, laptop)
+        with mock.patch.object(laptop.engine.providers["codex"], "current", return_value=old), mock.patch.object(
+                Moves, "adopt") as adopt:
+            laptop.link.moves._codex_by_hand()
+        adopt.assert_not_called()
+        self.assertTrue(is_frozen(laptop.account(work)))
+
+    def test_on_the_main_mac_it_is_asked_back_or_signed_in_again(self):
+        """As for Claude Code: asked back while the Laptop uses it; held here when nobody does."""
+        rig, main, laptop, work = self.lent("codex")
+        main.type_login("codex", WORK)
+        main.tick()
+        main.tick()
+        self.assertTrue(is_frozen(main.account(work)))
+        self.assertIsNotNone(self.link_of(main, work, "codex")["recall"])

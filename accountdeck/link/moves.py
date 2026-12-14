@@ -2319,6 +2319,7 @@ class Moves:
                 self._try(self._undo, move)     # only one that was cut short is still there
             elif move["state"] == "taking":
                 self._try(self._take, move)
+        self._try(self._codex_by_hand)
         self._try(self._deliveries)
         for peer in self.store.peers(removed=True):
             self._try(self._hear, peer["mac"])
@@ -3139,6 +3140,28 @@ class Moves:
                 self.cli._note_live(key, fp)
         diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(key), role=self.store.role())
         self._changed()
+
+    def _codex_by_hand(self):
+        """§7.4: a Codex login made by hand (`codex login`). On a Linked Mac the tick saves one of an account that has no
+        row here, as Claude Code's mirror() saves its own (2.3 only shows it as unsaved), and `_adopt_rows` takes it in.
+        One of an account whose row is frozen here goes to `adopt`, on either Mac, as mirror() hands over one of Claude
+        Code's. Not one this Mac gave away, used up or put away (§6.1 rule 3), and not while a switch runs."""
+        engine = self.engine
+        if not engine.owns_login or engine.recovery or engine.runner.busy or self.unsettled(CODEX):
+            return
+        try:
+            auth = engine.providers[CODEX].current()
+        except DeckError:
+            return                              # none, or one that can't be read: 2.3's own reading says so
+        fp, identity = codex.fingerprint(auth), codex.identity_key(auth)
+        if fp is None or not identity or self._gave_away(CODEX, fp):
+            return
+        row = self.rows.find(CODEX, identity)
+        if row is None and self.store.role() == "linked":
+            engine.accounts.capture("codex")
+            diagnostics.log("link.codex_saved", acct=diagnostics.account_ref(self.rows.find(CODEX, identity)["id"]))
+        elif row is not None and is_frozen(row):
+            self.adopt(CODEX, auth)
 
     def _adopt_rows(self):
         """§7.4 "Later", on a Linked Mac: each usable row of Claude Code or Codex without a link row becomes `adopted`,
