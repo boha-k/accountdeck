@@ -56,6 +56,9 @@ from .errors import RATE_LIMIT_MARGIN, ProviderError
 
 HOUR, DAY = 3600, 86400
 REFRESH_WINDOW = 48 * HOUR
+# No sign-in's access token lasts longer: one that says so was made up. Its end isn't believed (SPEC §0A A18 point 3).
+LONGEST_ACCESS = 90 * DAY
+REFUSED_LOOK = ("unauthorized", "needs_attention")     # what a read answers for a login that the provider refuses
 STALE_REFRESH = 5 * DAY
 MIN_ATTEMPT_GAP = 6 * HOUR
 BACKOFF_BASE, BACKOFF_CAP = 300, 6 * HOUR
@@ -117,13 +120,17 @@ def backoff(failures, rng=random.random):
     return min(BACKOFF_CAP, BACKOFF_BASE * 2 ** max(0, int(failures))) * (0.9 + 0.2 * rng())
 
 
-def refresh_due(ts, *, owner, last_attempt, now, failures=0, rng=random.random):
+def refresh_due(ts, *, owner, last_attempt, now, failures=0, rng=random.random, refused=False):
     """Whether AccountDeck 2 should renew a saved Codex sign-in now (A8): only accounts it owns,
     only when the access token has ≤ 48 h left (or cannot be read and the last refresh is ≥ 5 days
-    old), and never sooner than max(6 h, backoff) after the previous attempt."""
+    old), and never sooner than max(6 h, backoff) after the previous attempt. `refused`: a read was just
+    refused although the access token says it has more than an hour left. Then its end date doesn't count:
+    only a renewal tells a made-up login from one that works (SPEC §0A A18 point 3)."""
     if owner != "v2":
         return False
-    if ts.readable:
+    if refused and ts.readable and ts.remaining > HOUR:
+        needed = True
+    elif ts.readable:
         needed = ts.remaining <= REFRESH_WINDOW
     else:
         needed = ts.last_refresh is not None and now - ts.last_refresh >= STALE_REFRESH
@@ -140,10 +147,15 @@ def identity_key(profile):
         return None
 
 
-def freshness(profile):
+def freshness(profile, now=None):
     """Comparable freshness of a saved auth.json for Vault.put_guarded: the access-token expiry. A login with
-    no refresh token has none: it can never be renewed, so it never replaces one that can."""
-    return token_state(profile, 0).exp if fingerprint(profile) else None
+    no refresh token has none: it can never be renewed, so it never replaces one that can. Nor has one whose
+    access token says it ends more than LONGEST_ACCESS from now: that end is made up, so it replaces nothing,
+    and any other replaces it (SPEC §0A A18 point 3)."""
+    exp = token_state(profile, 0).exp if fingerprint(profile) else None
+    if exp is not None and exp - (time.time() if now is None else now) > LONGEST_ACCESS:
+        return None
+    return exp
 
 
 def fingerprint(profile):

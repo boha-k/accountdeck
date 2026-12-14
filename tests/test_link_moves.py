@@ -11,7 +11,9 @@ from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, json_bytes, read_json, recover_transactions
 from accountdeck.link.moves import Moves
 from accountdeck.platform.credstore import SERVICE
+from accountdeck.providers import codex
 from accountdeck.providers.claude_cli import profile
+from accountdeck.providers.fake import unsigned_jwt
 from accountdeck.switch_cli import CLITransaction
 
 HOME, WORK = "home@example.test", "work@example.test"
@@ -711,3 +713,70 @@ class CodexTests(TwoMacsTestCase):
         rig.run()
         self.assertEqual(rig.where(home)["on"], ["Laptop"])
         rig.nothing_lost()
+
+
+class CodexProofTests(TwoMacsTestCase):
+    """SPEC §0A A18 point 3: a Codex sign-in that another Mac sends is not believed on its word. The Laptop, in the
+    wrong hands, gives Work back with an access token whose end it made up."""
+
+    def forged(self, days, *, refresh=None):
+        """Work, lent to the Laptop, whose sign-in there now says it ends in `days` days. A thief would keep the real
+        refresh token; `refresh` makes that up too."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        record = laptop.record(work, "codex")
+        claims = codex.jwt_claims(record["tokens"]["access_token"])
+        tokens = {**record["tokens"], "access_token": unsigned_jwt({**claims, "exp": int(laptop.clock() + days * 86400)})}
+        if refresh:
+            tokens["refresh_token"] = refresh
+        forged = {**record, "tokens": tokens}
+        laptop.plant(laptop.account(work, "codex")["id"], forged)
+        laptop.store_login("codex", forged)
+        return rig, main, laptop, work, forged
+
+    def test_an_end_further_off_than_any_is_not_believed(self):
+        """b: R3 declines it, before any look, so also while Codex gives no answer. As a stored one it has no freshness,
+        so it replaces nothing."""
+        rig, main, laptop, work, forged = self.forged(1000)
+        with mock.patch.object(main.engine.providers["codex"], "usage", side_effect=DeckError("No Codex.", "not_installed")):
+            self.assertIn("move", rig.give_back(work))
+            rig.run()
+        self.assertEqual((main.tables().moves[-1]["state"], main.tables().moves[-1]["reason"]), ("declined", "unusable"))
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        self.assertIsNone(codex.freshness(forged, main.clock()))
+        self.assertIsNotNone(codex.freshness(main.record(HOME, "codex"), main.clock()))
+        rig.nothing_lost()
+
+    def test_a_look_that_is_refused_declines_it(self):
+        """a: its access token says it has more than an hour left, so the look must answer, and it is refused."""
+        rig, main, laptop, work, _forged = self.forged(30)
+        rig.give_back(work)
+        rig.run()
+        self.assertEqual((main.tables().moves[-1]["state"], main.tables().moves[-1]["reason"]), ("declined", "unusable"))
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.nothing_lost()
+
+    def test_one_that_came_without_an_answer_is_renewed_at_the_next_read(self):
+        """a and d: Codex gave no answer, so it was taken unconfirmed. The next read is refused although the access token
+        says 30 days: one renewal at once tells. With the real refresh token it works again; with a made-up one the
+        account asks for a sign-in."""
+        for made_up in (False, True):
+            with self.subTest(made_up=made_up):
+                rig, main, laptop, work, _forged = self.forged(30, refresh="made-up-refresh" if made_up else None)
+                adapter = main.engine.providers["codex"]
+                with mock.patch.object(adapter, "usage", side_effect=DeckError("Install Codex CLI.", "not_installed")):
+                    laptop.link.moves.give_back("codex", work.identity, reason="manual")     # the rig can't tell it
+                    rig.run()
+                self.assertEqual(main.move_state(work), "took")
+                key = main.account(work, "codex")["id"]
+                main.engine.accounts.read(key, active_identity=main.engine.active_identity)
+                row = main.account(work, "codex")
+                if made_up:
+                    self.assertEqual(row["credential_state"], "reauth_required")
+                else:
+                    self.assertIsNotNone(rig.authority.admit("Main", main.record(work, "codex")["tokens"]["access_token"]))
+                    self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost(*[work] * made_up)
+

@@ -24,7 +24,7 @@ from .core import DeckError, FrozenAccountError, is_frozen
 from .platform.facts_mac import remove_work_directory
 from .platform.keychain import KeychainError
 from .providers import CredentialState, OutcomeLog
-from .providers.codex import fingerprint, freshness, identity_key, refresh_due, token_state
+from .providers.codex import REFUSED_LOOK, fingerprint, freshness, identity_key, refresh_due, token_state
 from .resets import offer as offer_resets_read
 
 HEALTH_MESSAGES = {
@@ -399,14 +399,22 @@ class AccountService:
                 token_state(profile, now), owner=account["owner"], last_attempt=flags.get("refresh_attempt"),
                 now=now, failures=int(flags.get("refresh_failures") or 0)):
             mode = "refresh"
+        if mode == "read_only":
+            reading = codex.usage(profile, mode="read_only", account=key)
+            if not active and not read_only and renewal is None and not self.held(account["identity"]) and (
+                    getattr(reading.error, "kind", None) in REFUSED_LOOK) and refresh_due(
+                    token_state(profile, now), owner=account["owner"], last_attempt=flags.get("refresh_attempt"),
+                    now=now, failures=int(flags.get("refresh_failures") or 0), refused=True):
+                # Refused, though its access token says it has more than an hour: revoked, or made up and come in
+                # while the provider gave no answer. One renewal tells, and a refused one makes it dead (A18 point 3).
+                self._record("codex", key, reading.outcomes, now)
+                mode = "refresh"
         if mode == "refresh":
             reading = self.renew_codex(account, profile)
             flags["refresh_attempt"] = now
             flags["refresh_failures"] = 0 if reading.meta.get("rotated") else int(flags.get("refresh_failures") or 0) + 1
             profile = self.vault.get(key)
             renewal = self._renewal(key, profile)
-        else:
-            reading = codex.usage(profile, mode="read_only", account=key)
         self._record("codex", key, reading.outcomes, now)
         remaining = token_state(profile, now).remaining
         flags["expires_in"] = None if remaining is None else round(remaining)

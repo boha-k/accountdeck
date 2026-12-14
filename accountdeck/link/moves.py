@@ -1165,6 +1165,10 @@ class Moves:
             if incoming is None:
                 self._decline(move, "unreadable")
                 return
+            if move["provider"] == CODEX and (codex.token_state(incoming["record"], self.engine.clock()).remaining or 0) > (
+                    codex.LONGEST_ACCESS):
+                self._decline(move, "unusable")         # its access token says it lasts longer than any (A18 point 3)
+                return
             self.vault.put(name, incoming)
         if move["provider"] == CLAUDE and incoming["proof"] in (None, "sent"):
             incoming = self._prove(name, incoming)
@@ -1247,9 +1251,14 @@ class Moves:
         else:
             try:
                 reading = self.engine.providers[CODEX].usage(record, mode="read_only")
-            except (DeckError, OSError):        # Codex isn't installed here, say
+            except (DeckError, OSError):        # Codex isn't installed here, say: no answer
                 return incoming
-            foreign = getattr(reading.error, "kind", None) == "identity"
+            kind, left = getattr(reading.error, "kind", None), codex.token_state(record, self.engine.clock()).remaining
+            if kind in codex.REFUSED_LOOK and left is not None and left > codex.HOUR:
+                incoming = {**incoming, "proof": "refused"}     # not believed on its word (A18 point 3)
+                self.vault.put(name, incoming)
+                return incoming
+            foreign = kind == "identity"
         if foreign:
             incoming = {**incoming, "proof": "foreign"}
             self.vault.put(name, incoming)
