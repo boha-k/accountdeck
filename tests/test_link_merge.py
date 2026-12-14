@@ -1,57 +1,18 @@
 """The merge plan (SPEC §7.4): what becomes of the sign-ins a Linked Mac already had when it was linked, on the made-up
 Macs of tests/link_rig.py with the real LinkService and Moves. The rig's check runs all along and fails as soon as two
 Macs could use one sign-in, or an older login is used once there is a newer one."""
-from tests.link_rig import Rig, RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
-import inspect
 import unittest
 from unittest import mock
 
-from accountdeck.core import DeckError, is_frozen
-from accountdeck.link import merge, protocol, words
+from accountdeck.core import DeckError
+from accountdeck.link import merge, protocol
 from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
 
-HOME, WORK, SOLO = "home@example.test", "work@example.test", "solo@example.test"
+HOME, WORK, SOLO, OTHER = "home@example.test", "work@example.test", "solo@example.test", "other@example.test"
 SETTLE = protocol.OWN_SETTLE + 60       # long enough for a step that waits for no session
-# rig.link confirms each new Mac's plan unless told not to (`review`); a rig from before that word confirms none. These
-# tests confirm the plan of the Mac they are about themselves.
-REVIEW = {"review": True} if "review" in inspect.signature(Rig.link).parameters else {}
-
-
-class MergingLink(LinkService):
-    """LinkService with the line asked of it (NOTES/reports/P3-merge.md): the notices `by_hand`."""
-
-    def _notices(self, block, role, now):
-        """`link.notice` with a `by_hand` for each sign-in made here that waits to be put away or to go (§8.1)."""
-        found, levels = super()._notices(block, role, now), ("bad", "warn", "wait", "info", "good")
-        if role == "linked":
-            found += [words.notice("by_hand", role=role, me=self.name(), now=now, **one)
-                      for one in merge.by_hand(self, self.deck)]
-            found.sort(key=lambda notice: levels.index(notice["level"]) if notice["level"] in levels else 9)
-        return found
-
-
-class AdoptingMoves(Moves):
-    """The moves with the step asked of them (§7.4, "Later"; §0A A10 point 6): each tick, on a Linked Mac, a usable row
-    without a link row becomes `adopted` here at next_epoch(), kept beside its sign-in first, with `ledger` + 1 and the
-    ledger item right after."""
-
-    def tick(self, now, machine):
-        store = self.store
-        if store.role() == "linked":
-            links = {(one["provider"], one["identity"]) for one in store.accounts()}
-            for row in self.engine.store.accounts():
-                if row["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row) and (
-                        (row["provider"], row["identity"]) not in links):
-                    epoch = store.next_epoch()
-                    self.set_epoch(row, epoch)
-                    with store.transaction():
-                        store.set_account(row["provider"], row["identity"], holder=store.meta("mac"),
-                                          status="adopted", epoch=epoch)
-                        store.bump_ledger()
-                    self._raise()
-        super().tick(now, machine)
 
 
 class RefusedOnAir(Moves):
@@ -65,7 +26,7 @@ class RefusedOnAir(Moves):
 
 
 class MergeTestCase(RigTestCase):
-    service = MergingLink
+    service = LinkService
 
     def linked(self, *own, provider="claude_cli", main_has=(WORK,), live=None, moves=Moves, **options):
         """(rig, Main, Laptop, the Main Mac's SignIns, the Laptop's own SignIns), by email. The Main Mac's app is on
@@ -76,7 +37,7 @@ class MergeTestCase(RigTestCase):
         main.add(provider, HOME, live=True)
         theirs = {email: main.add(provider, email) for email in main_has}
         mine = {email: laptop.add(provider, email, live=email == live) for email in own}
-        rig.link(main, laptop, **REVIEW)
+        rig.link(main, laptop, review=True)
         for mac in (main, laptop):
             mac.tick()
         rig.run()
@@ -199,7 +160,7 @@ class RuleOneTests(MergeTestCase):
         air.tick()
         self.assertEqual(rig.where(work)["on"], ["Air"])
         air.sleep()
-        rig.link(main, laptop, **REVIEW)
+        rig.link(main, laptop, review=True)
         for mac in (main, laptop):
             mac.tick()
         rig.run()
@@ -232,7 +193,7 @@ class RuleOneTests(MergeTestCase):
         rig.lend(work, air)
         rig.run()
         air.tick()
-        rig.link(main, laptop, **REVIEW)
+        rig.link(main, laptop, review=True)
         rig.live(protocol.HEARTBEAT + 30)       # the Air has answered since the Laptop was added
         link = self.entry(laptop, work)["link"]
         self.assertEqual((link["holder"], link["sure"], link["refused"]), (air.id, True, True))
@@ -242,6 +203,44 @@ class RuleOneTests(MergeTestCase):
         self.assertEqual(self.put_away_on(rig, mine), [])
         self.assertNotIn("retire", [move["kind"] for move in laptop.tables().moves])
         rig.nothing_lost()
+
+    def test_a_put_away_one_comes_back_when_nobody_has_one_that_works(self):
+        """The row's words, "put away for now" (§6.14 T6): rule 1 put the Laptop's Work away, as the Main Mac has its
+        own. Then the Main Mac's ends. Nobody has a Work that works, so the Laptop's put-away one goes to the Main Mac,
+        is no longer put away here, and works there."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(WORK, provider=provider)
+                self.confirm(laptop)
+                rig.live(SETTLE)
+                self.assertEqual((rig.where(mine[WORK])["on"], self.put_away_on(rig, mine[WORK])), ([], ["Laptop"]))
+                theirs[WORK].ended = "by its owner"
+                try:
+                    main.renew(theirs[WORK])    # refused: Claude Code's renewal raises, Codex's says so in the row
+                except DeckError:
+                    pass
+                rig.live(120)
+                self.assertEqual((rig.where(mine[WORK])["on"], self.put_away_on(rig, mine[WORK])), (["Main"], []))
+                main.renew(mine[WORK])
+                self.assertEqual(rig.where(mine[WORK])["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_a_put_away_one_goes_once_a_working_one_was_renewed_since(self):
+        """§6.14 T5, with the week cut short: the Laptop's Work, put away by rule 1, stays while the Main Mac's has not
+        been renewed since, however long ago it was put away. Once it has, a pass deletes it, and Work is on the Main
+        Mac."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(WORK, provider=provider)
+                with mock.patch.object(protocol, "RETIRED_DAYS", 0):
+                    self.confirm(laptop)
+                    rig.live(SETTLE)
+                    rig.live(3600, step=300)
+                    self.assertEqual(self.put_away_on(rig, mine[WORK]), ["Laptop"])
+                    main.renew(theirs[WORK])
+                    rig.live(600, step=60)
+                self.assertEqual((self.put_away_on(rig, mine[WORK]), rig.where(theirs[WORK])["on"]), ([], ["Main"]))
+                rig.nothing_lost()
 
 
 class RuleTwoTests(MergeTestCase):
@@ -363,39 +362,42 @@ class RuleTwoTests(MergeTestCase):
 
 
 class LaterTests(MergeTestCase):
-    """§7.4, "Later": the plan is over, and a sign-in this Mac holds as its own turns up, which the moves adopt
-    (AdoptingMoves stands in for that). The two rules decide with nobody asked; the alert `by_hand` says once what
-    becomes of it, and the notice says it while it waits."""
+    """§7.4, "Later": the plan is over, and a sign-in this Mac holds as its own turns up, which the moves adopt. The two
+    rules decide with nobody asked; the alert `by_hand` says once what becomes of it, and the notice says it while it
+    waits."""
 
     def test_one_typed_by_hand_is_put_away_or_goes_with_nobody_asked(self):
-        """Work, which the Main Mac has, and Solo, which it doesn't, are typed here by hand. With no session: Work is
-        put away here, and Solo goes to the Main Mac, where it waits for the owner."""
-        rig, main, laptop, theirs, mine = self.linked(moves=AdoptingMoves)
-        self.over(rig, laptop)
-        work = laptop.type_login("claude_cli", WORK)
-        laptop.tick()                           # the mirror saves it, and the moves adopt it
-        solo = laptop.type_login("claude_cli", SOLO)
-        rig.live(30)
-        self.assertEqual({(one["status"], one["holder"]) for one in laptop.link.store.accounts()},
-                         {("adopted", laptop.id)})
-        self.assertEqual(self.notices(laptop), [("by_hand", "retired"), ("by_hand", "coming")])
-        told = [("work was signed in on Laptop",
-                 "Main already has work, so this sign-in is put away once no session uses it here."),
-                ("solo was signed in on Laptop", "It goes to Main once no session uses it here.")]
-        self.assertEqual(self.told(laptop), told)
-        rig.live(SETTLE + 60)
-        self.assertEqual((rig.where(work)["on"], self.put_away_on(rig, work), rig.where(theirs[WORK])["on"]),
-                         ([], ["Laptop"], ["Main"]))
-        self.assertEqual((rig.where(solo)["on"], main.link.waiting("claude_cli")), (["Main"], {solo.identity}))
-        self.assertEqual((self.notices(laptop), self.told(laptop)), ([], told))
-        rig.nothing_lost()
+        """Work, which the Main Mac has, and Solo, which it doesn't, are typed here by hand (`/login`, `codex login`).
+        Claude Code's mirror or the moves' pass saves each one, and the moves adopt it. With no session: Work is put
+        away here, and Solo goes to the Main Mac, where it waits for the owner."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(provider=provider)
+                self.over(rig, laptop)
+                work = laptop.type_login(provider, WORK)
+                laptop.tick()                   # saved, and adopted
+                solo = laptop.type_login(provider, SOLO)
+                rig.live(30)
+                self.assertEqual({(one["status"], one["holder"]) for one in laptop.link.store.accounts()},
+                                 {("adopted", laptop.id)})
+                self.assertEqual(self.notices(laptop), [("by_hand", "retired"), ("by_hand", "coming")])
+                told = [("work was signed in on Laptop",
+                         "Main already has work, so this sign-in is put away once no session uses it here."),
+                        ("solo was signed in on Laptop", "It goes to Main once no session uses it here.")]
+                self.assertEqual(self.told(laptop), told)
+                rig.live(SETTLE + 60)
+                self.assertEqual((rig.where(work)["on"], self.put_away_on(rig, work), rig.where(theirs[WORK])["on"]),
+                                 ([], ["Laptop"], ["Main"]))
+                self.assertEqual((rig.where(solo)["on"], main.link.waiting(provider)), (["Main"], {solo.identity}))
+                self.assertEqual((self.notices(laptop), self.told(laptop)), ([], told))
+                rig.nothing_lost()
 
     def test_another_mac_counts_while_it_is_known_to_be_there(self):
         """Work is lent to the Air, Solo to the Mini. Work typed here while the Main Mac hears the Air (`macs[].there`
         true) is put away on the Air's word. Solo typed after the Main Mac woke, while it can't tell yet whether the
         Mini is there (null), waits: nothing is told, put away or sent. Once the Main Mac has listened for OFFLINE_AFTER
         without a word from the Mini (false), Solo goes to the Main Mac by rule 2: it may be the only working one."""
-        rig = self.rig(moves=AdoptingMoves)
+        rig = self.rig(moves=Moves)
         main, air, mini, laptop = (rig.mac(name) for name in ("Main", "Air", "Mini", "Laptop"))
         main.add("claude_cli", HOME, live=True)
         for mac, email in ((air, WORK), (mini, SOLO)):
@@ -403,7 +405,7 @@ class LaterTests(MergeTestCase):
             rig.lend(main.add("claude_cli", email), mac)
             rig.run()
             mac.tick()
-        rig.link(main, laptop, **REVIEW)
+        rig.link(main, laptop, review=True)
         self.over(rig, laptop)
         work = laptop.type_login("claude_cli", WORK)
         rig.live(SETTLE)
@@ -434,7 +436,7 @@ class LaterTests(MergeTestCase):
         """Solo's sign-in here is dead, and no other Mac has Solo: the plan keeps it here and asks for a sign-in
         (`signin`), and is done. Nothing goes and nothing is told until Sign In Again gives it a working one; then it
         too waits OWN_SETTLE, and goes to the Main Mac by rule 2, with nobody asked."""
-        rig, main, laptop, theirs, mine = self.linked(SOLO, moves=AdoptingMoves)
+        rig, main, laptop, theirs, mine = self.linked(SOLO)
         rig.authority.next("refused", mac="Laptop", identity=mine[SOLO].identity)
         with self.assertRaises(DeckError):
             laptop.renew(mine[SOLO])
@@ -452,6 +454,153 @@ class LaterTests(MergeTestCase):
         self.assertEqual(self.told(laptop), [("solo was signed in on Laptop",
                                               "It goes to Main once no session uses it here.")])
         rig.nothing_lost()
+
+
+class PutBackTests(MergeTestCase):
+    """The Laptop's database alone, or its whole data folder, put back from a copy while its plan runs (§6.12, §0A
+    A31). The Laptop came with Work, which the Main Mac has too (rule 1: put away here), and Solo, which it doesn't
+    (rule 2: it goes to the Main Mac)."""
+
+    MOMENTS = ("before the confirm", "after the confirm", "between two steps", "done")
+
+    def to(self, rig, laptop, mine, moment):
+        """The plan goes on from the moment before this one to this one."""
+        if moment == "after the confirm":
+            self.confirm(laptop)
+        elif moment == "between two steps":     # K4 has put Work away and not given Solo yet
+            for _tick in range(20):
+                laptop.tick()
+                rig.run()
+                if self.put_away_on(rig, mine[WORK]):
+                    break
+            self.assertEqual((self.put_away_on(rig, mine[WORK]), rig.where(mine[SOLO])["on"]), (["Laptop"], ["Laptop"]))
+        else:
+            rig.live(SETTLE + 60)
+            self.assertEqual(self.plan(laptop)["state"], "done")
+
+    @staticmethod
+    def put_back(laptop, saved, what):
+        laptop.stop()
+        laptop.put_back(saved, what)
+        laptop.start()
+
+    def test_the_plan_goes_on_or_is_asked_again(self):
+        """Each of the two, copied before the confirm, after it or between two steps of K4, and put back at each moment
+        after that. A copy from before the confirm has the plan as the owner left it: they are asked again (`ready`),
+        also when nothing is left to do. One from after it goes on (`running`). Each time the plan ends, no Mac but the
+        Main Mac can use Work, and Solo is on the Main Mac; only the price that §0A A31 point 2 accepts is paid: after
+        the whole folder from before the confirm, put back while Solo was `adopted` here and not given yet, Solo asks
+        for a sign-in and is lost. The rig's check holds all along."""
+        first = self.MOMENTS[0]
+        for provider, what in [(app, what) for app in ("claude_cli", "codex") for what in ("database", "data")]:
+            for i, copied in enumerate(self.MOMENTS[:-1]):
+                for back in self.MOMENTS[i + 1:]:
+                    with self.subTest(provider=provider, what=what, copied=copied, back=back):
+                        rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, provider=provider)
+                        rig.live(SETTLE)        # nothing holds a step back once the owner has confirmed
+                        saved = laptop.copy() if copied == first else None
+                        for moment in self.MOMENTS[1:self.MOMENTS.index(back) + 1]:
+                            self.to(rig, laptop, mine, moment)
+                            if moment == copied:
+                                saved = laptop.copy()
+                        lost = (mine[SOLO],) if what == "data" and copied == first and back != "done" else ()
+                        rig.may_lose(*lost)
+                        self.put_back(laptop, saved, what)
+                        self.assertEqual((self.plan(laptop)["state"], laptop.asks()),
+                                         ("ready" if copied == first else "running",
+                                          {(provider, one.identity) for one in lost}))
+                        if copied == first:
+                            self.confirm(laptop)
+                        rig.live(SETTLE + 60)
+                        self.assertEqual((self.plan(laptop)["state"], rig.where(mine[WORK])["on"],
+                                          rig.where(theirs[WORK])["on"], rig.where(mine[SOLO])["on"]),
+                                         ("done", [], ["Main"], [] if lost else ["Main"]))
+                        rig.nothing_lost(*lost)
+
+    def test_one_adopted_here_without_a_sign_in(self):
+        """§0A A31 point 2: the whole data folder from before the confirm, put back right after it. Solo, which K3 made
+        `adopted` here, has no sign-in any more and asks for one; Other, the login the app is on, is saved again. The
+        plan is the owner's again, and Solo's row says what is true. K4 sends nothing of Solo and keeps it here, Work is
+        put away, Other goes to the Main Mac, and the plan is done. In the hour after that the merge queues nothing, and
+        nothing moves, alerts or shows a notice. Once the owner signs in to Solo again here, the two rules take it as a
+        later sign-in, told once: it goes to the Main Mac (rule 2). Signed in on the Main Mac first, the Laptop tells
+        nothing, as nobody signed in there; signed in here too, it is put away here (rule 1)."""
+        for provider, first in [(app, first) for app in ("claude_cli", "codex") for first in ("Laptop", "Main")]:
+            with self.subTest(provider=provider, signed_in_first_on=first):
+                rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, OTHER, provider=provider, live=OTHER)
+                rig.live(SETTLE)
+                saved = laptop.copy()
+                self.confirm(laptop)
+                rig.may_lose(mine[SOLO])
+                self.put_back(laptop, saved, "data")
+                self.assertEqual((self.plan(laptop)["state"], self.outcomes(laptop)), ("ready", {
+                    "work": ("retired", False, False), "solo": ("signin", False, False),
+                    "other": ("coming", False, False)}))
+                self.assertEqual([row["text"] for row in self.plan(laptop)["rows"] if row["label"] == "solo"],
+                                 ["No Mac has a working sign-in for solo. Sign in again."])
+                self.assertEqual((laptop.asks(), self.link_row(laptop, mine[SOLO])["status"]),
+                                 ({(provider, mine[SOLO].identity)}, "adopted"))
+                self.confirm(laptop)
+                rig.live(SETTLE + 60)
+                self.assertEqual((self.plan(laptop)["state"], self.put_away_on(rig, mine[WORK]),
+                                  rig.where(mine[OTHER])["on"]), ("done", ["Laptop"], ["Main"]))
+                moves = [(move["kind"], move["identity"], move["state"]) for move in laptop.tables().moves]
+                self.assertNotIn(mine[SOLO].identity, [identity for _kind, identity, _state in moves])
+                queued, add = [], laptop.link.moves.queue.add
+
+                def counted(work, **named):
+                    if getattr(work, "__module__", None) == merge.__name__:
+                        queued.append(rig.clock())
+                    return add(work, **named)
+                with mock.patch.object(laptop.link.moves.queue, "add", counted):
+                    rig.live(3600, step=300)
+                self.assertEqual((queued, [(move["kind"], move["identity"], move["state"])
+                                           for move in laptop.tables().moves], self.told(laptop), self.notices(laptop)),
+                                 ([], moves, [], []))
+                self.assertEqual((self.link_row(laptop, mine[SOLO])["status"], laptop.asks()),
+                                 ("adopted", {(provider, mine[SOLO].identity)}))
+                if first == "Main":
+                    theirs[SOLO] = main.add(provider, SOLO)
+                    main.engine.bump()
+                    rig.live(protocol.DECK_GAP + 60)
+                    self.assertEqual((self.told(laptop), self.notices(laptop)), ([], []))
+                again = laptop.sign_in(SOLO, provider=provider)
+                rig.live(60)
+                self.assertEqual((rig.where(again)["on"], self.notices(laptop)),
+                                 (["Laptop"], [("by_hand", "coming" if first == "Laptop" else "retired")]))
+                rig.live(SETTLE)
+                if first == "Laptop":
+                    self.assertEqual(rig.where(again)["on"], ["Main"])
+                    self.assertIn(again.identity, main.link.waiting(provider))
+                    said = "It goes to Main once no session uses it here."
+                else:
+                    self.assertEqual((self.put_away_on(rig, again), rig.where(theirs[SOLO])["on"]),
+                                     (["Laptop"], ["Main"]))
+                    said = "Main already has solo, so this sign-in is put away once no session uses it here."
+                self.assertEqual((self.told(laptop), laptop.asks()), ([("solo was signed in on Laptop", said)], set()))
+                rig.nothing_lost()
+
+    @unittest.expectedFailure   # Moves.retire waits for a row without a record (P3-merge.md, "What the plan needs")
+    def test_one_adopted_here_without_a_sign_in_that_the_main_mac_has_now(self):
+        """As above, but before the owner confirms again they sign in to Solo on the Main Mac. Rule 1 holds, and nothing
+        here can be put away: the plan ends all the same, and the Laptop no longer asks for Solo. Today Moves.retire
+        answers `waiting` ("This account's saved sign-in is missing") at each try, K4 tries again each RETRY, and the
+        plan stays `running`."""
+        for provider in ("claude_cli", "codex"):
+            rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, provider=provider)
+            rig.live(SETTLE)
+            saved = laptop.copy()
+            self.confirm(laptop)
+            rig.may_lose(mine[SOLO])
+            self.put_back(laptop, saved, "data")
+            theirs[SOLO] = main.add(provider, SOLO)
+            main.engine.bump()
+            rig.live(protocol.DECK_GAP + 60)
+            self.assertEqual(self.outcomes(laptop)["solo"], ("retired", False, False))
+            self.confirm(laptop)
+            rig.live(SETTLE + 60)
+            self.assertEqual((self.plan(laptop)["state"], laptop.asks()), ("done", set()))
+            rig.nothing_lost()
 
 
 class CrashTests(MergeTestCase):
@@ -482,6 +631,24 @@ class CrashTests(MergeTestCase):
             rig.nothing_lost()
         crashes = crash_everywhere(make, act, then, on="Laptop")
         self.assertGreater(crashes, 10)
+
+    def test_a_turn_that_could_not_be_queued_is_queued_again(self):
+        """The moves' queue can't take the merge's job once (no thread could start for it). The plan isn't stuck until
+        a restart: the next tick queues it again, and Solo goes."""
+        rig, main, laptop, theirs, mine = self.linked(SOLO)
+        self.confirm(laptop)
+        queue, failed = laptop.link.moves.queue, []
+        add = queue.add
+
+        def once(work, **named):
+            if getattr(work, "__module__", None) == merge.__name__ and not failed:
+                failed.append(work)
+                raise RuntimeError("can't start new thread")
+            return add(work, **named)
+        with mock.patch.object(queue, "add", once):
+            rig.live(SETTLE + 30)
+        self.assertEqual((len(failed), rig.where(mine[SOLO])["on"], self.plan(laptop)["state"]), (1, ["Main"], "done"))
+        rig.nothing_lost()
 
 
 if __name__ == "__main__":

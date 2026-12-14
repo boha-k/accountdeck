@@ -232,10 +232,14 @@ def _later(service, merge):
 
 def _judge_later(service, deck, row):
     """(outcome, waits, mac) of a sign-in that isn't the plan's, by the two rules against `deck`, with no owner to ask
-    (§7.4, "Later"). Rule 1 when the Main Mac has a healthy one, or another Mac whose `macs[].there` is true. While
-    that is null, or a move of the account is open, it waits ("mac"). One the deck doesn't list isn't known to be there:
-    rule 2, which loses nothing. `mac`: the name of the Mac that has it for rule 1, else the Main Mac's."""
+    (§7.4, "Later"). One without a working login here waits for Sign In Again (`signin`), whoever else has the account:
+    nothing here can be put away or sent, and nobody signed in here (a plan's `signin`, or what §0A A31 point 2 leaves).
+    Rule 1 when the Main Mac has a healthy one, or another Mac whose `macs[].there` is true. While that is null, or a
+    move of the account is open, it waits ("mac"). One the deck doesn't list isn't known to be there: rule 2, which
+    loses nothing. `mac`: the name of the Mac that has it for rule 1, else the Main Mac's."""
     store, main = service.store, service.main_name() or MAIN
+    if not _works(row):
+        return "signin", None, main
     entry = _entry(deck, protocol.account_ref(row["provider"], row["identity"])) or {}
     link = entry.get("link") or {}
     if link.get("status") in ("moving", "unknown"):
@@ -247,7 +251,7 @@ def _judge_later(service, deck, row):
                     if isinstance(one, dict) and one.get("mac") == link["holder"]), None)
         if mac is not None and mac.get("there") is not False:
             return "retired", None if mac.get("there") is True else "mac", mac.get("name") or main
-    return ("coming" if _works(row) else "signin"), None, main
+    return "coming", None, main
 
 
 # ---- K3: the owner confirms ----
@@ -320,9 +324,10 @@ def step(service, now: float, machine=None) -> None:
             merge = _open(service)
         elif merge["state"] == "done":
             merge = _close(service, merge, now)
-        ticks, later = _ticks(service), _later(service, merge)
-        # One without a working login has no clock: once Sign In Again gives it one, it has OWN_SETTLE as any other.
-        _count(service, machine, [*_plan(service, merge), *((row, link) for row, link in later if _works(row))], ticks)
+        # One without a working login has no clock and no turn: once Sign In Again gives it one, it has OWN_SETTLE as
+        # any other.
+        ticks, later = _ticks(service), [(row, link) for row, link in _later(service, merge) if _works(row)]
+        _count(service, machine, [*_plan(service, merge), *later], ticks)
         _forget(service, ticks)
         if merge is not None and merge["state"] == "waiting" and service.deck is not None and service.fresh(
                 store.meta("main")):
@@ -331,8 +336,13 @@ def step(service, now: float, machine=None) -> None:
             with ticks.lock:
                 if ticks.queued:
                     return
-                ticks.queued = True
-            service.moves.queue.add(lambda _tell: _turn(service, ticks))
+                ticks.queued = True             # before: inline, the job runs inside `add` and clears it
+            try:
+                service.moves.queue.add(lambda _tell: _turn(service, ticks))
+            except BaseException:               # not queued (no thread could start, say): the next tick tries again
+                with ticks.lock:
+                    ticks.queued = False
+                raise
     except (DeckError, OSError, sqlite3.Error) as exc:
         diagnostics.log("link.merge_waits", lvl="warning", code=getattr(exc, "code", None),
                         error_type=type(exc).__name__)
