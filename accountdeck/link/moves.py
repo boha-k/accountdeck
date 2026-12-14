@@ -976,18 +976,21 @@ class Moves:
             raise _Wait(CHANGED)
 
     def _lend_again(self):
-        """A lend that the other Mac couldn't open, or that came with an old epoch, goes out again by itself, with a new
-        id and to another key, UNREADABLE_TRIES times in a row at most (§6.2)."""
+        """A lend that the other Mac couldn't open, or that came with an old epoch, goes out again by itself with a new
+        id, UNREADABLE_TRIES times in a row at most (§6.2): after `unreadable` to a key not used for it before, after
+        `stale_epoch` at once, above the floor that the decline brought (`_decide`)."""
         for (peer, key), (until, swap_for) in list(self._again.items()):
-            row, tried = self.rows.account(key), []
+            row, tried, keys = self.rows.account(key), 0, []
             for move in reversed(self.store.moves(peer=peer)):
                 if (move["kind"], move["main_id"]) == ("lend", key):
                     if move["state"] != "returned" or move["reason"] not in AT_ONCE:
                         break
-                    tried.append(move["otk"])
-            if row is None or self._now() > until or len(tried) >= protocol.UNREADABLE_TRIES:
+                    tried += 1
+                    if move["reason"] == "unreadable":
+                        keys.append(move["otk"])
+            if row is None or self._now() > until or tried >= protocol.UNREADABLE_TRIES:
                 del self._again[peer, key]
-            elif (self.store.peer(peer)["otk"] or {}).get("id") not in (None, *tried):
+            elif (self.store.peer(peer)["otk"] or {}).get("id") not in (None, *keys):
                 del self._again[peer, key]
                 self._lend(peer, key, swap_for, lambda _answer: None)
 
@@ -1333,6 +1336,8 @@ class Moves:
             if reason is not None:
                 with self._step():
                     self.store.add_move(name, state="declined", reason=reason, **fields)
+                    if reason == "stale_epoch":     # the giver goes again above it: this note's floor tells it (§6.2)
+                        self.store.raise_epoch_floor(self._known_epoch(provider, identity))
                 diagnostics.log("link.declined", kind=offer["kind"], move=protocol.short_ref("mv", name), reason=reason)
                 self._changed()
                 return
@@ -1370,8 +1375,7 @@ class Moves:
             return "not_linked"
         if offer["kind"] == "deliver":
             return "taken" if taken else self._refuses_delivery(peer, offer)
-        link, mark = self.store.account(provider, identity), self._in_item(provider, identity)
-        if offer["epoch"] <= max(link["epoch"] if link else -1, -1 if mark is None else mark):
+        if offer["epoch"] <= self._known_epoch(provider, identity):
             return "stale_epoch"
         if offer["kind"] == "return" and self._new_to(peer, self.rows.find(provider, identity)) and self._brought_full(
                 peer):
@@ -1386,6 +1390,11 @@ class Moves:
             if len(here) + len(taking) >= room or row is not None and not is_frozen(row):
                 return "capacity"
         return None
+
+    def _known_epoch(self, provider, identity):
+        """The highest epoch at which this Mac knows the account: its link row's or its ledger item's, else -1."""
+        link, mark = self.store.account(provider, identity), self._in_item(provider, identity)
+        return max(link["epoch"] if link else -1, -1 if mark is None else mark)
 
     def _refuses_delivery(self, peer, offer):
         """R1 for a delivery (§6.5). Its epoch is not compared: it may have been made offline. While another Mac has the
@@ -3039,6 +3048,9 @@ class Moves:
             self.store.set_move(move["id"], "retired")
             self.store.set_account(provider, identity, holder=receiver, status=status or (
                 "lent" if receiver else "retired"), epoch=move["epoch"], **NEW_HOLDING)
+            # The ledger item says it went at 1 at least (0 would mean that no link took it), and this Mac's notes carry
+            # a floor as high: else the other Mac's next lend of the account would come at that epoch (P8-4).
+            self.store.raise_epoch_floor(max(1, move["epoch"]))
             if claim:
                 claimed = self.store.peer(receiver)["info"].get("claimed") or {}
                 self.store.note_peer(receiver, claimed={**claimed, ref: None})

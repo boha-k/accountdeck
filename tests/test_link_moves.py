@@ -1882,6 +1882,48 @@ class RetireTests(TwoMacsTestCase):
         self.assertGreater(crash_everywhere(make, act, then, on="Laptop", meanwhile=(False,)), 5)
 
 
+class StaleEpochTests(TwoMacsTestCase):
+    """§6.2's `stale_epoch` (P8-4): a lend that comes at an epoch the Laptop already knows the account at."""
+
+    def lends(self, main):
+        return [(move["state"], move["reason"]) for move in main.tables().moves if move["kind"] == "lend"]
+
+    def test_the_first_borrow_after_a_retire_is_taken(self):
+        """The merge's rule 1 put the Laptop's own Work away at epoch 0, and the ledger item says it went at 1 (0 would
+        mean no link took it). The floor of the Laptop's notes says as much from the retire on, so the Main Mac's first
+        lend of its Work goes above it and is taken: no decline."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                mine = laptop.add(provider, WORK)       # retired before a pass adopts it, as the merge does
+                self.assertIn("move", laptop.link.moves.retire(provider, mine.identity))
+                self.assertEqual(laptop.link.store.account(provider, mine.identity)["epoch"], 0)
+                rig.run()
+                self.assertIn("move", rig.lend(work, laptop))
+                rig.run()
+                self.assertEqual((rig.where(work)["on"], self.lends(main)), (["Laptop"], [("took", None)]))
+                rig.nothing_lost()
+
+    def test_one_declined_goes_again_by_itself_above_the_floor(self):
+        """However high the epoch the Laptop knows the account at, its decline brings that epoch as its floor, and the
+        lend goes again by itself at the Main Mac's next tick, above it and to the same key: only `unreadable` asks for
+        another one."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                laptop.link.store.set_account(provider, work.identity, holder=None, status="retired", epoch=9)
+                rig.lend(work, laptop)
+                rig.run()
+                self.assertEqual(self.lends(main), [("returned", "stale_epoch")])
+                main.tick()
+                rig.run()
+                self.assertEqual((rig.where(work)["on"], self.lends(main)),
+                                 (["Laptop"], [("returned", "stale_epoch"), ("took", None)]))
+                first, again = [move for move in main.tables().moves if move["kind"] == "lend"]
+                self.assertEqual((again["otk"], again["epoch"]), (first["otk"], 10))
+                rig.nothing_lost()
+
+
 class EpochTestCase(TwoMacsTestCase):
     """What the tests of the highest epoch and of T7 share."""
 
