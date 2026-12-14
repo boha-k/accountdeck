@@ -26,7 +26,7 @@ import math
 from . import rules
 from .cli_policy import back_when, considered, same_window
 from .core import is_frozen
-from .notify import in_quiet_hours
+from .notify import OF_ONE_MAC, in_quiet_hours
 from .rules import _WEEKDAYS, STRIP_MIN_USED, _is_num, clock_text, countdown_text
 from .usage import title
 
@@ -746,6 +746,17 @@ def _claimed(main, mac, labels, **_):
             f"and {back} back.")
 
 
+def _twin_title(mac, main, **_):
+    return f"Two Macs act as {main}" if mac == main else f"Two Macs are linked as {mac}"
+
+
+def _twin(mac, main, **_):
+    """`mac` is the one that is there twice: a Linked Mac, said on the Main Mac, or the Main Mac, said on a Linked Mac."""
+    apart = "They can’t be told apart, so nothing moves between"
+    return (f"{apart} this Mac and {main}. Quit AccountDeck on the one you no longer use." if mac == main
+            else f"{apart} {main} and {mac}. Remove {mac} in Settings › Macs, then link the one you use again.")
+
+
 def _by_hand(app, label, main, outcome, **_):
     once = f"once no {app} session uses it here"
     return (f"{main} already has {label}, so this sign-in is put away {once}." if outcome == "retired"
@@ -771,6 +782,10 @@ LINK = {
     "ghost": ("info", "An old sign-in of {label} was put away", _ghost),
     "restored": ("warning", "AccountDeck’s data on {mac} was restored from a copy", _restored),
     "claimed": ("warning", "{mac} says it has {labels}", _claimed),
+    # SPEC §0A A11, points 1 and 4.
+    "twin": ("warning", _twin_title, _twin),
+    "wrong_account": ("warning", "{mac} sent a sign-in for {label} that belongs to another account",
+                      "It was not used."),
     "by_hand": ("info", "{label} was signed in by hand on {me}", _by_hand),
     "put_away": ("info", "{label} is signed in already", "{mac} is using {label}, so the new sign-in was put away."),
 }
@@ -794,7 +809,7 @@ def of_mac(alert, mac, macs):
     raised it (`mac`, its name) says which Mac that is, unless it names one of `macs` already (DESIGN §6.5). The rest is
     about an account wherever it is, or is of kind `link`, which names its Macs."""
     message = alert["message"] or ""
-    if (alert["kind"] not in ("switch_result", "service", "limit_reached")
-            or alert["window"] in (SPENT_WINDOW, USAGE_KIND_WINDOW) or any(name in message for name in macs)):
+    if (alert["kind"] not in (*OF_ONE_MAC, "limit_reached") or alert["window"] in (SPENT_WINDOW, USAGE_KIND_WINDOW)
+            or any(name in message for name in macs)):
         return alert
     return {**alert, "message": _said(f"On {mac}.", message)}

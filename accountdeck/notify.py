@@ -36,6 +36,8 @@ KINDS = {"page": frozenset(ALERT_KINDS),
 SINKS = tuple(GAP)
 # An account may be called by its email address: a notification, which others can see, says only the part before the @.
 EMAIL = re.compile(r"([\w.%+'-]+)@[\w-]+(?:\.[\w-]+)+")
+# These are about one Mac, so with linked Macs the same words from two of them are two pieces of news.
+OF_ONE_MAC = frozenset({"switch_result", "service"})
 # How the id of a Main Mac's alert begins in what a Linked Mac's notifier is given (`Router.linked`).
 THEIRS = "lk_"
 # A Mac still heard this long after an alert was raised has shown it: its deck (at most 30 s later), its menu bar's next
@@ -105,12 +107,13 @@ class Router:
 
     def linked(self, own, deck, received, me, now, *, offline) -> list:
         """What the notifier of a Linked Mac (`me`) is given: its own alerts while it is the Mac in use or the Main Mac
-        is `offline`, and the alerts of `deck` (None before the first) that are meant for it, as `lk_al_<n>`. One that
-        both Macs raised is said once. The two clocks may differ, so the age of the deck's alerts is taken from the
-        deck: `received` is when it came, by this Mac's clock."""
+        is `offline`, and the alerts of `deck` (None before the first) that are meant for it, as `lk_al_<n>`. What both
+        Macs raised about an account or the link is said once. The two clocks may differ, so the age of the deck's
+        alerts is taken from the deck: `received` is when it came, by this Mac's clock."""
         deck = deck or {}
         found = list(own) if offline or deck.get("in_use") == me else []
-        said = {(alert["kind"], alert["title"]) for alert in found if now - alert["at"] <= EXPIRE}
+        said = {(alert["kind"], alert["title"]) for alert in found
+                if now - alert["at"] <= EXPIRE and alert["kind"] not in OF_ONE_MAC}
         self.kept = {key: (mac, at) for key, (mac, at) in self.kept.items() if now - at <= 2 * EXPIRE}
         for alert in deck.get("alerts") or ():
             if alert["for"] == me and (alert["kind"], alert["title"]) not in said:

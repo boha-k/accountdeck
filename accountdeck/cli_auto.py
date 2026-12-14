@@ -128,9 +128,9 @@ def _apart(engine, identities):
     for link in store.accounts():
         if link["provider"] != "claude_cli":
             continue
-        if link["status"] in ("signin", "kept"):
+        if link["holder"] is None:
             found[link["identity"]] = "needs sign-in", "signin"
-        elif link["holder"] not in (None, me):
+        elif link["holder"] != me:
             found[link["identity"]] = f"on {names.get(link['holder'], 'another Mac')}", "away"
         elif role == "linked" and link.get("back"):
             found[link["identity"]] = f"goes to {main}", "away"

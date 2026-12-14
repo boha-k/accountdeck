@@ -483,8 +483,9 @@ def evaluate(accounts, settings, history, now):
 
 def lend_block(account, now, *, held=()):
     """Why the Main Mac can't lend an account at all, or None: "app" (this app's sign-ins stay on their Mac), "signin"
-    (it has none that works), "away" (another Mac has it), "in_use" (by the terminals or in `auth.json` here), "held"
-    or "ending". An account the owner names needs no more than this, like a switch they choose."""
+    (it has none that works), "away" (another Mac has it), "in_use" (by the terminals or in `auth.json` here), "held",
+    "on_hold" (by Claude: no switch goes to it either, and a new sign-in doesn't help) or "ending". An account the owner
+    names needs no more than this, like a switch they choose."""
     ends = number(account.get("login_ends_at"))
     if account.get("provider") not in LINK_PROVIDERS:
         return "app"
@@ -496,6 +497,8 @@ def lend_block(account, now, *, held=()):
         return "in_use"
     if account["id"] in held:
         return "held"
+    if account.get("health") == "on_hold":
+        return "on_hold"
     if (account.get("health") == "needs_signin" or account.get("switchable") is False
             or (account.get("credential") or {}).get("state") == "reauth_required"):
         return "signin"
@@ -527,8 +530,7 @@ def lend_pick(provider, accounts, settings, now, *, held=(), has=(), busy=False,
     rows = []
     for account, block in others:
         room = headroom(account, settings.get("pinned_model"))
-        if (block or account.get("excluded") or account.get("health") == "on_hold" or account_out(account)
-                or (room is not None and room <= 0)):
+        if block or account.get("excluded") or account_out(account) or (room is not None and room <= 0):
             continue
         weekly = next((w for w in account["windows"] if w.get("kind") == "weekly"), {})
         rows.append({"id": account["id"], "label": account["label"], "room": room, "weekly_reset": reset(weekly)})
