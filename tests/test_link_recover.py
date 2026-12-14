@@ -4,11 +4,16 @@ sign-in, never an older one once a newer exists, and nothing AccountDeck does by
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
 import os
+from types import SimpleNamespace as Fake
 import unittest
+from unittest import mock
 
-from accountdeck.core import VAULT_SUFFIX, is_frozen
+from accountdeck.config import SafetyViolation
+from accountdeck.core import VAULT_SUFFIX, DeckError, Store, is_frozen
+from accountdeck.engine import Engine, _record_account
 from accountdeck.link import merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
+from accountdeck.platform.keychain import KeychainError
 
 WORK, HOME, OTHER, SOLO = "work@example.test", "home@example.test", "other@example.test", "solo@example.test"
 APPS = ("claude_cli", "codex")
@@ -33,6 +38,19 @@ def settle(rig, rounds=3):
             if mac.engine is not None:
                 mac.engine.runner.wait(30)
     rig.run()
+
+
+def asked(engine, key, real=Engine._readopt):
+    """Engine._readopt with the line asked of its owner (reports/P3-restore.md, at the top): `restore.given_away` before
+    it changes anything. Once the line is in the engine this asks twice, with the same answer."""
+    try:
+        record = engine.vault.get(key)
+    except DeckError:
+        return real(engine, key)
+    account = _record_account(record)
+    if account is not None and restore.given_away(engine.link, key, account, record):
+        return 0
+    return real(engine, key)
 
 
 class RestoreTestCase(RigTestCase):
@@ -494,12 +512,37 @@ class LostTests(RestoreTestCase):
                 self.assertEqual(laptop.move_state(work), "took")
                 self.kept(rig, main, laptop, work, key)
 
+    def test_after_the_end_of_the_link(self):
+        """§0A A33 point 2: the same after the Laptop's link ended, the app on Work or on Solo. No `link-out` gives a
+        sign-in then (§0A A30), and no link row is written: Work is the Laptop's own, `v2`, in the row of the take's
+        record, on a Mac on its own, and nothing asks. With the app on Work the start saves no second row of it."""
+        for provider in APPS:
+            for in_use in (False, True):
+                with self.subTest(provider=provider, in_use=in_use):
+                    rig, main, laptop, work, before = self.taken(provider, in_use=in_use)
+                    key = laptop.account(work)["id"]
+                    laptop.link.keyring.forget(laptop.link.store)       # as EndTests ends a link
+                    self.put_back(laptop, before, "database")
+                    store = laptop.engine.store
+                    row = store.find(provider, work.identity) or {}
+                    link = laptop.link.store
+                    self.assertEqual((row.get("id"), row.get("owner"), link.role(), link.account(
+                        provider, work.identity), laptop.asks()), (key, "v2", "standalone", None, set()))
+                    self.assertEqual(laptop.engine.vault.account_keys() - {one["id"] for one in store.accounts()},
+                                     set())                 # no record of Work is left without a row
+                    settle(rig)
+                    rig.live(300, step=60)
+                    settle(rig)
+                    self.assertEqual((rig.where(work)["on"], laptop.asks()), (["Laptop"], set()))
+                    rig.nothing_lost()
+
     def test_on_the_main_mac_an_account_that_waits_for_the_owner(self):
         """The Main Mac's database from before the merge plan gave it Solo, the Laptop's own, which waits for the owner
         there (`link_accept_new`, on by default). Solo gets its row back, and waits again: a restore accepts nothing for
-        the owner. (Without its row Solo was gone from the Main Mac's list, its record left in the vault.)"""
-        for provider in APPS:
-            with self.subTest(provider=provider):
+        the owner. (Without its row Solo was gone from the Main Mac's list, its record left in the vault.) With `crash`
+        AccountDeck ends right after the row is made (§0A A33 point 4): the next start's step 1 writes the mark."""
+        for provider, crash in ((provider, crash) for provider in APPS for crash in (False, True)):
+            with self.subTest(provider=provider, crash=crash):
                 rig = self.rig(moves=Moves)
                 main, laptop = rig.mac("Main"), rig.mac("Laptop")
                 main.add(provider, HOME, live=True)
@@ -515,7 +558,21 @@ class LostTests(RestoreTestCase):
                 ref = protocol.account_ref(provider, solo.identity)
                 key = main.engine.store.find(provider, solo.identity)["id"]
                 self.assertTrue(main.link.keyring.load_ledger().held[ref].waits)
-                self.put_back(main, before, "database")       # a new engine, with its own store
+                if crash:
+                    main.stop()
+                    main.put_back(before, "database")
+                    made, real = [], Store.adopt_account
+
+                    def adopt(store, *args, **fields):
+                        made.append(args[0])
+                        return real(store, *args, **fields)
+                    with mock.patch.object(Store, "adopt_account", adopt), main.crash(
+                            after="db:accounts", when=lambda: bool(made)):
+                        main.start()
+                    self.assertEqual(made, [key])
+                    main.start()
+                else:
+                    self.put_back(main, before, "database")       # a new engine, with its own store
                 row = main.engine.store.find(provider, solo.identity) or {"flags": {}}
                 self.assertEqual((row.get("id"), row.get("owner"), (row["flags"].get(moves_module.BROUGHT) or {}).get(
                     "accepted", "no mark")), (key, "v2", None))
@@ -629,6 +686,29 @@ class MergeTests(RestoreTestCase):
                     self.assertEqual((record is None, laptop.link.told["signin"]),
                                      (True, [laptop.account(work)["label"]]))
                     rig.nothing_lost(typed)
+
+    def test_a_row_that_r5_had_only_begun_gets_its_email(self):
+        """The Main Mac's database from R5's first moments, when the plan's give of Solo had made its frozen row there,
+        without an e-mail yet. Put back, step 1 makes the row `v2` with its record, and takes the e-mail from the
+        record: Claude Code's names it, and Codex's sign-in carries it (Codex.identity)."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig = self.rig(moves=Moves)
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                main.add(provider, HOME, live=True)
+                solo = laptop.add(provider, SOLO)
+                rig.link(main, laptop)
+                for mac in (main, laptop):
+                    mac.tick()
+                rig.run()
+                row = main.engine.store.find(provider, solo.identity)
+                self.assertEqual((row["owner"], row["email"]), ("moved", ""))
+                before = main.copy()
+                rig.live(SETTLE + 90)
+                self.put_back(main, before, "database")
+                row = main.engine.store.find(provider, solo.identity)
+                self.assertEqual((row["owner"], row["email"], main.asks()), ("v2", SOLO, set()))
+                rig.nothing_lost()
 
 
 class UseThemHereTests(RestoreTestCase):
@@ -763,6 +843,108 @@ class VaultOnlyTests(RestoreTestCase):
                 self.assertEqual(self.records(main, "link-out-"), [])
                 self.assertEqual(rig.where(other)["on"], ["Main"])
                 rig.nothing_lost()
+
+
+class OwnRestoreTests(RestoreTestCase):
+    """§0A A33 point 3: AccountDeck's own restore of its database (its newest backup, once the database is damaged)
+    gives no row to a record of an account that the ledger item has in `out`, in a link or after one, and the record
+    stays where it is. Engine._readopt asks `restore.given_away`; until the line asked of its owner is there, `asked`
+    does what it will do."""
+    service = LinkService
+
+    @staticmethod
+    def saved(mac, key):
+        """The bytes of the vault's record `key`, or None when there is none."""
+        path = mac.engine.vault.path(key)
+        return path.read_bytes() if path.exists() else None
+
+    def test_what_given_away_answers(self):
+        account, held, unknown = (("codex", name, "", "", "", "") for name in ("out", "held", "unknown"))
+        ref = protocol.account_ref
+        item = Fake(out={ref("codex", "out"): None}, held={ref("codex", "held"): None})
+
+        def link(load, arriving=False):
+            return Fake(keyring=Fake(load_ledger=load), moves=Fake(arriving=lambda provider, record: arriving))
+
+        def refused():
+            raise SafetyViolation()
+
+        def locked():
+            raise KeychainError("The keychain is locked.", "locked")
+        for one, who, answer in ((link(lambda: item), account, True),
+                                 (link(lambda: item, arriving=True), account, False),    # a move brings this sign-in
+                                 (link(lambda: item), held, False), (link(lambda: item), unknown, False),
+                                 (link(lambda: None), account, False),                    # no ledger item
+                                 (link(refused), account, False),     # safe mode without a keychain of a test
+                                 (Fake(moves=Fake(arriving=lambda provider, record: False)), account, False)):
+            self.assertIs(restore.given_away(one, "key", who, {}), answer)
+        with self.assertRaises(KeychainError):
+            restore.given_away(link(locked), "key", account, {})
+
+    @mock.patch.object(Engine, "_readopt", asked)
+    def test_a_record_left_behind_by_a_give(self):
+        """Question 9's walk (reports/P3-restore.md): the Laptop's database from before Solo, its own, put back by hand
+        while its app was on Solo and its merge plan waited. The start saved that login under a new key, and Solo's
+        first record stayed without a row. The owner confirmed, and the plan gave Solo to the Main Mac: the record left
+        behind is the login the Main Mac uses (Codex) or a used-up one (Claude Code). The rig counts a record without
+        a row as usable, so its check is off from there on: this is the leftover that A33 point 3 accepts for 2.4.
+        Then AccountDeck restores its own backup:
+        - "before the give": the backup's row of Solo has no record now. Without the line, `_readopt` removed that row
+          and gave the old record one, which step 1 then froze, deleting the record. Now the row stays, frozen.
+        - "after the end": the link ended, and the owner removed the frozen row of Solo, then the backup. Without the
+          line the old record got a usable row and kept it: no restore runs, the database isn't behind the item."""
+        for provider, case in ((provider, case) for provider in APPS for case in ("before the give", "after the end")):
+            with self.subTest(provider=provider, case=case):
+                rig = self.rig(moves=Moves)
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                main.add(provider, HOME, live=True)
+                work = main.add("claude_cli", WORK)
+                laptop.add(provider, OTHER)
+                rig.link(main, laptop, review=True)
+                for mac in (main, laptop):
+                    mac.tick()
+                rig.run()
+                rig.live(SETTLE)
+                before = laptop.copy()
+                solo = laptop.add(provider, SOLO, live=True)
+                settle(rig)
+                rig.lend(work, laptop)                  # a step of the link: the copy is behind the item since
+                settle(rig)
+                first = laptop.engine.store.find(provider, solo.identity)["id"]
+                rig.check = lambda: None
+                self.put_back(laptop, before, "database")
+                settle(rig)
+                if case == "before the give":
+                    laptop.engine.store.backup()
+                merge.confirm(laptop.link, laptop.engine.snapshot()["link"]["merge"]["rows"])
+                rig.live(SETTLE + 90)
+                settle(rig)
+                left = self.saved(laptop, first)
+                self.assertEqual((laptop.engine.store.account(first), left is None), (None, False))
+                if case == "after the end":
+                    laptop.link.keyring.forget(laptop.link.store)
+                    laptop.stop()
+                    laptop.start()
+                    gone = laptop.engine.store.find(provider, solo.identity)
+                    self.assertEqual(gone["owner"], "moved")
+                    laptop.engine.action("remove", {"id": gone["id"]})
+                    laptop._let_jobs_end()
+                    laptop.engine.store.backup()
+                laptop.stop()
+                laptop.damage_database()
+                laptop.start()
+                for _ in range(2):
+                    store = laptop.engine.store
+                    rows = [(row["owner"], laptop.engine.vault.path(row["id"]).exists()) for row in store.accounts()
+                            if (row["provider"], row["identity"]) == (provider, solo.identity)]
+                    self.assertEqual((rows, store.account(first), self.saved(laptop, first)),
+                                     ([("moved", False)] if case == "before the give" else [], None, left))
+                    there = main.engine.store.find(provider, solo.identity)
+                    self.assertEqual((there["owner"], main.engine.vault.path(there["id"]).exists(), main.asks(),
+                                      laptop.asks()), ("v2", True, set(), set()))
+                    settle(rig)
+                    rig.live(300, step=60)
+                    settle(rig)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ on (§3.4). `restore` puts such a folder right from the item before anything els
 the end of a link" (§0A A30). The database's `ledger` is raised last (§0A A8): until then a crash leaves the next start
 saying "restored" again and every step runs again, so each one may run twice. `put_right` is the part that Use Them Here
 runs on a copied Mac (C2). `vault_only` runs at every start of a linked Mac, after the undo of open moves.
+`given_away` is Engine._readopt's question during AccountDeck's own restore of its database (§0A A33 point 3).
 
 Where the spec leaves a gap this file takes the reading that can't lose a sign-in; reports/P3-restore.md lists each."""
 
@@ -18,6 +19,7 @@ import re
 import sqlite3
 
 from .. import diagnostics
+from ..config import SafetyViolation
 from ..core import RESTORED as DB_RESTORED, DeckError, is_frozen
 from ..platform.facts_mac import remove_work_directory
 from ..platform.keychain import KeychainError
@@ -216,11 +218,13 @@ class _Restore:
                     self.vault.path(key).exists()) else None
                 if record is not None:
                     self._fill(row, record, self.item.held[self._ref(row)].epoch)
-                    continue
-                self._usable(row)
-                if not self.vault.path(key).exists() and row["identity"] != self._live(row["provider"]):
-                    self.signin.append(row["label"])
-        if not (self.ended or self.copy):
+                else:
+                    self._usable(row)
+                    if not self.vault.path(key).exists() and row["identity"] != self._live(row["provider"]):
+                        self.signin.append(row["label"])
+                if verdict == "here" and not self.copy:
+                    self._waits_again(key)
+        if not self.copy:               # also after the end of a link (§0A A33 point 2)
             for ref in self.standing.lost:
                 self._lost(ref)
 
@@ -293,7 +297,9 @@ class _Restore:
 
     def _usable(self, row):
         """Owner `v2`, without the mark of a copied Mac but in C2; the row then says what its record says, or asks for a
-        sign-in when there is none (Engine._follow_record, as after AccountDeck's own restore)."""
+        sign-in when there is none (Engine._follow_record, as after AccountDeck's own restore). An e-mail that is empty
+        is taken from the record when it names one, as Engine._readopt takes it: a row that R5 had only begun when the
+        folder was copied has none yet, and _follow_record doesn't write one."""
         key, flags = row["id"], dict(row["flags"] or {})
         if not self.copy:
             flags.pop("copied", None)
@@ -302,6 +308,12 @@ class _Restore:
             self.rows.update(key, owner="v2", flags=flags)
         if changed or not self.vault.path(key).exists():
             self.engine._follow_record(self.rows.account(key))
+        if not row["email"]:
+            from ..engine import _record_account   # here, not at the top: the engine imports the link
+            record = self.moves._record(key)
+            account = _record_account(record) if isinstance(record, dict) else None
+            if account is not None and account[:2] == (row["provider"], row["identity"]) and account[3]:
+                self.rows.update(key, email=account[3])
 
     def _lost(self, ref):
         """§0A A10 point 9 and A33, for an account that the item holds here and that has no row: when this holding's
@@ -309,12 +321,13 @@ class _Restore:
         names (the Main Mac's own Add, made before the copy and decided after it): a row as R5 makes one, with that
         sign-in. In a record in the vault that no row has and whose sign-in carries the item's epoch (a database put
         back alone, from before the take or from between R4b and R5): that record's row (`_adopt`). Any other stays
-        lost (step 5): a record with another epoch, or with none of its own, stays as it is."""
+        lost (step 5): a record with another epoch, or with none of its own, stays as it is. After the end of a link
+        only the second (§0A A33 point 2): no `link-out` gives a sign-in then (§0A A30), and no link row is written."""
         mark, who = self.item.held.get(ref), self.who.get(ref)
         if mark is None or who is None or ref in self.placed or self._row(ref) is not None:
             return
         provider, identity = who
-        out = self.moves._record(OUT + mark.move) if mark.move else None
+        out = self.moves._record(OUT + mark.move) if mark.move and not self.ended else None
         if _about(out, provider, identity) and _account_of(provider, out["record"]) == identity:
             key = _new_row(self.moves, provider, identity, out["record"], owner="moved")
             if key is not None:
@@ -344,19 +357,34 @@ class _Restore:
 
     def _adopt(self, key, mark):
         """The row of the record `key`, with that key, as Engine._readopt makes one: the record, with the epoch beside
-        it, stays where it is. It is `v2` and says what its record says, as R5 leaves a row; step 4 writes its link row.
-        An account the item says waits for the owner waits again (`flags.brought`, §3.1): a restore accepts nothing for
-        the owner. Store.adopt_account commits on its own, so a crash right after it leaves the row without that mark
-        (reports/P3-restore.md, "A33")."""
+        it, stays where it is. It is `v2` and says what its record says, as R5 leaves a row; in a link step 4 writes its
+        link row. An account the item says waits for the owner waits again (`flags.brought`, §3.1): a restore accepts
+        nothing for the owner. Store.adopt_account commits on its own: after a crash right after it, the next start's
+        step 1 finds the row `here` and writes the mark (`_waits_again`)."""
         from ..engine import _record_account   # here, not at the top: the engine imports the link
         self.rows.adopt_account(key, *_record_account(self.moves._record(key)))
         if mark.waits:
-            peer = self.item.peers.get(mark.origin)
-            brought = {"mac": mark.origin, "name": peer.name if peer else self.moves._name(mark.origin),
-                       "at": self.engine.clock(), "accepted": None}
-            self.rows.update(key, flags={**(self.rows.account(key)["flags"] or {}), BROUGHT: brought})
+            self.rows.update(key, flags={**(self.rows.account(key)["flags"] or {}), BROUGHT: self._brought(mark)})
         self.engine._follow_record(self.rows.account(key))
         diagnostics.log("link.restore_kept", acct=diagnostics.account_ref(key), adopted=True)
+
+    def _waits_again(self, key):
+        """§0A A33 point 4: a row that is `here` waits for the owner again when the item says that its account waits and
+        the row has no mark that waits: a crash right after `_adopt`'s row left it without one. A restore accepts
+        nothing for the owner (§3.1). Not in C2, which leaves rows as they are."""
+        row = self.rows.account(key)
+        mark = self.item.held.get(self._ref(row)) if row is not None else None
+        brought = (row["flags"] or {}).get(BROUGHT) if row is not None else None
+        if mark is not None and mark.waits and not (isinstance(brought, dict) and not brought.get("accepted")):
+            self.rows.update(key, flags={**(row["flags"] or {}), BROUGHT: self._brought(mark)})
+            diagnostics.log("link.restore_waits", acct=diagnostics.account_ref(key))
+
+    def _brought(self, mark):
+        """`flags.brought` again, waiting (§3.1): by the Mac that `held` names, else, as after the end of a link, by
+        another Mac that nothing here names any more (as LinkService._brought_again writes it, §0A A21)."""
+        peer = self.item.peers.get(mark.origin) if mark.origin else None
+        name = (peer.name if peer else self.moves._name(mark.origin)) if mark.origin else None
+        return {"mac": mark.origin, "name": name, "at": self.engine.clock(), "accepted": None}
 
     # ---- step 2: what Recover, a window or a put-away copy could bring back ----
     def _clean(self):
@@ -640,6 +668,30 @@ def _locks(engine, provider, key):
             yield
     finally:
         lock.release()
+
+
+# ---- AccountDeck's own restore of its database (§0A A33 point 3) ----
+
+def given_away(link, key, account, record) -> bool:
+    """For Engine._readopt: True when AccountDeck's own restore of its database gives the record `key` no row.
+    `account` is engine._record_account's answer for its `record`. The ledger item, in a link or after one, has the
+    account in `out`: another Mac has it, or it was put away, and a record of it that no row has is left over from
+    before. It stays where it is, neither deleted nor put away (reports/P3-restore.md, "What no test can catch"). Not
+    the very sign-in that a move is bringing here (Moves.arriving): its row comes back frozen, and the take fills it.
+    False where the item holds the account here or doesn't name it, and where there is no item (also in safe mode
+    without a keychain of a test): then 2.3's readopt. LinkService._believes_restore has read the item already; a
+    keychain that can't be read now raises KeychainError, as the vault's does in `_readopt`, and the readopt waits."""
+    keyring = getattr(link, "keyring", None)
+    if keyring is None:
+        return False
+    try:
+        item = keyring.load_ledger()
+    except SafetyViolation:
+        return False
+    if item is None or account_ref(account[0], account[1]) not in item.out or link.moves.arriving(account[0], record):
+        return False
+    diagnostics.log("link.restore_left", lvl="warning", acct=diagnostics.account_ref(key))
+    return True
 
 
 # ---- what only the vault still knows (§6.11) ----
