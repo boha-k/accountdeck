@@ -371,7 +371,9 @@
       showOn: 'Show on {main}',
       remove: 'Remove…',
       removeInUse: 'Remove… (switch away first)',
-      removeLent: 'Remove… (ask for it back first)'
+      removeLent: 'Remove… (ask for it back first)',
+      // E4: no switch goes to an account another Mac added until it is accepted (DESIGN §0 point 19).
+      acceptFirst: 'Accept {label} on {main} first.'
     },
 
     detail: {
@@ -845,7 +847,7 @@
       giveBack: 'Accounts come back after', giveBackHint: 'Counted from the last session on the Linked Mac.',
       giveBackOptions: ['10 minutes', '30 minutes', '1 hour', '2 hours', '4 hours'],
       linkedTo: 'Linked to {main}', unlink: 'Unlink…',
-      autoBorrow: 'Take an account when Claude Code or Codex starts here',
+      autoBorrow: 'Take an account when Claude Code starts here',
       autoBorrowHint: 'The one with the most room that {main} isn’t using. A notification says which.',
       pause: 'Pause usage checks', pauseHint: 'Background readings stop until you turn this back on.',
       readResets: 'Read Claude limit resets', readResetsHint: 'Shows the limit resets each account holds.',
@@ -928,9 +930,10 @@
       updateNeeded: '{mac} · Update needed',
       updateMac: 'Update AccountDeck on {mac}…',
       endInWindow: 'To end it now, use AccountDeck’s window.',
-      // An account another Mac added, by its e-mail: only on the Main Mac, both or neither (P9 contract §7, §9).
-      accept: 'Use {email} Here ({app})',
-      removeAdded: 'Remove {email} ({app})…'
+      // An account another Mac added, by its e-mail: only on the Main Mac, both or neither (DESIGN §0 point 19). The app
+      // is named only when two such accounts have the same e-mail.
+      accept: 'Use {email} Here', acceptApp: 'Use {email} Here ({app})',
+      removeAdded: 'Remove {email}…', removeAddedApp: 'Remove {email} ({app})…'
     },
 
     welcome: {

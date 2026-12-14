@@ -129,8 +129,10 @@ WORDS = {
     "bar.updateNeeded": "{mac} · Update needed",
     "bar.updateMac": "Update AccountDeck on {mac}…",
     "bar.endInWindow": "To end it now, use AccountDeck’s window.",
-    "bar.accept": "Use {email} Here ({app})",
-    "bar.removeAdded": "Remove {email} ({app})…",
+    "bar.accept": "Use {email} Here",
+    "bar.acceptApp": "Use {email} Here ({app})",
+    "bar.removeAdded": "Remove {email}…",
+    "bar.removeAddedApp": "Remove {email} ({app})…",
     "toolbar.updated": "Updated {age}",
     "sheet.cancel": "Cancel",
     "sheet.ok": "OK",
@@ -723,6 +725,9 @@ def _commands(section, state, targets) -> list:
     out: on a Linked Mac in the Main Mac's section every `there` one, and every `any` one while requests can't go."""
     remote_ok = bool(_link(state).get("remote_actions"))
     found, said = [], set()
+    # An account another Mac added is named by its e-mail; two with the same one (a Claude and a ChatGPT login) by app too.
+    emails = [(item.get("args") or {}).get("email") for item in _items(section.view) if item.get("kind") == "added"]
+    twice = {email for email in emails if email and emails.count(email) > 1}
     for item in _items(section.view):
         for button in item.get("actions") or ():
             ident = button.get("id")
@@ -731,7 +736,7 @@ def _commands(section, state, targets) -> list:
             where = button.get("where")
             if section.remote and (where == "there" or (where == "any" and not remote_ok)):
                 continue
-            text = _command_words(ident, item)
+            text = _command_words(ident, item, twice)
             if not text or text in said:
                 continue
             said.add(text)
@@ -751,7 +756,7 @@ def _commands(section, state, targets) -> list:
     return [one for *_, one in found]
 
 
-def _command_words(ident, item) -> str | None:
+def _command_words(ident, item, twice=frozenset()) -> str | None:
     args = item.get("args") or {}
     accounts = [a for a in args.get("accounts") or () if isinstance(a, dict)]
     n = args.get("n") if _num(args.get("n")) else len(accounts)
@@ -776,8 +781,11 @@ def _command_words(ident, item) -> str | None:
         return WORDS["bar.join"]
     if ident in ("accept", "remove"):
         # By the e-mail the provider showed, never by the label the other Mac chose; without it, neither (P9 §7).
-        app = WORDS.get(f"app.{item.get('provider')}")
-        return t("bar.accept" if ident == "accept" else "bar.removeAdded", email=args["email"], app=app) if args.get("email") and app else None
+        app, email = WORDS.get(f"app.{item.get('provider')}"), args.get("email")
+        if not email or not app:
+            return None
+        key = "bar.accept" if ident == "accept" else "bar.removeAdded"
+        return t(f"{key}App" if email in twice else key, email=email, app=app)
     return None
 
 

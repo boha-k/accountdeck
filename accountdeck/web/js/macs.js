@@ -143,12 +143,16 @@
 
   /** What the link adds to an account's menu: lines as AD.menu takes them, and a '-' before those that are about the deck. */
   function entries(one, ctx) {
-    if (!ctx.linked || !AD.model.SHARED.has(one.provider)) return [];
     const M = AD.copy.menu;
+    // An account another Mac added: no switch goes to it until it is accepted (DESIGN §0 point 19). Its row has Use It Here.
+    const waits = AD.model.waits(one) && !one.active && !ctx.own
+      ? [{ text: M.switch, disabled: true, hint: t(M.acceptFirst, { label: mask(one.label), main: ctx.main || ctx.me.name }) }] : [];
+    if (!ctx.linked || !AD.model.SHARED.has(one.provider)) return waits;
     const can = new Set(one.link_actions);
     const move = can.has('forget') && (ctx.mine.link.moves || []).find((item) => item.account === one.id && (item.actions || []).includes('forget'));
     const mac = can.has('ask_back') && holder(one, ctx);
     return [
+      ...waits,
       can.has('give_back') ? { text: M.giveBack, disabled: ctx.off, run: () => giveBack(one) } : null,
       can.has('keep_here') || can.has('stop_keeping') ? { text: M.keepHere, checked: !!one.kept, disabled: ctx.off, run: () => keep(one, ctx) } : null,
       can.has('ask_back') ? { text: mac ? t(M.askBack, { mac }) : AD.copy.hero.askBack, disabled: ctx.off, run: () => recall(one, true, ctx) } : null,

@@ -56,7 +56,6 @@
 
   // ---- Remove a Mac -------------------------------------------------------------------------------------
 
-  /** Where the owner ends a session of an app's account. */
   /** What the owner can do at the provider if that Mac is lost: one sentence per app, Claude's first (SPEC §0A A20). */
   function ifLost(items, about) {
     const L = words();
@@ -195,8 +194,9 @@
         const L = words();
         if (ctx.mine.link.role !== 'main') return null;
         const macs = (plan.macs || []).map((one) => ({ ...one, name: named(one.mac, ctx) }));
-        const held = (one) => some(labels(one.holds), L.stopHeldOne, L.stopHeld, { mac: one.name });
-        const lost = [...macs.map(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: move.to }))].filter(Boolean);
+        // What each Mac holds, and what the owner can do at the provider if that Mac is lost (DESIGN §0 point 20).
+        const held = (one) => [some(labels(one.holds), L.stopHeldOne, L.stopHeld, { mac: one.name }), ...ifLost(one.holds || [], { mac: one.name })];
+        const lost = [...macs.flatMap(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: move.to }))].filter(Boolean);
         const names = macs.map((one) => one.name);
         return {
           view: 'link-stop', title: L.stopTitle,

@@ -136,28 +136,39 @@ class WhichMac(unittest.TestCase):
 
 
     def test_an_account_another_mac_added_is_offered_by_its_email_with_its_remove_or_not_at_all(self):
-        def waiting(email):
+        def waiting(email, apps=("codex",)):
             def change(own):
-                account = next(a for a in own["accounts"] if a["provider"] == "codex")
-                ids, where = {"provider": "codex", "ids": [account["id"]]}, "there"
-                own["needs"]["items"].insert(0, {
-                    "key": f"added:codex:{account['id']}", "kind": "added", "level": "warn", "provider": "codex", "account": account["id"],
-                    "args": {"mac": "MacBook Pro", "email": email, "label": account["label"], "main": "Mac Studio", "at": None},
-                    "actions": [{"id": "accept", "type": "action", "name": "link-accept", "args": ids, "where": where, "primary": False},
-                                {"id": "remove", "type": "sheet", "name": "remove", "args": {"provider": "codex", "id": account["id"]},
-                                 "where": where, "primary": False}]})
-                own["needs"]["count"] += 1
+                for app in apps:
+                    account = next(a for a in own["accounts"] if a["provider"] == app)
+                    where = "there"
+                    own["needs"]["items"].insert(0, {
+                        "key": f"added:{app}:{account['id']}", "kind": "added", "level": "warn", "provider": app, "account": account["id"],
+                        "args": {"mac": "MacBook Pro", "email": email, "label": account["label"], "main": "Mac Studio", "at": None},
+                        "actions": [{"id": "accept", "type": "action", "name": "link-accept", "args": {"provider": app, "ids": [account["id"]]},
+                                     "where": where, "primary": False},
+                                    {"id": "remove", "type": "sheet", "name": "remove", "args": {"provider": app, "id": account["id"]},
+                                     "where": where, "primary": False}]})
+                    own["needs"]["count"] += 1
             return change
 
+        def offered(items):
+            return {text: item for text, item in lines(items) if "delta@example.test" in text}
+
         menu, engine, _bar, items, targets = bar_on("link-main", change=waiting("delta@example.test"))
-        offered = {text: item for text, item in lines(items) if "delta@example.test" in text}
-        self.assertEqual(sorted(offered), ["Remove delta@example.test (Codex)…", "Use delta@example.test Here (Codex)"])
-        press(menu, targets, offered["Use delta@example.test Here (Codex)"])
+        self.assertEqual(sorted(offered(items)), ["Remove delta@example.test…", "Use delta@example.test Here"])
+        press(menu, targets, offered(items)["Use delta@example.test Here"])
         account = next(a for a in menu.state["accounts"] if a["provider"] == "codex")
         self.assertEqual(engine.asked, [("link-accept", {"provider": "codex", "ids": [account["id"]]})])
+        # The same e-mail for a Claude and a ChatGPT login: each pair says its app, and each accepts its own account.
+        menu, engine, _bar, items, targets = bar_on("link-main", change=waiting("delta@example.test", ("codex", "claude_cli")))
+        both = offered(items)
+        self.assertEqual(sorted(both), ["Remove delta@example.test (Claude Code)…", "Remove delta@example.test (Codex)…",
+                                        "Use delta@example.test Here (Claude Code)", "Use delta@example.test Here (Codex)"])
+        press(menu, targets, both["Use delta@example.test Here (Claude Code)"])
+        account = next(a for a in menu.state["accounts"] if a["provider"] == "claude_cli")
+        self.assertEqual(engine.asked, [("link-accept", {"provider": "claude_cli", "ids": [account["id"]]})])
         _menu, _engine, _bar, items, _targets = bar_on("link-main", change=waiting(None))
         self.assertEqual([text for text, _ in lines(items) if text.startswith(("Use ", "Remove "))], [])
-
 
 if __name__ == "__main__":
     unittest.main()
