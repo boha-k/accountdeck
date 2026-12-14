@@ -885,8 +885,38 @@ class LinkTests(RigTestCase):
         for moves, name in ((SmallMoves, True), (SmallMoves, False), (by_name, True)):
             with self.subTest(moves=moves.__name__, name=name):
                 played(moves, name)
-        self.caught("Claude Code on Main went back to login 1 of work's Claude Code sign-in 1, which Main gave away, "
-                    "and AccountDeck left it there", played, by_name, False)
+        self.caught("Claude Code on Main has login 1 of work's Claude Code sign-in 1, which Main gave away, and "
+                    "AccountDeck left it there", played, by_name, False)
+
+    def test_a_session_writes_back_what_was_put_away(self):
+        """A put-away login was never used up (SPEC §6.14), so this one works. It is a ghost all the same; and it may
+        come back into use, though its move stays `retired`."""
+        def played(moves):
+            rig, main, laptop = self.linked(moves=moves)
+            own, home = laptop.add("claude_cli", WORK, live=True), laptop.add("claude_cli", HOME)
+            session = laptop.session()
+            laptop.tick()
+            laptop.use(home)
+            row, record, store = laptop.account(own), laptop.record(own), laptop.link.store
+            move, me = uuid.uuid4().hex, laptop.id
+            store.add_move(move, kind="retire", provider="claude_cli", identity=own.identity, giver=me, receiver=me,
+                           epoch=1, side="giver", state="freezing", fingerprint=fingerprint(record))
+            laptop.engine.vault.put("link-retired-" + move, {"record": record})
+            laptop.engine.store.update(row["id"], owner="moved")
+            laptop.engine.vault.remove(row["id"])
+            store.set_move(move, "retired")
+            rig.live(60)                                            # the session knows it, and that is no fault
+            session.write_back(name=False)
+            rig.live(60)
+            self.assertEqual(laptop.live(), home.identity)
+            laptop.engine.vault.put(row["id"], record)
+            laptop.engine.store.update(row["id"], owner="v2")
+            laptop.engine.vault.remove("link-retired-" + move)
+            rig.live(60)
+            self.assertEqual(rig.where(own), {"on": ["Laptop"], "under way": [], "put away": [], "lost": False})
+        played(SmallMoves)
+        self.caught("Claude Code on Laptop has login 1 of work's Claude Code sign-in 1, which Laptop put away, and",
+                    played, type("ByName", (SmallMoves,), {"without": "known by its fingerprint"}))
 
     def test_a_power_cut_right_after_a_note(self):
         """The second review's N11: the note is out, and the commit before it is not on the disk yet."""
@@ -999,7 +1029,7 @@ class LinkTests(RigTestCase):
         for who, app in ((work, "Claude Code"), (codex, "Codex")):
             for _ in range(2):
                 air.tick()                                          # ... and within two ticks
-            with self.assertRaisesRegex(AssertionError, f"{app} on Air still has login .* of {who}, which came with"):
+            with self.assertRaisesRegex(AssertionError, f"{app} on Air has login .* of {who}, which came with a copy"):
                 air.tick()
             if who is work:
                 keychain.delete(ITEM, "casey", keychain=air.keychain)
@@ -1048,7 +1078,8 @@ class LinkTests(RigTestCase):
             rig.live(60)
             self.assertEqual((rig.where(work)["on"], laptop.account(work)["owner"]), (["Air"], "v2"))
         played()
-        self.caught("Claude Code on Air still has login", played, forgets="that it may come back")
+        self.caught("Claude Code on Air has login 7 of work's Claude Code sign-in 1, which came with a copy of Laptop",
+                    played, forgets="that it may come back")
         self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, forgets="to save it")
 
     def test_notes_held_back_refused_and_repeated(self):
