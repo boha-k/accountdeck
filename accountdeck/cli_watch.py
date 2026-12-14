@@ -361,7 +361,8 @@ class TranscriptWatcher:
             if limit and tail.session is not None:
                 old = self._stopped.get(tail.session) or {}
                 self._stopped[tail.session] = {"session": tail.session, "name": old.get("name"),
-                                               "project": old.get("project"), "kind": kind, "at": at}
+                                               "project": old.get("project"), "kind": kind, "at": at,
+                                               "hidden": old.get("hidden", False)}
                 self._named_at = -math.inf if not old else self._named_at
             elif tail.session is not None and self._stopped.pop(tail.session, None) is not None:
                 self._changed = True       # went on and failed some other way: its latest line is no limit error
@@ -415,6 +416,12 @@ class TranscriptWatcher:
             signals = list(self._signals)
             self._signals.clear()
         return signals
+
+    def hide(self, sessions):
+        """The owner put these sessions' lines away (`hide-stopped`). One that goes on and is stopped again is news."""
+        with self._lock:
+            for key in set(sessions) & set(self._stopped):
+                self._stopped[key]["hidden"] = True
 
     def stopped(self, now):
         """The main sessions whose latest conversation line is a limit error, newest first."""
@@ -774,6 +781,9 @@ class LimitWatch:
         engine.bump()
 
     # ---- the state ----
+    def hide(self, sessions):
+        self.transcripts.hide(sessions)
+
     def state(self, now):
         """`providers.claude_cli.watch`."""
         with self._lock:

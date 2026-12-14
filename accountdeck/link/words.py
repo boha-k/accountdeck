@@ -1,5 +1,6 @@
 """Every text the link shows (SPEC §8), built on the server and display-ready as `rules.py`'s texts are; the page does
-not mirror them. P4 fills this module; P0 holds what the standalone state needs and the names the others agree on.
+not mirror them. Where the design's copy deck (DESIGN §7, web/js/copy.js) has the same message, its words stand here too:
+a page that knows a kind uses its own, and this text is what the menu, a log or an older page shows.
 
 Texts name Macs by their display names and accounts by their labels, never by an identity. A button that acts on
 another Mac names it ("Switch Mac Studio to Work…"). Countdowns come as a time plus a text; the page may re-render
@@ -7,5 +8,257 @@ the countdown with the mirrored `countdown_text`.
 """
 from __future__ import annotations
 
+from .. import alerts
+from ..rules import clock_text, countdown_text
+from .protocol import LINK_PROVIDERS
+
 TEST_MAC = "Test Mac"                      # this Mac's name in safe mode (§4.1)
-NOT_LINKED = "This Mac isn't linked."      # link.connection.text while standalone
+NOT_LINKED = "This Mac isn’t linked."      # link.connection.text while standalone
+NO_MAC = "No Mac is linked."               # ... and of a Main Mac that has no Linked Mac
+APPS = {provider: alerts.APP_NAMES[provider] for provider in LINK_PROVIDERS}
+
+
+# ---- lengths of time ----
+
+def ago(seconds):
+    """"3 s ago", "2 min ago", "2 hours ago", "3 days ago"."""
+    if seconds < 60:
+        return f"{max(int(seconds), 1)} s ago"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    count, unit = (int(seconds // 3600), "hour") if seconds < 86400 else (int(seconds // 86400), "day")
+    return f"{count} {unit}{'' if count == 1 else 's'} ago"
+
+
+def _minutes(count):
+    """The setting link_return_minutes as the copy deck has it: "30 min", "2 h"."""
+    return f"{count // 60} h" if count % 60 == 0 else f"{count} min"
+
+
+# ---- refusals (§5.2, §5.3) ----
+GONE = "That Mac isn’t linked any more."
+ON_A_LINKED_MAC = "Do this on the Linked Mac."
+NOT_COPIED = "This AccountDeck isn’t a copy from another Mac."
+
+
+def do_this_on(mac):
+    return f"Do this on {mac}."
+
+
+def change_there(main, label):
+    """In a Linked Mac's own view, about an account of the Main Mac's list."""
+    return f"Choose {main} at the top right to change {label}."
+
+
+def unreachable(main):
+    return f"Can’t reach {main}."
+
+
+def no_answer(main):
+    return f"{main} didn’t answer in time. Try again."
+
+
+def setting_waits(main):
+    return f"Can’t reach {main}, so this setting can’t change now."
+
+
+def ask_back_first(label):
+    return f"Ask for {label} back first."
+
+
+# ---- how the link is (§8.1) ----
+CARRIER = {"relay": "Linked through your relay", "folder": "Linked through a folder: updates can take a few minutes"}
+CONNECTION_LEVELS = {"copied": "critical", "off": "info", "removed": "warning", "keys_missing": "warning",
+                     "relay_lost": "warning", "connecting": "info", "offline": "warning", "update_needed": "warning",
+                     "slowed": "info", "ok": "good"}
+
+
+def connection(state, *, role, carrier="relay", main=None, macs=(), heard=None, copied_from=None, waiting=False,
+               carrier_failed=False):
+    """link.connection.text. `main`: the Main Mac's name. On the Main Mac `macs` are its Linked Macs' names. `heard`: how
+    long ago the Main Mac was heard, None for never. `waiting`: the keychain can't be read yet. `carrier_failed`: this
+    Mac can't reach the carrier itself."""
+    by = "the relay" if carrier == "relay" else "the shared folder"
+    last = "" if heard is None else f" Last heard from {main if carrier_failed else 'it'} {ago(heard)}."
+    if state == "copied":
+        return f"This AccountDeck was copied from {copied_from or 'another Mac'}."
+    if state == "off":
+        return NOT_LINKED
+    if state == "removed":
+        return f"{main} removed this Mac from the link."
+    if state == "keys_missing":
+        return "AccountDeck is waiting for the keychain." if waiting else "This Mac’s link keys are missing."
+    if state == "relay_lost":
+        return "The relay doesn’t know this link any more." if carrier == "relay" else "The shared folder is gone."
+    if role == "main":
+        return {"connecting": f"Connecting to {by}…",
+                "offline": f"Linked Macs can’t reach this Mac: {by} doesn’t answer."}.get(state) or (
+                    CARRIER[carrier] if macs else NO_MAC)
+    return {"connecting": f"Connecting to {main}…",
+            "offline": f"Can’t reach {by if carrier_failed else main}.{last}",
+            "update_needed": f"{main} runs another version of AccountDeck."}.get(state) or f"Connected to {main}"
+
+
+def mac(name, *, this=False, state="ok", heard=None, older=True):
+    """macs[].text. `heard`: how long ago, None for never. `older`: while the two can't talk, the update is for that Mac."""
+    if this:
+        return f"{name} · this Mac"
+    if state == "update_needed" and older:
+        return f"{name} · needs an update"
+    if state == "ok" and heard is not None and heard < 60:
+        return f"{name} · connected"
+    return f"{name} · {'not heard from yet' if heard is None else f'last heard {ago(heard)}'}"
+
+
+# ---- an account's link fields (§8.2) ----
+SIGN_IN_AGAIN = "Sign in again"
+
+
+def held_by(name, in_use):
+    return f"{'In use on' if in_use else 'Held by'} {name}"
+
+
+def moving(to, *, back=False):
+    return f"{'Coming back' if back else 'Moving'} to {to}…"
+
+
+def waiting_for(name):
+    return f"Waiting to hear from {name}"
+
+
+def copied(name):
+    """The row of an account that came with a copied Mac and is off there. `name`: the Mac it came from, or None."""
+    return f"Copied from {name or 'another Mac'}, so it’s off here"
+
+
+def returns(main, minutes, *, remaining=None, reachable=True, kept=False, recalled=False):
+    """returns_text of an account this Mac borrows. `remaining`: the seconds until it goes back while no session uses
+    it, else None."""
+    if recalled:
+        return f"{main} asked for it back"
+    if kept:
+        return "Kept on this Mac until you give it back"
+    if not reachable:
+        return f"Goes back when {main} can be reached"
+    return (f"Goes back {_minutes(minutes)} after the last session" if remaining is None
+            else f"Goes back to {main} in {countdown_text(remaining)}")
+
+
+def returns_there(holder, minutes, *, kept=False, recalled=False):
+    """The same on the Main Mac, of an account `holder` has."""
+    if recalled:
+        return "Goes back when no session there uses it"
+    return f"Kept on {holder}" if kept else f"Goes back {_minutes(minutes)} after the last session there"
+
+
+def lend_block(key, provider, main):
+    """Why a Linked Mac can't have an account of the Main Mac's, the first that fits: "review", "unreachable",
+    "unusable", then cli_policy.lend_block's keys. None for "away": place_text says where the sign-in is."""
+    if key is None or key == "away":
+        return None
+    app = APPS[provider]
+    return {"review": "Review this Mac’s accounts first.", "unreachable": unreachable(main),
+            "unusable": f"{app} sign-ins from {main} didn’t work on this Mac.",
+            "in_use": f"{main}’s terminals are using it." if provider == "claude_cli" else f"{app} on {main} is using it.",
+            "held": f"{app} sessions on {main} may still use it.", "on_hold": "Claude has put this account on hold.",
+            "signin": "It needs a new sign-in.", "ending": "Its sign-in ends within 12 hours."}[key]
+
+
+# ---- the merge plan (§7.4) ----
+
+def merge_row(outcome, label, provider, main, *, waits=None):
+    """link.merge.rows[].text: what linking does with one of this Mac's own sign-ins. `waits`: "session" while one here
+    uses it, "mac" until the Mac that has the account was heard, else None."""
+    if outcome == "signin":
+        return f"No Mac has a working sign-in for {label}. Sign in again."
+    if outcome == "coming":
+        then = f"Its sign-in goes to {main}"
+        return f"{label} is only on this Mac. {then}{' when that session ends' if waits == 'session' else ''}."
+    if waits == "session":
+        return f"{APPS[provider]} is running here with {label}. Its sign-in is put away for now when that session ends."
+    if waits == "mac":
+        return f"{label}’s sign-in here is put away for now once the Mac that has it was heard from."
+    return f"{main} already has {label}. The sign-in here is put away for now."
+
+
+def deck_age(seconds):
+    return f"Updated {ago(seconds)}"
+
+
+# ---- the notices (§8.1) ----
+
+def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args):
+    """One entry of link.notice: its level, its text and the buttons it names follow from its kind, its `args` (§8.1's
+    table; contract.LINK_NOTICES checks both) and this Mac, named `me`. `account`: its id in the state, or None."""
+    level, actions, linked = "info", [], role == "linked"
+    main, label = args.get("main"), args.get("label")
+    said = {"account": account, "provider": provider or LINK_PROVIDERS[0]}
+    if kind == "keys_missing":
+        level, actions = "bad" if args["waiting"] else "warn", ["open_macs"]
+        text = ("AccountDeck is waiting for the keychain. Unlock it, or choose Allow when macOS asks." if args["waiting"] else
+                f"{args['mac']}’s link keys are missing. Set up linking again. The accounts on {args['mac']} keep working.")
+    elif kind == "copied":
+        level, actions = "bad", ["use_here", "open_macs"]
+        text = " ".join([connection("copied", role=role, copied_from=args["mac"]), "Its sign-ins work on one Mac at a time.",
+                         *(f"{APPS[app]} is still signed in with a sign-in that came along." for app in args["signed_in"])])
+    elif kind == "relay_lost":
+        gone, stays = args["deleted"], "Every account stays where it is"
+        level, actions = "warn", (["open_macs"] if gone else []) if linked else ["stop" if gone else "relay_again"]
+        text = ("This link was deleted at the relay. "
+                + (f"Set linking up again on {main}, then unlink this Mac and link it again. " if linked
+                   else "Stop linking, then set it up again. ") + f"{stays}." if gone else
+                "The relay doesn’t know this link any more. "
+                + (f"{stays}. Set the relay up again on {main}." if linked else f"{stays} until the relay is set up again."))
+    elif kind == "claimed":
+        level, actions = "warn", ["open_macs", "dismiss"]
+        text = _told("claimed", now, main=me, **args)
+    elif kind == "unusable":
+        level, actions = "warn", ["lend_again"]
+        text = _told("unusable", now, giver=args["from"], mac=args["to"], label=label, **said)
+    elif kind == "keeping":
+        level, text = "warn", _told("swap_blocked", now, **said, **args)
+    elif kind == "deliver":
+        level = "wait"
+        text = (f"{label}’s new sign-in is waiting for {main}. It stays sealed on {me} and goes to {main} when it’s back. "
+                "Don’t sign in again.")
+    elif kind == "recall":
+        actions, text = ["give_back"], f"{main} asked for {label} back. It goes back when no session here uses it."
+    elif kind == "by_hand":
+        text = _told("by_hand", now, me=me, **said, **args)
+    elif kind == "swap":
+        actions, text = ["dismiss"], _told("swapped", now, **said, **args)
+    elif kind == "restored":
+        actions, text = ["dismiss"], _told("restored", now, **args)
+    elif kind == "removed":
+        actions, text = ["dismiss"], f"{main} removed this Mac from the link. It works on its own again. What it held stays here."
+    elif kind == "budget":
+        text = (f"Updates {f'from {main}' if linked else 'to your other Macs'} are slower until "
+                f"{clock_text(args['until'], now, tz)}. The relay is near its daily limit. Actions still go through.")
+    else:
+        raise KeyError(kind)
+    return {"kind": kind, "level": level, "text": text, "provider": provider, "account": account, "args": args,
+            "actions": actions}
+
+
+def _told(window, now, **args):
+    """The words of the alert that tells the same: its title and its message."""
+    alert = alerts.link_alert(window, now, **args)
+    return f"{alert['title']}. {alert['message']}"
+
+
+# ---- the banners (§8.3): (title, message) ----
+
+def offline(main, me, heard):
+    """link_offline. `heard`: how long ago the Main Mac was heard, None for never."""
+    last = "" if heard is None else f"You’re looking at what it sent {ago(heard)}. "
+    return unreachable(main).removesuffix("."), f"{last}Its buttons are off until it’s back. {me} keeps working."
+
+
+def update_gap(mac, old, other, new):
+    """link_update: `mac` runs the older version."""
+    return f"Update AccountDeck on {mac}", f"{mac} runs {old} and {other} runs {new}. They can’t talk until {mac} is updated."
+
+
+def unconfirmed(label, mac):
+    """link_unknown."""
+    return f"{label}’s move to {mac} isn’t confirmed", f"Neither Mac uses {label} until it is."

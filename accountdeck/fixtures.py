@@ -17,11 +17,14 @@ import json
 from pathlib import Path
 import sys
 
-from . import resets, rules, updates
-from .alerts import signin_due
-from .cli_policy import evaluate
-from .contract import ACCOUNT_PROVIDERS, PROVIDERS, UNSAVED_IDS, platform_block, validate_plan, validate_state
-from .link.protocol import POLL_MS_LINKED, short_ref
+from . import needs, resets, rules, updates
+from .alerts import link_alert, provider_of, signin_due
+from .cli_policy import LEND_WHY, evaluate, lend_block, lend_pick
+from .contract import (ACCOUNT_PROVIDERS, PROVIDERS, UNSAVED_IDS, platform_block, terminal_pool, validate_plan,
+                       validate_state)
+from .link import pairing, words
+from .link.deck import account_fields
+from .link.protocol import FORGET_AFTER, LINK_PROVIDERS, POLL_MS, POLL_MS_LINKED, UNKNOWN_AFTER, short_ref
 from .link.service import account_defaults, standalone_state
 from .rules import PRIMARY_KINDS, REFILL_KEEP, clock_text
 from .runway import forecast
@@ -64,28 +67,45 @@ SCENARIOS = {
     "resets": "Limit resets in all three apps: several rows, one not usable, a note, a blocked account, a doubt, none "
               "left; using one works in the demo (one use ends not known)",
     "antigravity-recover": "An Antigravity switch that could not finish or undo itself waits for Recover",
-    # Linked Macs (SPEC §8.5): Mac Studio is the Main Mac, MacBook Pro and MacBook Air are Linked Macs.
-    "link-main": "Main Mac: one account in use on MacBook Pro, one held idle by MacBook Air, one moving to MacBook Pro; "
-                 "Ask for It Back",
-    "link-linked": "Linked Mac: Work in use here and going back in 12 min; the Main Mac's accounts on Mac Studio, one "
-                   "in use there; a request waiting; the deck 3 s old",
-    "link-offline": "Linked Mac: Mac Studio unheard for 2 hours: banner, actions off, the deck's age, the borrowed "
-                    "account at 97 % with the 99 % note",
-    "link-pair-main": "Main Mac: an invite taken by MacBook Pro, its code to type with 4 tries left",
-    "link-pair-new": "A Mac joining: the code to type on Mac Studio",
-    "link-merge": "Main Mac: the merge plan for MacBook Pro, one row of each outcome",
-    "link-unknown": "Main Mac: a move unknown for 3 hours, one unknown for over 3 days with Forget This Move and an "
-                    "alert",
-    "link-restored": "Linked Mac whose data was put back from a copy: its old sign-in of Work, which is on Mac "
-                     "Studio, was put away",
+    # The pages of the design that no scenario above shows (DESIGN §11.3).
+    "attention": "One account signed out, three sign-ins ending within the week, Claude Desktop waiting for its session",
+    "all-out": "Every Claude Code account is out; two have limit resets",
+    "signed-out-in-use": "The account Codex uses is signed out",
+    "desktop-unsaved": "Claude Desktop is signed in with an account that isn't saved",
+    "recover-desktop": "A Claude Desktop switch that was cut short waits for Recover",
+    # Linked Macs (SPEC §8.5): Mac Studio is the Main Mac, the others are Linked Macs. On a Linked Mac example_state and
+    # the demo also have the Main Mac's view, asked for with its `ref` (`mac`).
+    "link-main": "Main Mac: an account in use on MacBook Pro, one held by MacBook Air, one on its way to MacBook Pro",
+    "link-main-none": "Main Mac: MacBook Pro is linked and has nothing from the deck",
+    "link-many": "Main Mac: four Macs, one of them not reached",
+    "link-main-alone": "Main Mac: no Linked Mac is left",
     "link-update": "Main Mac: MacBook Pro runs an AccountDeck too old to talk to it",
-    "link-removed": "A Mac that Mac Studio removed from the link: standalone again, with the notice; what it held "
-                    "stays",
-    "link-swap": "Linked Mac: two Claude Code accounts during a swap, the old one going back",
-    "link-deliver": "Linked Mac: a new sign-in waiting to be stored on Mac Studio, which can't be reached",
-    "link-kept": "Linked Mac: one account kept on this Mac, one Mac Studio asked for back",
+    "link-unknown": "Main Mac: a move unknown for 3 hours, and one since Saturday with Forget This Move",
+    "link-pair-main": "Main Mac: an invite taken by MacBook Pro, its code to type with 4 tries left",
+    "link-claimed": "Main Mac: MacBook Pro says it has two accounts that were never lent to it",
+    "link-relay-lost": "Main Mac: the relay doesn't know this link any more",
+    "link-relay-deleted": "Main Mac: the link was deleted at the relay, so linking can be stopped here",
+    "link-linked": "Linked Mac: Beta in use here, going back in 12 min; a request waiting; the deck 3 s old",
+    "link-linked-attention": "Linked Mac: the Main Mac's view has two things that need the owner, one about this Mac",
+    "link-linked-none": "Linked Mac: nothing from the Main Mac in use here",
+    "link-kept": "Linked Mac: one account kept here, one the Main Mac asked back",
+    "link-offline": "Linked Mac: the Main Mac unheard for 2 hours, the borrowed account almost out",
+    "link-pays": "Linked Mac: the borrowed account is out, no other can come, and it goes on with usage credits",
+    "link-deliver": "Linked Mac: a new sign-in waits for the Main Mac, which can't be reached",
+    "link-swap": "Linked Mac: swapped Beta for Theta, Beta on its way back",
+    "link-update-linked": "Linked Mac: it runs an AccountDeck too old to talk to its Main Mac",
+    "link-merge": "Linked Mac: what linking does with its own sign-ins, waiting for the owner",
+    "link-restored": "Linked Mac: its data was put back from a copy, sign-ins didn't work here, one was made by hand, and "
+                     "the relay is near its daily limit",
+    "link-keys-missing": "Linked Mac: its link keys are gone",
+    "link-pair-new": "A Mac that is being linked: the code to type on the Main Mac",
+    "link-pair-failed": "A Mac whose link failed: the other side didn't know the code",
+    "link-removed": "A Mac its Main Mac removed from the link; what it held stays",
+    "link-copied": "A Mac whose data was copied from MacBook Pro: what came along is off",
 }
 LINK_SCENARIOS = tuple(name for name in SCENARIOS if name.startswith("link-"))
+# Why the terminals changed accounts in `terminal` and `resets-soon`, as cli_policy says it.
+AUTO_REASON = "Alpha was down to 5% of its 5-hour limit; Beta’s weekly limit resets soonest."
 PLANS = {
     "idle": "Claude switch with only idle sessions: Switch now is the default",
     "busy": "Claude switch while a Code session is working: Switch when Claude is idle is the default",
@@ -443,11 +463,12 @@ def _steps(label, now, progress):
     return steps
 
 
-def _pending(now, phase, message, cancellable, progress, *, consent="idle", waiting_on=(), plan=None):
-    pending = {"id": "op_7", "kind": "switch", "provider": "claude", "account": "acc_4", "label": "Delta",
+def _pending(now, phase, message, cancellable, progress, *, account="acc_4", label="Delta", consent="idle", waiting_on=(),
+             plan=None):
+    pending = {"id": "op_7", "kind": "switch", "provider": "claude", "account": account, "label": label,
                "phase": phase, "message": message, "cancellable": cancellable, "started": now - 40,
                "eta_seconds": None if phase == "waiting_idle" else 25, "consent": consent,
-               "waiting_on": list(waiting_on), "steps": _steps("Delta", now, progress)}
+               "waiting_on": list(waiting_on), "steps": _steps(label, now, progress)}
     if plan is not None:
         pending["plan"] = plan
     return pending
@@ -466,7 +487,7 @@ def _report(now, verify_reason):
                                "detail": "Tied to each account; some may ask you to sign in once.", "count": 4},
                               {"label": "Claude in Chrome / Remote Control",
                                "detail": "May need re-pairing on this account."}],
-            "manifest": "op_7", "error": None}
+            "manifest": "op_7", "error": None, "undo": {"provider": "claude", "account": "acc_1"}}
 
 
 def _typical_accounts(active="acc_1"):
@@ -505,8 +526,10 @@ def _events(now):
 
 
 def _scenario(name, now):
-    if name in LINK_SCENARIOS:
+    if name.startswith("link-"):
         return _link_scenario(name, now)
+    if name in ("attention", "all-out", "signed-out-in-use", "desktop-unsaved", "recover-desktop"):
+        return _design_scenario(name, now)
     requested = name
     if name in ("terminal", "update-available"):
         name = "typical"
@@ -847,15 +870,25 @@ def terminal_watch(now, scenario):
     at = now - 3 * 3600
     return {"running": True, "last": {"at": at, "kind": "weekly", "account": "cli_alpha", "counted": True, "reaction_s": 6.2},
             "stopped": [{"session": "4f0c7d3a-9d1b-4a52-8a43-0f6e2b7c1d11", "name": "Fix the flaky importer test", "project": "billing",
-                         "kind": "weekly", "at": at},
-                        {"session": "b83a1e60-27c4-4d0e-9f15-6c2d8e4a7b22", "name": None, "project": None, "kind": "weekly", "at": at - 40}]}
+                         "kind": "weekly", "at": at, "hidden": False},
+                        {"session": "b83a1e60-27c4-4d0e-9f15-6c2d8e4a7b22", "name": None, "project": None, "kind": "weekly",
+                         "at": at - 40, "hidden": False}]}
 
 
-def terminal_runway(accounts, settings, now, scenario):
-    """`providers.claude_cli.runway` of a scenario: only the `runway` scenario has history behind it, 10 weekly
-    points an hour on the active account over the last 6 hours."""
-    rows = [a for a in accounts if a["provider"] == "claude_cli"]
+def terminal_runway(accounts, settings, now, scenario, *, steady=False):
+    """`providers.claude_cli.runway` of a scenario. The `runway` one has history behind it, 10 weekly points an hour on the
+    active account over the last 6 hours; with `steady` each account auto-switch may use was used at one pace since its
+    week began; the others have none."""
+    rows = [a for a in accounts if a["provider"] == "claude_cli" and not a["remote"]]
     readings = {}
+    if steady:
+        for account in rows:
+            week = next((w for w in account["windows"] if w["kind"] == "weekly"), None)
+            if week is None or not week["used"] or week["reset"] is None or account["excluded"]:
+                continue
+            began, read = week["reset"] - week["minutes"] * 60, account["last_good_at"]
+            readings[account["id"]] = [{"at": at, "used": week["used"] * (at - began) / (read - began), "reset": week["reset"]}
+                                       for at in (read - hours * HOUR for hours in range(6, -1, -1)) if at >= began]
     if scenario == "runway":
         readings = {a["id"]: [{"at": now - hours * 3600, "used": a["windows"][0]["used"] - hours * 10.0, "reset": a["windows"][0]["reset"]}
                               for hours in range(6, -1, -1)] for a in rows if a["active"]}
@@ -892,270 +925,608 @@ def _fifty_accounts():
     return accounts
 
 
-# ---- Linked Macs (SPEC §8): the link block, the accounts' link fields and the link scenarios (§8.5) ----
-MAIN_MAC, PRO, AIR = "Mac Studio", "MacBook Pro", "MacBook Air"
-_CARRIER_TEXT = {"relay": "Linked through your relay",
-                 "folder": "Linked through a folder: updates can take a few minutes"}
-# label: (app, id, plan, (5-hour used, reset in), (weekly used, reset in)); the same accounts on every Mac.
-_LINK_ACCOUNTS = {
-    "Work": ("claude_cli", "cli_work", "Max", (62, 7200), (48, 300000)),
-    "Personal": ("claude_cli", "cli_personal", "Max", (35, 9000), (30, 400000)),
-    "Side": ("claude_cli", "cli_side", "Pro", (12, 12000), (22, 450000)),
-    "Lab": ("claude_cli", "cli_lab", "Max", (5, 16000), (40, 200000)),
-    "Spare": ("claude_cli", "cli_spare", "Max", (0, None), (15, 500000)),
-    "Codex main": ("codex", "acc_6", "pro", (30, 10800), (36, 172800)),
-    "Codex team": ("codex", "acc_7", "plus", (10, 14000), (55, 300000)),
-    "Desk": ("claude", "acc_1", "max", (20, 11000), (40, 250000)),
-}
+# ---- the design's made-up accounts (DESIGN §11.3; the mock's js/scenes.js) ----
+# What is left, in per cent, and the seconds to the reset: of the 5-hour limit (None: it hasn't started) and of the
+# weekly one. The scenarios a page of the design is drawn from show these, so that a picture of the build can be laid
+# beside the mock's, whose "now" is a Monday at 13:50.
+HOUR, DAY = 3600, 86400
+_CLAUDE_CODE = {
+    "Alpha": ((62, 2400), (70, 241800)), "Beta": ((96, 13200), (90, 511800)), "Gamma": ((55, 3600), (48, 187800)),
+    "Delta": ((91, 9000), (35, 285000)), "Epsilon": (None, (81, 411000)), "Zeta": ((73, 6600), (52, 321000)),
+    "Eta": ((40, 1800), (58, 159000)), "Theta": ((88, 4800), (74, 335400)), "Iota": ((84, 7800), (17, 256200)),
+    "Kappa": ((66, 4200), (71, 587400))}
+_CODEX = {"Codex main": ((70, 10800), (64, 418200)), "Codex spare": (None, (88, 87000))}
+_DESKTOP = ("Alpha", "Beta", "Gamma")           # in Claude Desktop, with the numbers they have in Claude Code
+_ALL_OUT = {                                    # in the order they come back
+    "Alpha": ((30, 2400), (0, 241800)), "Eta": ((0, 1800), (14, 159000)), "Gamma": ((0, 3600), (9, 187800)),
+    "Kappa": ((0, 4200), (20, 587400)), "Beta": ((0, 4800), (12, 335400)), "Zeta": ((0, 6600), (6, 321000)),
+    "Epsilon": ((0, 7500), (3, 411000)), "Iota": ((4, 7800), (0, 256200)), "Delta": ((2, 9000), (0, 285000)),
+    "Theta": ((1, 13200), (0, 511800))}
 _LIVE = {"state": "live", "expires_in": 6000}
+_SIGNED_OUT = {"reading": None, "health": "needs_signin",
+               "credential": {"state": "reauth_required", "last_outcome": "4xx"},
+               "error": {"code": "reauth_required", "message": "Sign-in needs renewing.", "since": -2400}}
 
 
-def _mac_ref(name):
-    """A made-up Mac's ref: its id is a hash of its name, so every scenario names each Mac the same way."""
-    return short_ref("mac", hashlib.sha256(name.encode()).hexdigest()[:32])
+def _design_resets(label):
+    """The limit resets of the design's accounts in Claude Code: a Fable reset for Alpha, a launch reset for two."""
+    grants = [_grant("grant_fable", left=1, ends=7 * DAY, fable=True, clears=["seven_day_fable", "five_hour"])] \
+        if label == "Alpha" else []
+    if label in ("Alpha", "Theta"):
+        grants.append(_grant("grant_launch", kind="full", left=1, ends=10 * DAY, label="Opus 5.5 launch reset"))
+    return {"cedar": _cedar(grants)} if grants else {}
 
 
-def _mac(name, role, *, this=False, state="ok", text=None, version="2.4.0", in_use=False, holds=(), actions=()):
-    return {"ref": _mac_ref(name), "name": name, "role": role, "this": this, "state": state,
-            "text": text or (f"{name} · this Mac" if this else f"{name} · connected"), "version": version,
-            "in_use": in_use, "holds": list(holds), "actions": list(actions)}
+def _design_account(app, label, limits, **spec):
+    """One of the design's accounts: `spec` as `_account` reads it."""
+    (five, week), key = limits, label.lower().removeprefix("codex ")
+    windows = [_w("five_hour", 0) if five is None else _w("five_hour", 100 - five[0], five[1]),
+               _w("seven_day", 100 - week[0], week[1])]
+    spec = {"checked": -60, "login_ends": 29 * DAY, "credential": _LIVE if spec.get("active") else {}, **spec}
+    if app == "codex":
+        return _codex(f"cdx_{key}", label, windows, **{"email": f"{key}@example.test",
+                                                       "plan": "pro" if label == "Codex main" else "plus", **spec})
+    if app == "claude":
+        return _claude(f"dsk_{key}", label, windows, **spec)
+    return _terminal(key, label, "Max", windows, **{"excluded": label == "Kappa", **_design_resets(label), **spec})
 
 
-def _move(account, giver, receiver, state, text, since, *, provider="claude_cli", actions=()):
-    return {"ref": short_ref("mv", f"{account}/{giver}/{receiver}"), "account": account, "provider": provider,
-            "from": giver, "to": receiver, "state": state, "text": text, "since": since, "actions": list(actions)}
+def _design(claude_code=None, *, uses=None, differs=None):
+    """The accounts of the design's pages: ten in Claude Code (`claude_code`: other numbers for them, in their order),
+    two in Codex, three in Claude Desktop. `uses` names the one an app is on where that isn't the usual one, None for
+    none; `differs` says what else is different about some: {(app, label): spec}."""
+    uses = {"claude_cli": "Alpha", "codex": "Codex main", "claude": "Alpha", **(uses or {})}
+    tables = {"claude_cli": claude_code or _CLAUDE_CODE, "codex": _CODEX,
+              "claude": {label: _CLAUDE_CODE[label] for label in _DESKTOP}}
+    return [_design_account(app, label, limits, **{"active": uses[app] == label, **(differs or {}).get((app, label), {})})
+            for app, table in tables.items() for label, limits in table.items()]
 
 
-def _link_block(role, this, now, *, connection=None, heard=3, carrier="relay", main_labels=("Personal", "Codex main"),
-                **parts):
-    """A link block, its fields replaced by `parts`. `heard`: seconds since the Main Mac (on a Linked Mac) or the last
-    Linked Mac (on the Main Mac) was heard, None for never; return_minutes and auto_borrow follow the settings
-    (example_state)."""
-    block = standalone_state(this, return_minutes=None, auto_borrow=None)
-    if role != "standalone":
-        text = f"Connected to {MAIN_MAC}" if role == "linked" else _CARRIER_TEXT[carrier]
-        block.update(role=role, this_mac={"name": this, "ref": _mac_ref(this)},
-                     setup={"state": role, "carrier": carrier, "carrier_text": _CARRIER_TEXT[carrier]},
-                     connection={"state": "ok", "text": text, "level": "good", "carrier": carrier,
-                                 "heard_at": None if heard is None else now - heard})
-    if role == "linked":
-        cli, codex = main_labels
-        block.update(poll_ms=POLL_MS_LINKED, remote_actions=True, deck={"at": now - 3, "age_text": "Updated 3 s ago"},
-                     main={"name": MAIN_MAC, "ref": _mac_ref(MAIN_MAC), "pending": None,
-                           "providers": {"claude_cli": {"active_label": cli, "switching": False},
-                                         "codex": {"active_label": codex, "switching": False}}})
-    if connection:
-        block["connection"] = {**block["connection"], **connection}
-    block.update(parts)
-    return block
+def _design_agy(now, *, second=True):
+    """The design's Antigravity: Personal, signed in and read 4 minutes ago, and Work, read 3 hours ago."""
+    def reading(age, gemini, other):
+        """Each group: (5-hour left in per cent, seconds to its reset), the same of its week; None: not started."""
+        buckets = {}
+        for name, (five, week) in (("gemini", gemini), ("3p", other)):
+            for window, limit in (("5h", five), ("weekly", week)):
+                buckets[f"{name}-{window}"] = 1.0 if limit is None else (limit[0] / 100, limit[1] + age)
+        return agy_reading(now - age, buckets)
+
+    personal = _agy("Personal", "personal@example.test", active=True,
+                    usage=reading(240, ((55, 5400), (72, 403800)), (None, (96, 403800))))
+    work = _agy("Work", "work@example.test", usage=reading(3 * HOUR, (None, (35, 69000)), (None, (88, 69000))))
+    return {"installed": True, "store": {"state": "ok", "reason": None, "message": None}, "notice_seen": True,
+            "signed_in": "personal@example.test", "accounts": [personal, work] if second else [personal],
+            "refresh": {"busy": False, "last_try": now - 240, "next_allowed": None}}
 
 
-def _acct(label, link=None, *, five=None, **spec):
-    """An account of the link scenarios with its link fields (`link`: the §8.2 fields that are not the defaults)."""
-    provider, aid, plan, five_hour, weekly = _LINK_ACCOUNTS[label]
-    windows = [_w("five_hour", *(five or five_hour)), _w("seven_day", *weekly)]
-    if provider == "codex":
-        return _codex(aid, label, windows, plan=plan, link=link, **spec)
-    row = _claude(aid, label, windows, plan=plan, link=link, **{"credential": {"state": "fresh"}, **spec})
-    row["provider"] = provider
-    return row
-
-
-def _lent(label, link):
-    """An account the Main Mac gave away: frozen here (owner "moved", no record), as every build since 2.0 sees it."""
-    return _acct(label, link, owner="moved", switchable=False, login_ends=None)
-
-
-def _from_main(label, *, used=False, lend_block=None, use_here=False, **spec):
-    """A Linked Mac's row of an account the Main Mac holds, drawn from the deck."""
-    link = {"place": "main", "remote": True, "in_use_on": MAIN_MAC if used else None,
-            "place_text": f"In use on {MAIN_MAC}" if used else f"On {MAIN_MAC}", "lend_block": lend_block,
-            "link_actions": ["use_here"] if use_here else []}
-    return _acct(label, link, switchable=False, **spec)
-
-
-def _link_scenario(name, now):
-    """The accounts, link block, banners, alerts and events of a link scenario (SPEC §8.5)."""
-    hours, days = 3600, 86400
-    in_use_main = {"place": "here", "in_use_on": MAIN_MAC, "place_text": "In use here"}
-    in_use_pro = {"place": "here", "in_use_on": PRO, "place_text": "In use here"}
-    terminals = f"{MAIN_MAC}'s terminals are using it."
-    codex_there = f"Codex on {MAIN_MAC} is using it."
-    has_one = "This Mac already has a Claude Code account. Give it back first."
-    offline = f"Can't reach {MAIN_MAC}."
-    desk = _acct("Desk", active=True, credential=_LIVE)
-    main_rows = [_acct("Personal", in_use_main, active=True, credential=_LIVE), _acct("Spare", {"place": "here"}),
-                 _acct("Codex main", in_use_main, active=True, credential=_LIVE)]
-    linked = {"id": 94, "at": now - days, "kind": "link", "message": f"Linked {PRO}."}
-    spec = {"events": [linked]}
-    this_main = _mac(MAIN_MAC, "main", this=True)
-    if name == "link-main":
-        spec["accounts"] = [
-            main_rows[0],
-            _lent("Work", {"place": "other", "in_use_on": PRO, "place_text": f"In use on {PRO}",
-                           "link_actions": ["ask_back"]}),
-            _lent("Side", {"place": "other", "place_text": f"Held by {AIR}", "link_actions": ["ask_back"]}),
-            _lent("Lab", {"place": "moving", "place_text": f"Moving to {PRO}…"}),
-            main_rows[1], main_rows[2], _acct("Codex team", {"place": "here"}), desk]
-        spec["link"] = _link_block("main", MAIN_MAC, now, heard=20,
-                                   moves=[_move("Lab", MAIN_MAC, PRO, "moving", f"Moving to {PRO}…", now - 4)],
-                                   macs=[this_main,
-                                         _mac(PRO, "linked", text=f"{PRO} · last heard 20 s ago", in_use=True,
-                                              holds=["Work"], actions=["remove"]),
-                                         _mac(AIR, "linked", text=f"{AIR} · last heard 2 min ago", holds=["Side"],
-                                              actions=["remove"])])
-    elif name == "link-linked":
-        spec["accounts"] = [
-            _acct("Work", {**in_use_pro, "returns_at": now + 720, "returns_text": f"Goes back to {MAIN_MAC} in 12 min",
-                           "link_actions": ["give_back", "keep_here"]}, active=True, credential=_LIVE),
-            _from_main("Personal", used=True, lend_block=terminals), _from_main("Spare", lend_block=has_one),
-            _acct("Side", {"place": "other", "remote": True, "place_text": f"Held by {AIR}"}, owner="moved",
-                  switchable=False),
-            _from_main("Codex main", used=True, lend_block=codex_there), _from_main("Codex team", use_here=True), desk]
-        spec["link"] = _link_block("linked", PRO, now, macs=[
-            _mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True, holds=["Work"]),
-            _mac(AIR, "linked", text=f"{AIR} · last heard 2 min ago", holds=["Side"])],
-            requests=[{"ref": short_ref("rq", "request-1"), "text": f"Waiting for {MAIN_MAC}…", "since": now - 2}])
-        spec["alerts"] = [{"id": "lk_al_41", "kind": "reset_confirmed", "level": "good", "account": "cli_personal",
-                           "window": "five_hour", "title": "Personal's 5-hour limit refilled",
-                           "message": "Personal is ready again.", "at": now - 600, "snoozed_until": None,
-                           "dismissed": False}]
-    elif name in ("link-offline", "link-deliver"):
-        away, told = (2 * hours, "2 hours") if name == "link-offline" else (600, "10 min")
-        spec["accounts"] = [
-            _acct("Work", {**in_use_pro, "link_actions": ["give_back", "keep_here"]}, active=True, credential=_LIVE,
-                  five=(97, 3000) if name == "link-offline" else None),
-            *(_from_main(label, used=label in ("Personal", "Codex main"), lend_block=offline, checked=-away)
-              for label in ("Personal", "Spare", "Codex main", "Codex team")), desk]
-        spec["banners"] = [_banner("link_offline", f"Can't reach {MAIN_MAC}",
-                                   f"Last heard from it {told} ago. You're seeing what it last sent; changes to its "
-                                   "accounts are off.", actions=["link-retry"])]
-        parts = {"moves": [], "notice": {"kind": "keeping", "level": "warning",
-                                         "text": f"Can't reach {MAIN_MAC}, so this Mac keeps using Work up to 99 %."}}
-        if name == "link-deliver":
-            parts = {"moves": [_move("Lab", PRO, MAIN_MAC, "unknown", f"Waiting to hear from {MAIN_MAC}", now - 480)],
-                     "notice": {"kind": "deliver", "level": "info",
-                                "text": f"Lab's new sign-in will be stored on {MAIN_MAC} when it can be reached."}}
-        spec["link"] = _link_block("linked", PRO, now, remote_actions=False, heard=away,
-                                   connection={"state": "offline", "level": "warning",
-                                               "text": f"Can't reach {MAIN_MAC}. Last heard from it {told} ago."},
-                                   deck={"at": now - away, "age_text": f"Updated {told} ago"},
-                                   macs=[_mac(MAIN_MAC, "main", state="offline",
-                                              text=f"{MAIN_MAC} · last heard {told} ago"),
-                                         _mac(PRO, "linked", this=True, in_use=True, holds=["Work"])], **parts)
-    elif name == "link-pair-main":
-        spec["accounts"] = [*main_rows, desk]
-        spec["link"] = _link_block("main", MAIN_MAC, now, macs=[this_main], heard=None,
-                                   connection={"text": "No Mac is linked yet.", "level": "info"},
-                                   invite={"state": "code_needed", "expires_at": now + 540, "tries_left": 4,
-                                           "joiner": PRO})
-        spec["events"] = []
-    elif name == "link-pair-new":
-        spec["accounts"] = [_acct("Work", active=True, credential=_LIVE),
-                            _acct("Codex team", active=True, credential=_LIVE), desk]
-        spec["link"] = _link_block("standalone", PRO, now, this_mac={"name": PRO, "ref": _mac_ref(PRO)},
-                                   join={"state": "show_code", "code": "K7QF-3MXP",
-                                         "text": f"Enter this code on {MAIN_MAC}"})
-        spec["events"] = []
-    elif name == "link-merge":
-        spec["accounts"] = [*main_rows, _acct("Work", {"place": "here"}), _acct("Codex team", {"place": "here"}), desk]
-        spec["link"] = _link_block("main", MAIN_MAC, now, macs=[
-            this_main, _mac(PRO, "linked", text=f"{PRO} · joined just now", actions=["remove"])], merge={
-            "state": "ready", "rows": [
-                {"account": "Personal", "provider": "claude_cli", "outcome": "kept",
-                 "text": f"Stays on {MAIN_MAC}. Nothing changes."},
-                {"account": "Work", "provider": "claude_cli", "outcome": "coming",
-                 "text": f"On both Macs. {PRO}'s sign-in lasts longer, so it replaces {MAIN_MAC}'s."},
-                {"account": "Side", "provider": "claude_cli", "outcome": "staying",
-                 "text": f"Claude Code is running on {PRO} with Side. It stays there, borrowed, until 30 minutes "
-                         "after the last session ends."},
-                {"account": "Codex team", "provider": "codex", "outcome": "retired",
-                 "text": f"On both Macs. {PRO}'s copy is removed there. No new sign-in."},
-                {"account": "Lab", "provider": "claude_cli", "outcome": "new",
-                 "text": f"Only on {PRO}. Its sign-in moves to {MAIN_MAC}."}]})
-        spec["events"] = [{**linked, "at": now - 30}]
-    elif name == "link-unknown":
-        lost = 3 * days + 2 * hours
-        spec["accounts"] = [
-            main_rows[0], _lent("Lab", {"place": "unknown", "place_text": f"Waiting to hear from {PRO}"}),
-            _lent("Side", {"place": "unknown", "place_text": f"Waiting to hear from {AIR}",
-                           "link_actions": ["forget"]}), main_rows[1], main_rows[2], desk]
-        spec["link"] = _link_block("main", MAIN_MAC, now, heard=3 * hours, macs=[
-            this_main, _mac(PRO, "linked", state="offline", text=f"{PRO} · last heard 3 hours ago", actions=["remove"]),
-            _mac(AIR, "linked", state="offline", text=f"{AIR} · last heard 3 days ago", actions=["remove"])], moves=[
-            _move("Lab", MAIN_MAC, PRO, "unknown", f"Waiting to hear from {PRO}", now - 3 * hours),
-            _move("Side", MAIN_MAC, AIR, "unknown", f"Waiting to hear from {AIR}", now - lost, actions=["forget"])])
-        spec["banners"] = [_banner("link_unknown", f"Side's move to {AIR} isn't confirmed",
-                                   "Neither Mac uses it until it is.")]
-        spec["alerts"] = [{"id": "al_51", "kind": "link", "level": "warning", "account": "cli_side", "window": None,
-                           "title": f"{AIR} hasn't been heard from in 3 days",
-                           "message": f"Side's move to it isn't confirmed. If {AIR} is lost, remove it in Settings.",
-                           "at": now - 2 * hours, "snoozed_until": None, "dismissed": False}]
-    elif name == "link-restored":
-        spec["accounts"] = [
-            _from_main("Personal", used=True, lend_block=terminals), _from_main("Work", use_here=True),
-            _from_main("Spare", use_here=True), _from_main("Codex main", used=True, lend_block=codex_there),
-            _from_main("Codex team", use_here=True), desk]
-        spec["link"] = _link_block("linked", PRO, now, macs=[
-            _mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True)],
-            notice={"kind": "restored", "level": "info",
-                    "text": "AccountDeck's data on this Mac was restored from a copy. "
-                            f"Work is on {MAIN_MAC}, so its copy here was put away."})
-    elif name == "link-update":
-        spec["accounts"] = [main_rows[0], _lent("Work", {"place": "other", "place_text": f"Held by {PRO}"}),
-                            main_rows[1], main_rows[2], desk]
-        spec["link"] = _link_block("main", MAIN_MAC, now, macs=[
-            _mac(MAIN_MAC, "main", this=True, version="2.5.0"),
-            _mac(PRO, "linked", state="update_needed", text=f"{PRO} · needs an update", version="2.4.0",
-                 holds=["Work"], actions=["remove"])],
-            connection={"state": "update_needed", "text": f"Update AccountDeck on {PRO}.", "level": "warning"})
-        spec["banners"] = [_banner("link_update", f"Update AccountDeck on {PRO}",
-                                   f"{PRO} runs AccountDeck 2.4.0, which can't talk to this Mac's 2.5.0. Moves, the "
-                                   "deck and its actions wait until it is updated.")]
-    elif name == "link-removed":
-        spec["accounts"] = [_acct("Work", active=True, credential=_LIVE), desk]
-        spec["link"] = _link_block("standalone", PRO, now, connection={
-            "state": "removed", "text": f"{MAIN_MAC} removed this Mac from the link.", "level": "warning",
-            "heard_at": now - 60})
-        spec["banners"] = [_banner("link_removed", f"{MAIN_MAC} removed this Mac from the link",
-                                   "What it held stays here.")]
-    elif name == "link-swap":
-        spec["accounts"] = [
-            _acct("Personal", {**in_use_pro, "returns_text": "Goes back when no Claude Code session is using it",
-                               "link_actions": ["give_back", "keep_here"]}, active=True, credential=_LIVE),
-            _lent("Work", {"place": "moving", "place_text": f"Coming back to {MAIN_MAC}…"}),
-            _from_main("Spare", used=True, lend_block=terminals),
-            _from_main("Codex main", used=True, lend_block=codex_there), _from_main("Codex team", use_here=True), desk]
-        spec["link"] = _link_block("linked", PRO, now, main_labels=("Spare", "Codex main"), macs=[
-            _mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True, holds=["Personal"])],
-            moves=[_move("Work", PRO, MAIN_MAC, "moving", f"Coming back to {MAIN_MAC}…", now - 20)],
-            notice={"kind": "swap", "level": "info",
-                    "text": f"Work was almost out, so this Mac switched to Personal. Work is going back to {MAIN_MAC}."})
-    elif name == "link-kept":
-        spec["accounts"] = [
-            _acct("Work", {**in_use_pro, "kept": True, "returns_text": "Kept on this Mac",
-                           "link_actions": ["give_back", "stop_keeping"]}, active=True, credential=_LIVE),
-            _acct("Codex team", {**in_use_pro, "returns_text": f"{MAIN_MAC} asked for it back",
-                                 "link_actions": ["give_back"]}, active=True, credential=_LIVE),
-            _from_main("Personal", used=True, lend_block=terminals), _from_main("Spare", lend_block=has_one),
-            _from_main("Codex main", used=True, lend_block=codex_there), desk]
-        spec["link"] = _link_block("linked", PRO, now, macs=[
-            _mac(MAIN_MAC, "main"), _mac(PRO, "linked", this=True, in_use=True, holds=["Work", "Codex team"])],
-            notice={"kind": "recall", "level": "info",
-                    "text": f"{MAIN_MAC} asked for Codex team back. It goes back when no Codex session is using it."})
+def _design_scenario(name, now):
+    """The design's own scenarios on a Mac that isn't linked (§8.5)."""
+    spec = {"accounts": _design(), "events": [], "antigravity": _design_agy(now), "steady": True,
+            "settings": {"cli_order": "most_room"}, "version": "2.4.0"}
+    if name == "attention":
+        ending = {("claude_cli", label): {"login_ends": ends} for label, ends in
+                  (("Beta", 69000), ("Delta", 155400), ("Zeta", 241800))}
+        spec["accounts"] = _design(differs={("claude_cli", "Epsilon"): _SIGNED_OUT, **ending})
+        spec["pending"] = _waiting_for_claude(now)
+    elif name == "all-out":
+        spec["accounts"] = _design(_ALL_OUT)
+    elif name == "signed-out-in-use":
+        spec["accounts"] = _design(differs={("codex", "Codex main"): _SIGNED_OUT})
+    elif name == "desktop-unsaved":
+        spec["accounts"] = [*_design(uses={"claude": None}), _claude(
+            UNSAVED_IDS["claude"], "Lab", [_w("five_hour", 0), _w("seven_day", 7, 504600)], active=True, saved=False,
+            switchable=False, checked=-60, credential=_LIVE)]
+    elif name == "recover-desktop":
+        spec["recovery"] = {"pending": True, "count": 1, "provider": "claude", "from": "Alpha", "to": "Beta"}
+        spec["banners"] = [_banner("recovery", "An interrupted switch needs review",
+                                   "Your previous sign-in files are kept safely. Recover to put them back.",
+                                   actions=["recover"])]
     else:
         raise KeyError(name)
-    if any(a["label"] == "Work" and (a["link"] or {}).get("in_use_on") == PRO for a in spec["accounts"]):
-        spec["events"].insert(0, {"id": 95, "at": now - 120, "kind": "link", "message": f"{PRO} is using Work."})
-    if not any(a["provider"] == "codex" and a.get("active") for a in spec["accounts"]):
-        spec["codex_running"] = _codex_running(now, consumers=False)     # no Codex account is in use on this Mac
     return spec
 
 
-def example_state(scenario, now=BASE_NOW):
-    """The /api/state payload for one of ``SCENARIOS`` at ``now`` (clock copy in UTC)."""
-    if scenario not in SCENARIOS:
+def _waiting_for_claude(now):
+    """Claude Desktop waits to switch to Beta until its session is idle."""
+    return _pending(now, "waiting_idle", "Waiting for Claude to finish…", True,
+                    {"prepare": ("done", "", -40, -38), "wait": ("active", "1 session is working", -38, None)},
+                    account="dsk_beta", label="Beta",
+                    waiting_on=[{"pid": 4464, "name": "Refactor billing", "status": "busy"}])
+
+
+# ---- Linked Macs (SPEC §8.5): each scenario is told once, and both Macs' states come out of it ----
+MAIN_MAC, PRO, AIR, MINI = "Mac Studio", "MacBook Pro", "MacBook Air", "Mac mini"
+_KINDS = {MAIN_MAC: "desktop", PRO: "laptop", AIR: "laptop", MINI: "desktop"}
+_RELAY = "https://adeck-relay.example.workers.dev"
+PAIRING_CODE = "7QMK-X4T2"
+_SATURDAY = 2 * DAY + 4 * HOUR + 38 * 60            # since Saturday, 09:12
+_LAMBDA = ((80, 5000), (66, 300000))                # an account only the MacBook Pro has
+_BORROWED = {"Beta": {"holder": PRO, "in_use": True}}
+
+# A scenario as a "world": the truth both Macs' states are made from, by link_fields, main_scene, linked_scene and
+# unlinked_scene. The demo changes its copy and shows it through the same functions (demo._DemoLink).
+# - "at": the Mac you sit at, the MacBook Pro unless the scenario is the Main Mac's; "linked" false: it has no link;
+# - "macs": the Linked Macs in order, with what the Main Mac knows of each (`_world` has the defaults);
+# - "seats": where a sign-in of Claude Code or Codex is that isn't at home on the Main Mac, by label, as
+#   link/deck.py's account_fields reads it, but that times are seconds from now: "returns_in", and a move's "since";
+# - "own": the MacBook Pro's own sign-ins, which did not come by a move (§7.4);
+# - "connection", "heard": how the link of that Mac is, and how long ago it heard the Main Mac; "join": its pairing;
+# - "notices": (kind, the app it is about, its args) for that Mac, "main_notices" for the Main Mac behind it;
+# - the rest goes by its name into the link block, or says what differs about the accounts (`_design`).
+_WORLDS = {
+    "link-main": {"at": MAIN_MAC, "macs": {PRO: {}, AIR: {"heard": 120, "needs": 1}}, "seats": {
+        **_BORROWED, "Kappa": {"holder": AIR}, "Codex spare": {"holder": MAIN_MAC, "move": {"to": PRO, "since": 4}}}},
+    "link-main-none": {"at": MAIN_MAC},
+    "link-many": {"at": MAIN_MAC, "seats": _BORROWED,
+                  "macs": {PRO: {}, AIR: {"heard": 2 * HOUR, "state": "offline"}, MINI: {"heard": 60, "needs": 1}}},
+    "link-main-alone": {"at": MAIN_MAC, "macs": {}},
+    "link-update": {"at": MAIN_MAC, "version": "2.5.0", "seats": {"Beta": {"holder": PRO}},
+                    "macs": {PRO: {"heard": 60, "state": "update_needed"}}},
+    "link-unknown": {"at": MAIN_MAC, "macs": {PRO: {"heard": _SATURDAY, "state": "offline"},
+                                              AIR: {"heard": 3 * HOUR, "state": "offline"}}, "seats": {
+        "Beta": {"holder": MAIN_MAC, "move": {"to": PRO, "since": _SATURDAY}},
+        "Codex spare": {"holder": MAIN_MAC, "move": {"to": AIR, "since": 3 * HOUR}}}},
+    "link-pair-main": {"at": MAIN_MAC, "macs": {}, "invite": {
+        "state": "code_needed", "expires_at": 540, "tries_left": 4, "joiner": PRO, "text": None}},
+    "link-claimed": {"at": MAIN_MAC, "seats": {**_BORROWED, "Codex spare": {"holder": PRO}},
+                     "notices": [("claimed", None, {"mac": PRO, "labels": ["Beta", "Codex spare"]})]},
+    "link-relay-lost": {"at": MAIN_MAC, "seats": _BORROWED, "macs": {PRO: {"heard": 2400, "state": "offline"}},
+                        "connection": "relay_lost",
+                        "notices": [("relay_lost", None, {"main": MAIN_MAC, "deleted": False})]},
+    "link-relay-deleted": {"at": MAIN_MAC, "seats": _BORROWED, "macs": {PRO: {"heard": 2400, "state": "offline"}},
+                           "connection": "relay_lost",
+                           "notices": [("relay_lost", None, {"main": MAIN_MAC, "deleted": True})]},
+    "link-linked": {"seats": {"Beta": {"holder": PRO, "in_use": True, "returns_in": 720}},
+                    "requests": [{"ref": short_ref("rq", "request-1"), "text": "Switch terminals to Epsilon", "since": -2,
+                                  "late": False}]},
+    "link-linked-attention": {
+        "seats": {"Theta": {"holder": PRO, "returns_in": 1320}}, "differs": {("claude_cli", "Epsilon"): _SIGNED_OUT},
+        "waiting": True, "main_notices": [("claimed", None, {"mac": PRO, "labels": ["Theta"]})]},
+    "link-linked-none": {},
+    "link-kept": {"seats": {"Beta": {"holder": PRO, "in_use": True, "kept": True},
+                            "Codex spare": {"holder": PRO, "in_use": True, "recalled": True}},
+                  "notices": [("recall", "codex", {"main": MAIN_MAC, "label": "Codex spare"})]},
+    "link-offline": {"connection": "offline", "heard": 2 * HOUR, "seats": _BORROWED,
+                     "here": {"Beta": ((3, 3000), (72, 511800))}, "notices": [("keeping", "claude_cli", {
+                         "main": MAIN_MAC, "label": "Beta", "why": None, "reachable": False, "leave": "threshold",
+                         "pays": False})], "alerts": [("swap_blocked", 600, "Beta", {
+                             "main": MAIN_MAC, "label": "Beta", "why": None, "reachable": False, "leave": "threshold"})]},
+    "link-pays": {"limits": _ALL_OUT, "seats": _BORROWED, "here": {"Beta": ((0, 4800), (12, 335400))}, "paid": True,
+                  "notices": [("keeping", "claude_cli", {
+                      "main": MAIN_MAC, "label": "Beta", "why": LEND_WHY["full"], "reachable": True, "leave": "out",
+                      "pays": True})], "alerts": [(window, ago, "Beta", {
+                          "main": MAIN_MAC, "label": "Beta", "why": LEND_WHY["full"], "reachable": True, "leave": leave,
+                          "pays": pays}) for window, ago, leave, pays in (
+                              ("swap_blocked", 300, "out", True), ("swap_blocked", 2400, "threshold", False))]},
+    "link-deliver": {"connection": "offline", "heard": 2 * HOUR, "seats": _BORROWED,
+                     "deliveries": [{"label": "Lambda", "provider": "claude_cli", "since": 480}],
+                     "notices": [("deliver", "claude_cli", {"main": MAIN_MAC, "label": "Lambda"})]},
+    "link-swap": {"limits": {**_CLAUDE_CODE, "Beta": ((0, 13200), (88, 511800))},
+                  "seats": {"Beta": {"holder": PRO, "move": {"to": MAIN_MAC, "since": 20}},
+                            "Theta": {"holder": PRO, "in_use": True}},
+                  "notices": [("swap", "claude_cli", {"main": MAIN_MAC, "old": "Beta", "new": "Theta"})]},
+    "link-update-linked": {"connection": "update_needed", "heard": 360, "version": "2.5.0"},
+    "link-merge": {"own": {"Alpha": {"in_use": True}, **dict.fromkeys(
+        ("Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota"), {}), "Kappa": {"spec": _SIGNED_OUT},
+        "Codex main": {"in_use": True}, "Lambda": {}}, "seats": {"Kappa": {"holder": None}},
+        "differs": {("claude_cli", "Kappa"): _SIGNED_OUT}, "macs": {PRO: {"review": True}}, "join": "done", "merge": {
+            "Alpha": ("retired", "session"), "Kappa": ("signin", None), "Lambda": ("coming", None)}},
+    "link-restored": {"own": {"Gamma": {"in_use": True}}, "connection": "slowed", "slowed_until": 43800,
+                      "macs": {PRO: {"unusable": ("claude_cli",)}}, "notices": [
+                          ("unusable", "claude_cli", {"from": MAIN_MAC, "to": PRO, "label": "Epsilon"}),
+                          ("by_hand", "claude_cli", {"main": MAIN_MAC, "label": "Gamma", "outcome": "retired"}),
+                          ("restored", None, {"mac": PRO, "labels": ["Delta"], "other": MAIN_MAC}),
+                          ("budget", None, {"main": MAIN_MAC, "until": 43800})],
+                      "alerts": [("restored", 1800, None, {"mac": PRO, "labels": ["Delta"], "other": MAIN_MAC})]},
+    "link-keys-missing": {"connection": "keys_missing", "heard": 2400, "seats": _BORROWED,
+                          "notices": [("keys_missing", None, {"mac": PRO, "waiting": False})]},
+    # A MacBook that is not linked: about to be, no longer, or set up as a copy of another one.
+    "link-pair-new": {"linked": False, "join": "show_code"},
+    "link-pair-failed": {"linked": False, "join": "failed"},
+    "link-removed": {"linked": False, "connection": "removed", "heard": 120,
+                     "notices": [("removed", None, {"main": MAIN_MAC})]},
+    "link-copied": {"linked": False, "at": AIR, "connection": "copied", "heard": None,
+                    "notices": [("copied", None, {"mac": PRO, "signed_in": ["codex"]})]},
+}
+
+LINKED_MAC = {"heard": 20, "state": "ok", "needs": 0, "version": "2.4.0", "unusable": (), "review": False}
+
+# The Main Mac's own state behind each scenario of a Linked Mac (example_state).
+BEHIND = tuple(f"{name}/main" for name, world in _WORLDS.items()
+               if world.get("at") != MAIN_MAC and world.get("linked", True))
+
+
+def world_of(scenario):
+    """A scenario of `_WORLDS` with what it leaves out, for the caller to change; of any other scenario the Main Mac,
+    which isn't linked."""
+    world = copy.deepcopy({
+        "at": PRO, "linked": True, "macs": {PRO: {}}, "seats": {}, "own": {}, "differs": {}, "limits": None, "here": {},
+        "connection": "ok", "heard": 3, "version": "2.4.0", "notices": [], "main_notices": [], "alerts": [],
+        "deliveries": [], "requests": [], "invite": None, "join": None, "merge": None, "merge_state": "ready",
+        "slowed_until": None, "unlinking": False, "carrier": "relay", "address": _RELAY, "waiting": False, "paid": False,
+        **_WORLDS.get(scenario, {"linked": False, "at": MAIN_MAC})})
+    if not world["linked"]:
+        world.update(macs={}, connection=world["connection"].replace("ok", "off"))
+    world["macs"] = {mac: {**LINKED_MAC, **said} for mac, said in world["macs"].items()}
+    return world
+
+
+def reachable(world):
+    """Whether the Linked Mac of `world` can ask its Main Mac."""
+    return world["connection"] in ("ok", "slowed")
+
+
+def mac_id(name):
+    """A made-up Mac's id: a hash of its name, so every scenario has each Mac the same way."""
+    return hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def mac_ref(name):
+    return short_ref("mac", mac_id(name))
+
+
+def _here(aid):
+    """The id the MacBook Pro has for an account the Main Mac knows as `aid`: each Mac has its own ids."""
+    return f"mbp_{aid}"
+
+
+def there(aid):
+    """The Main Mac's id of an account this Mac knows as `aid`."""
+    return aid.removeprefix("mbp_")
+
+
+def move_ref(label, giver, to):
+    return short_ref("mv", f"{label}/{giver}/{to}")
+
+
+def _age(one, now):
+    """How long ago a move or a delivery of a world began: `since` seconds, or at the time `began` in a demo."""
+    return now - one["began"] if "began" in one else one["since"]
+
+
+def seat_of(world, me, account):
+    """Where the sign-in of `account` is, as the Mac `me` knows it (account_fields): what isn't in the world's "seats" is at
+    home on the Main Mac, and a Linked Mac has its own ones besides. `account`: one of a state or a spec."""
+    own = world["own"].get(account["label"]) if me != MAIN_MAC else None
+    if own is not None:
+        return {"holder": me, "in_use": own.get("in_use", False), "own": True}
+    return world["seats"].get(account["label"]) or {"holder": MAIN_MAC, "in_use": account.get("active", False)}
+
+
+def _stop(world, app):
+    """Why the MacBook Pro gets nothing of this app now, whatever the account: a key of words.lend_block, or None."""
+    return ("review" if world["merge"] else "unreachable" if not reachable(world) else
+            "unusable" if app in world["macs"][PRO]["unusable"] else None)
+
+
+def link_fields(world, me, account, now, *, minutes=DEFAULT_SETTINGS["link_return_minutes"]):
+    """The fields of §8.2 of a Claude Code or Codex account in the state of the Mac `me` itself. For one a Linked Mac only
+    shows, `account` is the Main Mac's: its state says whether it would be lent."""
+    seat, app = seat_of(world, me, account), account["provider"]
+    move, block = seat.get("move"), None
+    if me != MAIN_MAC and seat["holder"] == MAIN_MAC and not move:
+        block = words.lend_block(_stop(world, app) or lend_block(account, now), app, MAIN_MAC)
+    told = {**seat, "returns_at": _at(now, seat.get("returns_in")),
+            "move": move and {"to": move["to"], "unknown": _age(move, now) >= UNKNOWN_AFTER,
+                              "forget": _age(move, now) >= FORGET_AFTER and seat["holder"] == me}}
+    return account_fields(told, view=me, me=me, main=MAIN_MAC, now=now, minutes=minutes, reachable=reachable(world),
+                          block=block)
+
+
+def _link_scenario(name, now):
+    """The spec of a link scenario: the state of the Mac it is about, or with "/main" that of the Main Mac behind it."""
+    name, _, behind = name.partition("/")
+    world = world_of(name)
+    if not world["linked"]:
+        return _unlinked(name, world, now)
+    if behind or world["at"] == MAIN_MAC:
+        return _on_main(world, now)
+    return _on_linked(world, now, _state(f"{name}/main", now))
+
+
+def _on_main(world, now):
+    """The Main Mac's accounts and its link. A sign-in that is on another Mac, or on its way, is frozen here (owner
+    "moved"), as every build since 2.0 sees it; its readings are those the other Mac reports."""
+    rows, here = _design(world["limits"], differs=world["differs"]), world["at"] == MAIN_MAC
+    silent = world["heard"] if not here and world["heard"] > 60 else 0        # since when its deck is the last one
+    for row in rows:
+        row["checked"] -= silent
+    for row in (row for row in rows if row["provider"] in LINK_PROVIDERS):
+        seat = seat_of(world, MAIN_MAC, row)
+        row["link"] = link_fields(world, MAIN_MAC, row, now)
+        away = (("needs sign-in", "signin") if seat["holder"] is None else
+                (f"on {seat['holder']}", "away") if seat["holder"] != MAIN_MAC else
+                (f"moving to {seat['move']['to']}", "away") if seat.get("move") else None)
+        if away:
+            row.update(active=False, owner="moved", switchable=False, apart=away)
+    block, banners = main_scene(world, now, {(row["provider"], row["label"]): row["id"] for row in rows})
+    events = [f"{seat['holder']} is using {label}." for label, seat in world["seats"].items()
+              if seat.get("in_use") and seat["holder"] != MAIN_MAC] + [f"Linked {mac}." for mac in world["macs"]]
+    return {"accounts": rows, "link": block, "antigravity": _design_agy(now), "version": world["version"],
+            "steady": True, "settings": {"cli_order": "most_room"}, "events": _link_events(events, now),
+            "silent": silent, "pending": _waiting_for_claude(now) if world["waiting"] else None, "banners": banners}
+
+
+def main_scene(world, now, ids):
+    """(the Main Mac's link block, the link's banners). `ids`: {(app, label): id} of the accounts of its state."""
+    here = world["at"] == MAIN_MAC
+    block = _link_block(world, now, MAIN_MAC, ids)
+    if (invite := world["invite"]) is not None:
+        ends = invite["ends"] if "ends" in invite else now + invite["expires_at"]
+        block["invite"] = {"expires_at": ends, **{key: invite[key] for key in ("state", "tries_left", "joiner", "text")}}
+    _tell(block, world, world["connection"] if here else "ok", now, macs=world["macs"])
+    block["notice"] = _link_notices(world["notices" if here else "main_notices"], block, ids, now)
+    gaps = [mac for mac, said in world["macs"].items() if said["state"] == "update_needed"]
+    unknown = [(label, seat["move"]["to"]) for label, seat in world["seats"].items()
+               if seat.get("move") and seat["holder"] == MAIN_MAC and _age(seat["move"], now) >= UNKNOWN_AFTER]
+    return block, [_banner("link_update", *words.update_gap(mac, world["macs"][mac]["version"], MAIN_MAC,
+                                                            world["version"])) for mac in gaps] + [
+        _banner("link_unknown", *words.unconfirmed(label, mac)) for label, mac in unknown]
+
+
+def _on_linked(world, now, theirs):
+    """The MacBook Pro's own state: the accounts of the Main Mac's deck beside what it has itself, and the link. `theirs`
+    is the Main Mac's finished state, which says what it would lend."""
+    studio, own, rows = {a["id"]: a for a in theirs["accounts"]}, world["own"], []
+    for row in _design(world["limits"], differs=world["differs"]):
+        app, label = row["provider"], row["label"]
+        if app not in LINK_PROVIDERS:
+            continue
+        seat = seat_of(world, PRO, studio[row["id"]])
+        if seat["holder"] == PRO and not seat.get("move"):
+            row = _design_account(app, label, world["here"].get(label, (_CLAUDE_CODE | _CODEX)[label]),
+                                  active=seat.get("in_use", False), **own.get(label, {}).get("spec", {}))
+            row.update(id=_here(row["id"]), link=link_fields(world, PRO, row, now),
+                       **({} if label in own else {"apart": (f"from {MAIN_MAC}", "away")}))
+            if world["paid"] and row["active"]:
+                row["credits"] = _PAID
+        else:
+            row.update(active=False, switchable=False, remote=True, credential={**row["credential"], "state": "fresh"}
+                       if row["credential"].get("state") == "live" else row["credential"],
+                       link=link_fields(world, PRO, studio[row["id"]], now))
+            if world["heard"] > 60:
+                row["checked"] -= world["heard"]            # nobody has told this Mac anything newer
+        row["resets_blocked"] = resets.FROM_MAIN.format(main=MAIN_MAC)      # for everything on the Main Mac's list
+        rows.append(row)
+    for label in own:
+        if label not in _CLAUDE_CODE | _CODEX:
+            row = _design_account("claude_cli", label, _LAMBDA)
+            rows.append({**row, "id": _here(row["id"]), "link": link_fields(world, PRO, row, now)})
+    ids = {(row["provider"], row["label"]): row["id"] for row in rows}
+    rows += [{**row, "id": _here(row["id"])} for row in _design() if row["provider"] == "claude" and row["label"] != "Gamma"]
+    block, banners = linked_scene(world, now, ids, theirs, [there(aid) for aid in ids.values() if aid != there(aid)])
+    return {"accounts": rows, "link": block, "antigravity": _design_agy(now, second=False), "version": "2.4.0",
+            "settings": {"cli_order": "most_room"}, "events": _link_events([f"Linked this Mac to {MAIN_MAC}."], now),
+            "banners": banners, "update_to": world["version"] if world["connection"] == "update_needed" else None,
+            "alerts": [_link_alert(5 - index, window, now - ago, label and ids[("claude_cli", label)], args)
+                       for index, (window, ago, label, args) in enumerate(world["alerts"])],
+            "codex_running": _codex_running(now, any(row["provider"] == "codex" and row["active"] for row in rows))}
+
+
+def linked_scene(world, now, ids, theirs, held):
+    """(the MacBook Pro's link block, the link's banners). `ids`: {(app, label): id} of the Claude Code and Codex accounts
+    of its state, `theirs`: the Main Mac's finished state, `held`: the Main Mac's ids of the accounts this Mac has."""
+    state, heard = world["connection"], world["heard"]
+    block = _link_block(world, now, PRO, ids)
+    _tell(block, world, state, now, heard=heard)
+    block.update(
+        deck={"at": now - heard, "age_text": words.deck_age(heard)}, remote_actions=reachable(world),
+        main={"name": MAIN_MAC, "ref": mac_ref(MAIN_MAC), "kind": _KINDS[MAIN_MAC], "providers": {
+            app: {"active_label": next((a["label"] for a in theirs["accounts"] if a["provider"] == app and a["active"]), None),
+                  "switching": theirs["providers"][app]["switching"]} for app in LINK_PROVIDERS}},
+        requests=[{**request, "since": now + request["since"]} for request in world["requests"]],
+        lend={app: _offer(_stop(world, app), app, theirs, held, now) for app in LINK_PROVIDERS},
+        notice=_link_notices(world["notices"], block, ids, now), slowed_until=_at(now, world["slowed_until"]))
+    if world["join"] is not None:
+        block["join"] = _join(world["join"])
+    if world["merge"]:
+        rows = [(app, label) for app, label in ids if label in world["own"]]
+        block["merge"] = {"state": world["merge_state"], "deck": {app: sum(a["provider"] == app for a in theirs["accounts"])
+                                                     for app in LINK_PROVIDERS},
+                          "rows": [_merge_row(world, app, label, ids[(app, label)]) for app, label in rows]}
+    banners = []
+    if state == "offline":
+        banners = [_banner("link_offline", *words.offline(MAIN_MAC, PRO, heard), actions=["link-retry"])]
+    elif state == "update_needed":
+        banners = [_banner("link_update", *words.update_gap(PRO, "2.4.0", MAIN_MAC, world["version"]))]
+    return block, banners
+
+
+def unlinked_scene(world, now):
+    """The link block of a Mac that isn't linked."""
+    me, state = world["at"], world["connection"]
+    block = standalone_state(me, return_minutes=None, auto_borrow=None, kind=_KINDS[me], join=_join(world["join"]),
+                             ref=None if state == "copied" or state == "off" and not world["join"] else mac_ref(me))
+    if state != "off":
+        block["connection"].update(
+            state=state, level=words.CONNECTION_LEVELS[state], heard_at=None if world["heard"] is None else now - world["heard"],
+            text=words.connection(state, role="standalone", main=MAIN_MAC, copied_from=PRO))
+    block["notice"] = _link_notices(world["notices"], block, {}, now)
+    return block
+
+
+def _join(state):
+    """link.join, as pairing.py has it on the Mac that joins."""
+    code, text, main = {None: (None, None, None), "waiting": (None, pairing.WAITING, MAIN_MAC),
+                        "show_code": (PAIRING_CODE, pairing.ENTER_CODE, MAIN_MAC), "done": (None, pairing.DONE, MAIN_MAC),
+                        "failed": (None, pairing.NOT_PROVEN, None)}[state]
+    return state and {"state": state, "code": code, "text": text.format(main=main), "main": main}
+
+
+_PAID = [{"label": "Usage credits", "enabled": True, "used": 420, "limit": 5000, "balance": None,
+          "unit": "minor currency units", "exponent": 2, "currency": "USD", "percent": 8.4}]
+
+
+def _merge_row(world, app, label, account):
+    outcome, waits = world["merge"].get(label, ("retired", None))
+    return {"account": account, "label": label, "provider": app, "outcome": outcome, "waits": waits is not None,
+            "text": words.merge_row(outcome, label, app, MAIN_MAC, waits=waits), "changed": False}
+
+
+def _offer(stop, app, theirs, held, now):
+    """link.lend of one app: what the Main Mac would give, or why it gives none (cli_policy, as the deck has it)."""
+    if stop:
+        return {"pick": None, "why": words.lend_block(stop, app, MAIN_MAC)}
+    pick, why = lend_pick(app, theirs["accounts"], theirs["settings"], now, has=held)
+    return {"pick": pick, "why": why and LEND_WHY[why].format(main=MAIN_MAC)}
+
+
+def _tell(block, world, state, now, *, heard=None, macs=None):
+    """link.connection of a linked Mac: `macs` on the Main Mac, whose newest word from one of them it carries."""
+    if macs is not None:
+        heard = min((mac["heard"] for mac in macs.values()), default=None)
+    block["connection"] = {
+        "state": state, "level": words.CONNECTION_LEVELS[state], "heard_at": None if heard is None else now - heard,
+        "carrier": world["carrier"], "text": words.connection(state, role=block["role"], carrier=world["carrier"],
+                                                              main=MAIN_MAC, macs=list(macs or ()), heard=heard)}
+
+
+def _link_block(world, now, me, ids):
+    """What the link block of both kinds of Mac has in common. `ids`: {(app, label): id} of the state it stands in."""
+    role = "main" if me == MAIN_MAC else "linked"
+    block = standalone_state(me, return_minutes=None, auto_borrow=None, ref=mac_ref(me), kind=_KINDS[me])
+    block.update(role=role, poll_ms=POLL_MS_LINKED if role == "linked" else POLL_MS,
+                 setup={"state": "unlinking" if world["unlinking"] and role == "linked" else role, "carrier": world["carrier"],
+                        "carrier_text": words.CARRIER[world["carrier"]], "address": world["address"]})
+    block["view"]["role"] = role
+
+    def app(label):
+        return "codex" if label in _CODEX else "claude_cli"
+
+    for mac in (MAIN_MAC, *world["macs"]):
+        said, this = world["macs"].get(mac), mac == me
+        if said is None:                    # the Main Mac
+            state = {"update_needed": "update_needed"}.get(world["connection"], "ok" if reachable(world) else "offline")
+            said = {"heard": world["heard"], "state": state, "version": world["version"], "needs": None, "unusable": (),
+                    "review": False}
+        state, older = "ok" if this else said["state"], said["version"] < (world["version"] if role == "main" else "2.4.0")
+        tries = ["lend_again"] if said["unusable"] and (this or role == "main") else []
+        block["macs"].append({
+            "ref": mac_ref(mac), "name": mac, "role": "main" if mac == MAIN_MAC else "linked", "this": this,
+            "kind": _KINDS[mac], "version": said["version"], "state": state, "heard_at": None if this else now - said["heard"],
+            "text": words.mac(mac, this=this, state=state, heard=said["heard"], older=older), "in_use": mac == world["at"],
+            "needs": said["needs"] if role == "main" else None, "unusable": list(said["unusable"]), "review": said["review"],
+            "holds": [{"account": ids.get((app(label), label)), "provider": app(label), "in_use": seat.get("in_use", False),
+                       "kept": seat.get("kept", False)} for label, seat in world["seats"].items()
+                      if mac != MAIN_MAC and seat["holder"] == mac and not seat.get("move")],
+            "actions": (["remove"] if role == "main" and mac != MAIN_MAC else []) + tries})
+    for label, seat in world["seats"].items():
+        if seat.get("move") and me in (MAIN_MAC, seat["holder"], seat["move"]["to"]):
+            block["moves"].append(_move(now, app(label), label, seat["holder"], seat["move"], ids, me))
+    if role == "linked":
+        block["moves"] += [_move(now, new["provider"], new["label"], me, {"to": MAIN_MAC, **new}, ids, me, kind="deliver")
+                           for new in world["deliveries"]]
+    return block
+
+
+def _move(now, app, label, giver, move, ids, me, *, kind=None):
+    to, since = move["to"], _age(move, now)
+    unknown = since >= UNKNOWN_AFTER
+    return {"ref": move_ref(label, giver, to), "kind": kind or ("return" if to == MAIN_MAC else "lend"),
+            "account": ids.get((app, label)), "label": label, "provider": app, "from": mac_ref(giver), "to": mac_ref(to),
+            "state": "unknown" if unknown else "moving", "since": now - since,
+            "text": words.waiting_for(to) if unknown else words.moving(to, back=to == MAIN_MAC),
+            "actions": ["forget"] if since >= FORGET_AFTER and giver == me else []}
+
+
+def _link_notices(told, block, ids, now):
+    rows = []
+    for kind, app, args in told:
+        args = {**args, **({"until": now + args["until"]} if "until" in args else {})}
+        rows.append(words.notice(kind, role=block["role"], me=block["this_mac"]["name"], now=now, provider=app, tz=_UTC,
+                                 account=ids.get((app, args.get("label", args.get("new")))), **args))
+    return sorted(rows, key=lambda notice: needs.LEVELS.index(notice["level"]))
+
+
+def _link_alert(number, window, at, account, args):
+    return {"id": f"al_{number}", **link_alert(window, at, account=account, **args), "snoozed_until": None,
+            "dismissed": False}
+
+
+def _link_events(messages, now):
+    return [{"id": 94 - index, "at": now - 120 - index * HOUR, "kind": "link", "message": message}
+            for index, message in enumerate(messages)]
+
+
+def _unlinked(name, world, now):
+    """The MacBook of a scenario in which it has no link."""
+    spec = {"accounts": _design(), "link": unlinked_scene(world, now), "events": [],
+            "antigravity": _design_agy(now, second=name.startswith("link-pair")),
+            "settings": {"cli_order": "most_room"}, "version": "2.4.0", "steady": name != "link-copied"}
+    desktop = [row for row in spec["accounts"] if row["provider"] == "claude" and row["label"] != "Gamma"]
+    if name == "link-removed":              # what it held stays, and is its own now
+        spec["accounts"] = [_design_account("claude_cli", "Beta", _CLAUDE_CODE["Beta"], active=True), *desktop]
+        spec["events"] = _link_events([f"{MAIN_MAC} removed this Mac from the link."], now)
+    elif name == "link-copied":
+        # Alpha, Beta and Codex main came along and are off; Theta was added here since and works. Codex ran while
+        # AccountDeck started, so it is still signed in.
+        off = {"owner": "moved", "switchable": False, "link": {**account_defaults(), "place_text": words.copied(PRO)}}
+        spec["accounts"] = [
+            *(_design_account("claude_cli", label, _CLAUDE_CODE[label], **off) for label in ("Alpha", "Beta")),
+            _design_account("claude_cli", "Theta", _CLAUDE_CODE["Theta"], active=True),
+            _design_account("codex", "Codex main", _CODEX["Codex main"], active=True, **off), *desktop]
+        spec["alerts"] = [_link_alert(3, "copied", now - 900, None, world["notices"][0][2])]
+    if not any(row["provider"] == "codex" and row.get("active") for row in spec["accounts"]):
+        spec["codex_running"] = _codex_running(now, consumers=False)
+    return spec
+
+
+_DECK_BANNERS = ("outage", "degraded", "recovery", "paused", "self_protect")      # what a deck brings of them (§5.1)
+
+
+def main_view(theirs, own, ids):
+    """The Main Mac's view as a Linked Mac answers it (SPEC §5.2): the Main Mac's own state `theirs`, as its deck brings
+    it, with what stays this Mac's from `own`, this Mac's own state. `ids` has the Main Mac's id for each account this
+    Mac has itself (None where the Main Mac has no such account): an id in the link block is always one of its state.
+    Counts what needs the owner there, too, in both states."""
+    view = {key: copy.deepcopy(theirs[key]) for key in (
+        "app", "now", "ready", "providers", "accounts", "now_band", "resetting_soon", "pending", "report", "recovery",
+        "alerts", "events")}
+    for account in view["accounts"]:
+        account.update(remote=True, link_actions=[], lend_block=None)
+    view["providers"]["claude_cli"]["enrollment"] = copy.deepcopy(own["providers"]["claude_cli"]["enrollment"])
+    link = copy.deepcopy(own["link"])
+    link["view"] = {"ref": link["main"]["ref"], "name": link["main"]["name"], "this": False, "role": "main"}
+    named = [*link["moves"], *link["notice"], *(link["merge"] or {"rows": []})["rows"],
+             *(held for mac in link["macs"] for held in mac["holds"])]
+    for row in named:
+        row["account"] = ids.get(row["account"], row["account"])
+    ours = [b for b in own["banners"] if b["kind"] in ("demo", "safe_mode") or b["kind"].startswith("link_")]
+    view.update({key: copy.deepcopy(own[key]) for key in ("version", "rev", "mode", "safe_mode", "settings", "platform")},
+                link=link, read_only=False, notices=[], sessions=[], setup={}, cwd="", last_manifest=None,
+                login=own["login"] if (own["login"] or {}).get("provider") == "codex" else None,
+                banners=[*copy.deepcopy(ours), *(b for b in copy.deepcopy(theirs["banners"]) if b["kind"] in _DECK_BANNERS)],
+                needs=needs.join(theirs["needs"], link, now=theirs["now"], mine=own["needs"]))
+    for block in (link, own["link"]):
+        block["macs"][0]["needs"] = view["needs"]["count"]
+    return view
+
+
+def example_state(scenario, now=BASE_NOW, mac=None):
+    """The /api/state payload for one of ``SCENARIOS`` at ``now`` (clock copy in UTC). ``mac`` is the `ref` of the Mac it
+    is asked about: this Mac's own (or None), or on a Linked Mac the Main Mac's, for its view (SPEC §5.2). With "/main"
+    after its name a Linked Mac's scenario is the Main Mac's own state behind it, which that view is made from."""
+    name, _, behind = scenario.partition("/")
+    if name not in SCENARIOS or (behind and scenario not in BEHIND):
         raise KeyError(f"Unknown scenario {scenario!r}; choose one of {', '.join(SCENARIOS)}")
+    own, view = _state(scenario, now), None
+    link = own["link"]
+    if link["role"] == "linked":
+        theirs = _state(f"{name}/main", now)
+        known = {a["id"] for a in theirs["accounts"]}
+        view = main_view(theirs, own, {a["id"]: there(a["id"]) if there(a["id"]) in known else None
+                                       for a in own["accounts"] if not a["remote"]})
+    if mac in (None, link["this_mac"]["ref"]):
+        return own
+    if view is None or mac != link["main"]["ref"]:
+        raise KeyError(f"{scenario!r} has no state of the Mac {mac!r}")
+    return view
+
+
+def _state(scenario, now):
+    """A scenario's state of the Mac it is about. On a Linked Mac the Main Mac's count in `link.macs` is still missing: it
+    comes with its view (`main_view`)."""
     tz = _UTC
     spec = _scenario(scenario, now)
     settings = copy.deepcopy({**DEFAULT_SETTINGS, **spec.get("settings", {})})    # callers may edit the payload
@@ -1177,12 +1548,15 @@ def example_state(scenario, now=BASE_NOW):
     strip = rules.strip(accounts, now)
     pending = spec.get("pending")
     switching = {p: pending is not None and pending["provider"] == p for p in PROVIDERS}
-    version = {"link-update": "2.5.0"}.get(scenario, "2.4.0" if scenario in LINK_SCENARIOS else "2.0.0")
+    version = spec.get("version", "2.0.0")
     active = {p: next((a["id"] for a in accounts if a["provider"] == p and a["active"]), None) for p in ACCOUNT_PROVIDERS}
     agy = dict(spec.get("antigravity", {}))       # a scenario's Antigravity parts (antigravity_block)
     if spec.get("status", {}).get("antigravity") is not None:
         agy.setdefault("status", spec["status"]["antigravity"])
-    return {
+    apart = {a["id"]: a["apart"] for a in spec["accounts"] if a.get("apart")}
+    # What a Main Mac that can't be reached said of itself in its last deck stays as it was then.
+    then = now - spec.get("silent", 0)
+    state = {
         "app": "accountdeck2", "version": version, "rev": 4812, "now": now,
         "mode": spec.get("mode", "live"), "safe_mode": spec.get("safe_mode", False), "ready": spec.get("ready", True),
         "read_only": spec.get("read_only", False), "settings": settings,
@@ -1196,14 +1570,14 @@ def example_state(scenario, now=BASE_NOW):
                       "paused": settings["refresh_paused"] or switching["codex"]},
             "claude_cli": {"status": status["claude_cli"], "active": active["claude_cli"], "running": {"checked": now},
                            "switching": switching["claude_cli"], "paused": settings["refresh_paused"],
-                           "autoswitch": terminal_autoswitch(accounts, settings, now,
-                               {"last": {"from": "cli_alpha", "to": "cli_beta", "at": now - 120,
-                                "kind": "threshold", "reason": "Alpha reached 95% of its 5-hour limit; switched terminals to Beta.",
-                                "undo_until": now + 480}} if scenario in ("terminal", "resets-soon") else None),
+                           "autoswitch": terminal_autoswitch(accounts, settings, then,
+                               {"last": {"from": "cli_alpha", "to": "cli_beta", "at": now - 120, "kind": "threshold",
+                                "reason": AUTO_REASON, "undo_until": now + 480}} if scenario in ("terminal", "resets-soon")
+                               else None, apart=apart),
                            "enrollment": {"phase": "idle", "message": ""}, "readonly_reason": None,
-                           "runway": terminal_runway(accounts, settings, now, scenario),
+                           "runway": terminal_runway(accounts, settings, then, scenario, steady=spec.get("steady", False)),
                            "watch": terminal_watch(now, scenario), "usage_shape": spec.get("usage_shape"),
-                           "signin_due": signin_due(accounts, now)},
+                           "signin_due": signin_due(accounts, now), "pool": terminal_pool(accounts, now)},
             "antigravity": antigravity_block(now, switching=switching["antigravity"],
                                              paused=settings["refresh_paused"] or switching["antigravity"], **agy),
         },
@@ -1211,8 +1585,10 @@ def example_state(scenario, now=BASE_NOW):
         "now_band": {"next_reset": rules.next_reset(accounts, strip, now), "best": best, "attention": rules.attention(accounts, now, tz)},
         "resetting_soon": strip,
         "pending": pending, "report": spec.get("report"), "login": None,
-        "recovery": {"pending": False, "count": 0},
-        "notices": spec.get("notices", []), "alerts": spec.get("alerts", []), "banners": spec.get("banners", []),
+        "recovery": spec.get("recovery") or {"pending": False, "count": 0, "provider": None, "from": None, "to": None},
+        "notices": spec.get("notices", []),
+        "alerts": [{**alert, "provider": None if alert["account"] else provider_of(alert)} for alert in spec.get("alerts", [])],
+        "banners": spec.get("banners", []),
         "setup": {"message": "Your settings stay shared.", "note": "Hosted connections are account-specific.", "groups": []},
         "sessions": [], "cwd": settings["cwd"], "events": spec.get("events", []),
         "last_manifest": spec.get("last_manifest"), "platform": platform_block(),
@@ -1220,10 +1596,15 @@ def example_state(scenario, now=BASE_NOW):
         "service": {"watchdog": {"state": "watching", "tick_age_s": 2.1, "restarts_last_hour": 0, "reads_stuck": 0, "last": None},
                     "db": {"quick_check": {"result": "ok", "at": now - 3600, "ms": 26},
                            "last_backup": {"at": now - 3600, "bytes": 7_100_000}, "backups": 7, "restored_from": None}},
-        "update": update_block(scenario, version, now, mode=spec.get("mode", "live")),
-        "link": {**(spec.get("link") or standalone_state(MAIN_MAC, return_minutes=None, auto_borrow=None)),
+        "update": update_block(scenario, version, now, mode=spec.get("mode", "live"), latest=spec.get("update_to")),
+        "link": {**(spec.get("link") or standalone_state(MAIN_MAC, return_minutes=None, auto_borrow=None, kind="desktop")),
                  "return_minutes": settings["link_return_minutes"], "auto_borrow": settings["link_auto_borrow"]},
     }
+    state["needs"] = {"count": 0, "items": []} if spec.get("silent") else needs.build(state, now=now)
+    for mac in state["link"]["macs"]:
+        if mac["this"]:
+            mac["needs"] = state["needs"]["count"]
+    return state
 
 
 def next_release(version):
@@ -1232,17 +1613,17 @@ def next_release(version):
     return f"{major}.{minor + 1}.0"
 
 
-def update_block(scenario, version, now, *, mode="live"):
+def update_block(scenario, version, now, *, mode="live", latest=None):
     """`update` of a scenario, as updates.view makes it: the demo does not check, `loading` has not checked yet,
-    `update-available` offers the next minor release, and every other one is up to date, checked a few minutes ago
-    (a check runs every 5 minutes)."""
+    `update-available` offers the next minor release (another one the release `latest`), and every other one is up to
+    date, checked a few minutes ago (a check runs every 5 minutes)."""
     if mode == "demo":
         return updates.view(updates.load_memory(None), current=version, enabled=True, reason=updates.DEMO)
     memory = updates.load_memory({"checked_at": now - 180, "tried_at": now - 180, "latest": version})
     if scenario == "loading":
         memory = updates.load_memory(None)
-    elif scenario == "update-available":
-        memory.update(latest=next_release(version))
+    elif scenario == "update-available" or latest:
+        memory.update(latest=latest or next_release(version))
     return updates.view(memory, current=version, enabled=True, reason=None)
 
 
@@ -1269,12 +1650,19 @@ def doctor_report(scenario, now):
 
 # ---- SwitchPlan fixtures (PLAN §3.4) ----
 
-def terminal_autoswitch(accounts, settings, now, history=None):
+def terminal_autoswitch(accounts, settings, now, history=None, *, apart=None):
+    """`providers.claude_cli.autoswitch` as cli_auto.state makes it. `apart`: {account id: (why auto-switch can't go there,
+    its kind in cli_policy.WHY)} for what is the link's to move (cli_auto._apart)."""
+    apart = apart or {}
     rows = [a for a in accounts if a["provider"] == "claude_cli" and not a["remote"]]      # the ones this Mac holds
+    borrowed = any(a["active"] and a["id"] in apart for a in rows)
+    others = (f"{MAIN_MAC} picks the next account", "away") if borrowed else None
+    rows = [{**a, "apart": apart.get(a["id"], others)} for a in rows]
     result = evaluate(rows, settings, history or {}, now)
     return {"enabled": settings["cli_autoswitch"], "threshold": settings["cli_threshold"],
             "order_mode": settings["cli_order"], "early_switch": settings["cli_early_switch"],
-            "next_up": result["next_up"], "last": (history or {}).get("last"), "hold": result["hold"],
+            "next_up": result["next_up"], "last": (history or {}).get("last"),
+            "hold": None if result["leave"] and borrowed else result["hold"],
             "previews": {mode: evaluate(rows, {**settings, "cli_order": mode}, history or {}, now)["next_up"]
                          for mode in ("soonest_reset", "most_room", "manual")}}
 
@@ -1368,6 +1756,7 @@ def main(argv=None):
                                      description="Print an example /api/state payload or regenerate the contract fixtures.")
     parser.add_argument("scenario", nargs="?", default="typical", choices=list(SCENARIOS))
     parser.add_argument("--plan", choices=list(PLANS), help="print a SwitchPlan fixture instead")
+    parser.add_argument("--mac", metavar="REF", help="the state of this Mac of the scenario (link.macs names them)")
     parser.add_argument("--now", type=float, default=BASE_NOW, help="Unix time of the payload (default BASE_NOW)")
     parser.add_argument("--write-fixtures", nargs="?", const=str(FIXTURE_DIR), metavar="DIR",
                         help=f"write every fixture (default {FIXTURE_DIR})")
@@ -1376,7 +1765,7 @@ def main(argv=None):
         written = write_fixtures(args.write_fixtures)
         print(f"Wrote {len(written)} fixtures to {Path(args.write_fixtures)}")
         return 0
-    payload = example_plan(args.plan, args.now) if args.plan else example_state(args.scenario, args.now)
+    payload = example_plan(args.plan, args.now) if args.plan else example_state(args.scenario, args.now, args.mac)
     problems = validate_plan(payload) if args.plan else validate_state(payload)
     print(json.dumps(payload, indent=2))
     for problem in problems:

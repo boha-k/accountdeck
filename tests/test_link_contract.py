@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.helpers import SyntheticTestCase, new_uuid, terminal_login
 
-from accountdeck import contract
+from accountdeck import contract, fixtures
 from accountdeck.config import LOCAL_SETTINGS, SETTINGS_SCHEMA
 from accountdeck.contract import validate_state
 from accountdeck.core import DeckError
@@ -20,11 +20,29 @@ MAIN, PRO = "a1" * 16, "b2" * 16
 
 
 class LinkStateTests(SyntheticTestCase):
-    def test_every_link_scenario_is_a_valid_state(self):
-        self.assertEqual(len(LINK_SCENARIOS), 13)
-        for name in LINK_SCENARIOS:
-            with self.subTest(name):
-                self.assertEqual(validate_state(example_state(name)), [])
+    def test_both_states_of_every_scenario_are_valid_also_with_fifty_accounts(self):
+        self.assertEqual(len(LINK_SCENARIOS), 26)
+        many = {f"Claude {n:02d}": (None if n % 7 == 0 else ((n * 37) % 101, 600 + n * 400),
+                                    ((n * 13 + 7) % 101, 3600 + (n * 104729) % 590000)) for n in range(1, 26)}
+        codex = {f"Codex {n:02d}": ((n * 17) % 101 and ((n * 17) % 101, 900 + n * 900), ((n * 29) % 101, 7200 + n * 30000))
+                 for n in range(1, 14)}
+        for scenarios, size in ((fixtures.SCENARIOS, None), (LINK_SCENARIOS, 50)):
+            with mock.patch.object(fixtures, "_CLAUDE_CODE", {**fixtures._CLAUDE_CODE, **many} if size else
+                                   fixtures._CLAUDE_CODE), \
+                    mock.patch.object(fixtures, "_CODEX", {**fixtures._CODEX, **codex} if size else fixtures._CODEX):
+                for name in scenarios:
+                    with self.subTest(name, size=size):
+                        own = example_state(name)
+                        self.assertEqual(validate_state(own), [])
+                        if own["link"]["role"] != "linked":
+                            continue
+                        main = own["link"]["main"]["ref"]
+                        view = example_state(name, mac=main)
+                        self.assertEqual(validate_state(view), [])
+                        self.assertEqual(view["link"]["view"], {"ref": main, "name": "Mac Studio", "this": False,
+                                                                "role": "main"})
+                        if size and fixtures.world_of(name)["limits"] is None:     # a scenario with its own few
+                            self.assertGreaterEqual(len(view["accounts"]), 50)
 
     def test_a_mac_that_is_not_linked_shows_what_it_showed(self):
         engine = self.make_engine()
@@ -33,6 +51,7 @@ class LinkStateTests(SyntheticTestCase):
         self.assertEqual(state["link"], standalone_state("Test Mac", return_minutes=30, auto_borrow=False))
         self.assertEqual({key: state["accounts"][0][key] for key in ACCOUNT_DEFAULTS}, ACCOUNT_DEFAULTS)
         self.assertFalse([b for b in state["banners"] if b["kind"].startswith("link_")])
+        self.assertEqual(state["link"]["view"], {"ref": None, "name": "Test Mac", "this": True, "role": "standalone"})
         link = engine.link
         self.assertEqual({link.route(name, {}) for name in contract.ACTIONS if not name.startswith("link-")}, {"local"})
         self.assertEqual((link.role, link.recover(), link.pending(), link.in_use(), link.fresh(MAIN)),
@@ -41,41 +60,54 @@ class LinkStateTests(SyntheticTestCase):
         with self.assertRaises(DeckError) as refused:        # a page of before an Unlink still names the other Mac
             link.target("mac_0f0f0f")
         self.assertEqual(refused.exception.code, "not_found")
+        with self.assertRaises(DeckError) as refused:
+            engine.action("link-invite", {})
+        self.assertEqual((refused.exception.code, str(refused.exception)), ("unsupported", "Set up linking on this Mac first."))
 
     def test_the_contract_refuses_a_state_that_would_mislead(self):
-        def account(state, label):
-            return next(a for a in state["accounts"] if a["label"] == label)
+        def account(state, label, app="claude_cli"):
+            return next(a for a in state["accounts"] if a["label"] == label and a["provider"] == app)
 
         def mac(state, name):
             return next(m for m in state["link"]["macs"] if m["name"] == name)
 
+        def view(name):
+            return example_state(name, mac=example_state(name)["link"]["main"]["ref"])
+
         cases = (
             ("link-offline", "link_offline banner", lambda s: s.update(banners=[])),
             ("link-offline", "link.remote_actions", lambda s: s["link"].update(remote_actions=True)),
-            ("link-linked", "a row another Mac holds", lambda s: account(s, "Personal").update(switchable=True)),
+            ("link-linked", "a row another Mac holds", lambda s: account(s, "Alpha").update(switchable=True)),
             ("link-linked", "link.poll_ms", lambda s: s["link"].update(poll_ms=10_000)),
-            ("link-linked", "only the Main Mac asks", lambda s: account(s, "Personal").update(link_actions=["ask_back"])),
-            ("link-linked", "while lend_block", lambda s: account(s, "Spare").update(link_actions=["use_here"])),
-            ("link-linked", "lk_al_<n>", lambda s: s["alerts"][0].update(id="lk_41")),
-            ("link-linked", "every terminal account this Mac holds",
+            ("link-linked", "only the Main Mac asks", lambda s: account(s, "Alpha").update(link_actions=["ask_back"])),
+            ("link-linked", "never beside a lend_block", lambda s: next(
+                a for a in s["accounts"] if a["lend_block"]).update(link_actions=["use_here"])),
+            ("link-linked", "every Claude Code account once",
              lambda s: s["providers"]["claude_cli"]["autoswitch"].update(next_up=[])),
-            ("link-kept", "link_actions", lambda s: account(s, "Work").update(link_actions=["keep_here"])),
-            ("link-main", "no remote rows", lambda s: account(s, "Spare").update(link_actions=["use_here"])),
-            ("link-main", "Claude Desktop accounts stay", lambda s: account(s, "Desk").update(place="here")),
+            ("link-linked", "the count of the list", lambda s: mac(s, "MacBook Pro").update(needs=7)),
+            ("link-main", "use_here is for an account", lambda s: account(s, "Alpha").update(link_actions=["use_here"])),
+            ("link-main", "Claude Desktop accounts stay", lambda s: account(s, "Alpha", "claude").update(place="here")),
             ("link-main", "at most one of them is the Mac in use", lambda s: mac(s, "MacBook Air").update(in_use=True)),
             ("link-main", "only the Main Mac offers to remove", lambda s: mac(s, "Mac Studio").update(actions=["remove"])),
             ("link-main", "settings.link_return_minutes", lambda s: s["link"].update(return_minutes=45)),
-            ("link-main", "an invite is a secret", lambda s: s["link"].update(
-                notice={"kind": "invite", "level": "info", "text": "Paste " + protocol.INVITE_PREFIX + "0" * 40})),
-            ("link-unknown", "over 24 hours", lambda s: s["link"]["moves"][0].update(actions=["forget"])),
+            ("link-main", "an invite is a secret",
+             lambda s: s["link"]["setup"].update(address=protocol.INVITE_PREFIX + "0" * 40)),
+            ("link-main", "which says in link.macs that it uses", lambda s: account(s, "Beta").update(in_use_on=None)),
+            ("link-unknown", "over 24 hours", lambda s: next(
+                m for m in s["link"]["moves"] if not m["actions"]).update(actions=["forget"])),
             ("link-pair-new", "link.join.code", lambda s: s["link"]["join"].update(code="K7QF3MXP")),
-            ("link-removed", "is off or removed exactly", lambda s: s["link"]["connection"].update(state="ok")),
-            ("typical", "carry no link fields", lambda s: s["accounts"][0].update(place_text="On Mac Studio")),
+            ("link-removed", "removed exactly", lambda s: s["link"]["connection"].update(state="ok")),
+            ("link-pays", "only an account that is out", lambda s: next(
+                n for n in s["link"]["notice"] if n["kind"] == "keeping")["args"].update(leave="threshold")),
+            ("link-copied", "another computer owns", lambda s: account(s, "Alpha").update(switchable=True)),
+            ("typical", "Claude Desktop accounts stay", lambda s: s["accounts"][0].update(place_text="On Mac Studio")),
             ("typical", "lists no Macs", lambda s: s["link"].update(macs=example_state("link-main")["link"]["macs"])),
+            ("@link-linked", "the Main Mac's view", lambda s: s.update(sessions=[{"pid": 1}])),
+            ("@link-linked", "use_here is for an account", lambda s: account(s, "Alpha").update(link_actions=["use_here"])),
         )
         for scenario, told, change in cases:
             with self.subTest(told, scenario=scenario):
-                state = example_state(scenario)
+                state = view(scenario[1:]) if scenario.startswith("@") else example_state(scenario)
                 change(state)
                 problems = validate_state(state)
                 self.assertTrue(any(told in problem for problem in problems), problems)

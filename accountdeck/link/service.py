@@ -18,14 +18,36 @@ import socket
 import subprocess
 import threading
 
-from ..config import safe_mode
-from ..core import DeckError
+from ..config import LOCAL_SETTINGS, safe_mode
+from ..core import DeckError, is_frozen
+from ..platform import idle
 from . import protocol, words
 from .store import LinkStore
 
 # The per-account fields of §8.2 on a standalone Mac, and for the per-Mac apps (Claude Desktop) on any Mac.
 ACCOUNT_DEFAULTS = {"place": None, "in_use_on": None, "place_text": None, "remote": False, "returns_at": None,
-                    "returns_text": None, "kept": False, "link_actions": [], "lend_block": None}
+                    "returns_text": None, "kept": False, "recalled": False, "link_actions": [], "lend_block": None}
+
+# ---- where an action runs (§5.3) ----
+# Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
+# is put where it belongs, or tests/test_link_service.py fails. `route` refuses what it doesn't know.
+# What only somebody at that Mac does: it opens a window or a file there, or changes AccountDeck itself.
+HERE_ONLY = ("capture", "open", "open-folder", "test-notification", "demo-clock", "import-bundle-preview", "import-bundle",
+             "import-bundle-dismiss", "check-update", "skip-update", "start-update", "agy-accept-notice")
+# A sign-in runs on the Mac where the button is pressed, and what it made goes to the Main Mac (§6.5).
+SIGN_IN = ("add", "finish-login", "cancel-login")
+# In a Linked Mac's own view these change the Main Mac's list, so they are refused there for its accounts.
+OF_THE_LIST = ("rename", "remove", "reorder", "cli-exclude", "reset-plan", "use-reset")
+# The `link-*` actions and the roles of the Macs they are done on (§8.3). `link-setup` and `link-join` aren't here: they
+# say themselves what is in their way.
+LINK_ACTIONS = {
+    "link-relay-again": ("main",), "link-invite": ("main",), "link-invite-cancel": ("main", "standalone"),
+    "link-confirm": ("main",), "link-recall": ("main",), "link-remove-plan": ("main",), "link-remove": ("main",),
+    "link-stop-plan": ("main",), "link-stop": ("main",), "link-lend-again": ("main",),
+    "link-merge-plan": ("linked",), "link-merge": ("linked",), "link-borrow": ("linked",), "link-give-back": ("linked",),
+    "link-keep": ("linked",), "link-unlink": ("linked",), "link-forget-plan": ("main", "linked"),
+    "link-forget": ("main", "linked"), "link-retry": ("main", "linked"), "link-copy-use-plan": ("standalone",),
+    "link-copy-use": ("standalone",)}
 
 
 def account_defaults():
@@ -33,16 +55,18 @@ def account_defaults():
     return {**ACCOUNT_DEFAULTS, "link_actions": []}
 
 
-def standalone_state(name, *, return_minutes, auto_borrow, ref=None, join=None):
+def standalone_state(name, *, return_minutes, auto_borrow, ref=None, kind=None, join=None):
     """The `link` block of a Mac that is not linked (§8.1). `ref` stays None until the Mac has an identity (its first
-    link action makes one); `join` is the pairing in progress on a Mac joining a link (it is linked only at P7)."""
-    return {"role": "standalone", "this_mac": {"name": name, "ref": ref}, "main": None,
+    link action makes one); `kind` is "laptop", "desktop" or None; `join` is the pairing in progress on a Mac joining a
+    link (it is linked only at P7)."""
+    return {"role": "standalone", "view": {"ref": ref, "name": name, "this": True, "role": "standalone"},
+            "this_mac": {"name": name, "ref": ref, "kind": kind}, "main": None,
             "connection": {"state": "off", "text": words.NOT_LINKED, "level": "info", "heard_at": None,
                            "carrier": None},
             "deck": None, "remote_actions": False, "poll_ms": protocol.POLL_MS, "macs": [], "moves": [],
-            "requests": [], "setup": {"state": "off", "carrier": None, "carrier_text": None}, "invite": None,
-            "join": join, "merge": None, "notice": None, "return_minutes": return_minutes, "auto_borrow": auto_borrow,
-            "slowed_until": None}
+            "requests": [], "setup": {"state": "off", "carrier": None, "carrier_text": None, "address": None},
+            "invite": None, "join": join, "merge": None, "lend": None, "notice": [], "return_minutes": return_minutes,
+            "auto_borrow": auto_borrow, "slowed_until": None}
 
 
 def computer_name():
@@ -79,10 +103,10 @@ class LinkService:
         self._name, self._name_lock = None, threading.Lock()
 
     def name(self):
-        """This Mac's display name, read once. P4: link_meta's `name` while linked (editable in Settings)."""
+        """This Mac's display name: the one its owner gave it (link_meta's `name`), else its own, read once."""
         with self._name_lock:
             if self._name is None:
-                self._name = computer_name()
+                self._name = self.store.meta("name") or computer_name()
             return self._name
 
     # ---- the engine's life ----
@@ -109,13 +133,22 @@ class LinkService:
         closed and a new one opened (§4.10). Standalone: nothing."""
 
     # ---- the state ----
+    def rows(self, rows):
+        """The accounts (Store.accounts) that this Mac's own state is made from: on a Linked Mac without those that are
+        frozen and have a link row, which were given back, put away or lost. The deck shows them, and auto-switch, the
+        runway and the rest never see them (§5.2). The first thing the engine asks for a state."""
+        if self.role != "linked":
+            return rows
+        known = {(link["provider"], link["identity"]) for link in self.store.accounts()}
+        return [row for row in rows if not (is_frozen(row) and (row["provider"], row["identity"]) in known)]
+
     def state(self, now, *, main=False):
         """The `link` block of /api/state (§8.1). `connection.heard_at`: on a Linked Mac, when the Main Mac was last
         heard; on the Main Mac, the newest note from any Linked Mac (None before the first). `macs[].holds` lists what
         a Linked Mac holds and is empty for the Main Mac, whose rows say it themselves. `main`: for the Main Mac's
         view on a Linked Mac (§5.2); only which Mac it is about and the ids of accounts held here differ then."""
         prefs = self.engine.prefs
-        return standalone_state(self.name(), return_minutes=prefs.get("link_return_minutes"),
+        return standalone_state(self.name(), kind=idle.mac_kind(), return_minutes=prefs.get("link_return_minutes"),
                                 auto_borrow=prefs.get("link_auto_borrow"))
 
     def banners(self, now, *, main=False):
@@ -124,26 +157,89 @@ class LinkService:
         Standalone: none."""
         return []
 
+    def with_deck(self, raw, now):
+        """This Mac's raw state, before enrich_state, with the accounts of the Main Mac's deck beside its own
+        (deck.merge_deck). On the Main Mac, and on one that isn't linked: `raw`."""
+        return raw
+
     def decorate(self, accounts, now, *, main=False):
         """Sets the per-account fields of §8.2 on each account of the enriched state, in place: place, in_use_on,
-        place_text, remote, returns_at, returns_text, kept, link_actions, lend_block; `main` as in `state`.
+        place_text, remote, returns_at, returns_text, kept, recalled, link_actions, lend_block; `main` as in `state`.
         Standalone: the defaults."""
         for account in accounts:
             account.update(account_defaults())
 
+    def count_needs(self, state, now):
+        """Fills in `link.macs[].needs` where the finished state knows it: this Mac's own count, and on a Linked Mac the
+        count of the Main Mac's view (needs.join over the deck's list), so that the picker and the view agree."""
+        for mac in state["link"]["macs"]:
+            if mac["this"]:
+                mac["needs"] = state["needs"]["count"]
+
+    def main_view(self, own):
+        """The finished state of the Main Mac's view on a Linked Mac (§5.2; deck.main_raw). `own` is this Mac's own state
+        of the same moment: the view has its link block, settings, banners and an open sign-in from there."""
+        raise DeckError(words.GONE, "not_found")
+
+    def login_ends(self, row):
+        """When the sign-in of an account that is frozen here ends, as the Mac that has it says; None when no Mac says so."""
+        return None
+
     # ---- actions (§5.3) ----
+    def macs(self):
+        """The Macs of the link, as `target` and `route` know them: {ref: {"name", "role", "this"}}, this Mac among
+        them once it has an identity."""
+        mac = self.store.meta("mac")
+        if mac is None:
+            return {}
+        found = {protocol.short_ref("mac", mac): {"name": self.name(), "role": self.role, "this": True}}
+        for peer in self.store.peers() if self.role != "standalone" else ():
+            found[protocol.short_ref("mac", peer["mac"])] = {"name": peer["name"], "role": peer["role"], "this": False}
+        return found
+
     def target(self, ref):
         """Which Mac `ref` (mac_<6 hex>, as the state names it) is: "this" (this Mac's own, or None), "main" (the Main
         Mac, on a Linked Mac) or "linked" (any other Mac of the link). `not_found` for any other: a page can still show
         a Mac that has gone."""
-        mac = self.store.meta("mac")
-        if ref is None or (mac is not None and ref == protocol.short_ref("mac", mac)):
+        if ref is None:
             return "this"
-        raise DeckError("That Mac isn't linked any more.", "not_found")
+        mac = self.macs().get(ref) if isinstance(ref, str) else None
+        if mac is None:
+            raise DeckError(words.GONE, "not_found")
+        return "this" if mac["this"] else "main" if mac["role"] == "main" else "linked"
+
+    def of_main(self, ref):
+        """Whether `ref` (`target`) is the Main Mac, seen from a Linked Mac. Refuses another Linked Mac: whatever is to be
+        seen or done there is there."""
+        where = self.target(ref)
+        if where == "linked":
+            raise DeckError(words.do_this_on(self.macs()[ref]["name"]), "unsupported")
+        return where == "main"
+
+    def main_name(self):
+        """The Main Mac's name on a Linked Mac, else None."""
+        return next((mac["name"] for mac in self.macs().values() if mac["role"] == "main" and not mac["this"]), None)
+
+    def deck_account(self, body, *, held=False):
+        """The label of the account `body` names (`id`, or the first such one of `ids`) when this Mac only shows it: a row
+        of the Main Mac's deck. With `held` also of one this Mac has from there, or is sending there, which is on the
+        Main Mac's list just the same. None for any other, and on a Mac that isn't linked."""
+        return None
 
     def route(self, name, body):
-        """Where `Engine.action(name, body)` goes: "local" (run here as today), "remote" (a request to the Main
-        Mac), "link" (`action`), or "refuse" (DeckError "Do this on Mac Studio."). Standalone: always "local"."""
+        """Where `Engine.action(name, body)` goes: "local" (run here as today), "remote" (a request to the Main Mac,
+        `remote`) or "link" (`action`). An action that isn't done on the Mac `body` names, or not from here, raises the
+        sentence that says where it is done (`unsupported`). On a Mac that isn't linked everything else is "local"."""
+        if name.startswith("link-"):
+            return "link"               # its `mac`, where it has one, is the Linked Mac it is about
+        if self.of_main(body.get("mac")):
+            if name in protocol.REMOTE_ACTIONS:
+                return "remote"
+            if name in SIGN_IN and body.get("provider") in protocol.LINK_PROVIDERS:
+                return "local"
+            raise DeckError(words.do_this_on(self.main_name()), "unsupported")
+        if (label := self.deck_account(body, held=name in OF_THE_LIST)) is not None:
+            raise DeckError(words.change_there(self.main_name(), label), "unsupported")
         return "local"
 
     def remote(self, name, body, *, query=False):
@@ -153,10 +249,37 @@ class LinkService:
         raises DeckError("Mac Studio didn't answer in time. Try again.", "network")."""
         raise NotImplementedError("LinkService.remote: P4")
 
+    def serve(self, name, body, via):
+        """On the Main Mac: runs what the Linked Mac `via` asked for (`remote` there), as a click here would. What isn't in
+        protocol.REMOTE_ACTIONS is refused, and so is a setting every Mac keeps for itself."""
+        if name not in protocol.REMOTE_ACTIONS:
+            raise DeckError(words.do_this_on(self.name()), "unsupported")
+        if name == "history":
+            return self.engine.history(body.get("id"), body.get("since"), body.get("limit") or 700)
+        if name == "settings":
+            patch = body.get("patch")
+            if not isinstance(patch, dict) or LOCAL_SETTINGS & set(patch):
+                raise DeckError("These settings belong to each Mac.", "invalid")
+            return self.engine.update_settings(patch)
+        return self.engine.action(name, {**body, "via": via})
+
     def action(self, name, body):
         """A `link-*` action (contract.ACTIONS, bodies in §8.3) on this Mac; its answer as `Engine.action` returns it.
+        Each is a method of its name (`_link_borrow`). P4 writes them; the demo has its own.
         `link-invite` answers {"text", "expires_at"}: the only place an invite ever appears (§4.6)."""
-        raise NotImplementedError("LinkService.action: P4")
+        from .pairing import NOT_MAIN, OTHER_OWNER        # pairing.py reaches this module through its tests' stand-ins
+        if not self.engine.owns_login:
+            raise DeckError(OTHER_OWNER, "read_only")
+        roles = LINK_ACTIONS.get(name, protocol.ROLES)
+        if self.role not in roles:
+            raise DeckError(words.do_this_on(self.main_name()) if self.role == "linked" and "main" in roles else
+                            words.ON_A_LINKED_MAC if self.role == "main" and "linked" in roles else
+                            words.NOT_COPIED if roles == ("standalone",) else
+                            NOT_MAIN if "main" in roles else words.NOT_LINKED, "unsupported")
+        handler = getattr(self, "_" + name.replace("-", "_"), None)
+        if handler is None:
+            raise NotImplementedError(f"LinkService: {name} (P4)")
+        return handler(body)
 
     # ---- for pairing.py and moves.py ----
     def identity(self):
@@ -207,6 +330,11 @@ class LinkService:
         raise NotImplementedError("LinkService.alert: P4")
 
     # ---- what the rest of the app asks ----
+    def deck_refs(self):
+        """Every `link.ref` and `claude_ref` of the deck (protocol.account_ref): the accounts whose limit resets are the
+        Main Mac's to use (resets.py, §7.1). Standalone, and before the first deck: none."""
+        return set()
+
     def deliver(self, provider, record, *, discard):
         """A sign-in just made on a Linked Mac (Add, Sign In Again): cli_accounts.py, accounts.py and switch_codex.py
         call this when `role` is "linked", and Moves.deliver decides (§6.5). It goes to the Main Mac, {"move": <id>}, or

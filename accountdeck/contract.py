@@ -59,8 +59,8 @@ ALERT_KINDS = ("low", "limit_reached", "reset_confirmed", "reset_soon", "suggest
                "switch_result", "use_it", "service", "link")
 WATCHDOG_STATES = ("off", "watching", "braked", "stopping")
 DB_CHECKS = ("ok", "damaged", "error")
-BANNER_KINDS =("outage", "degraded", "read_only", "recovery", "demo", "safe_mode", "paused", "self_protect",
-                "move_import", "link_offline", "link_update", "link_unknown", "link_removed", "link_slowed")
+BANNER_KINDS = ("outage", "degraded", "read_only", "recovery", "demo", "safe_mode", "paused", "self_protect",
+                "move_import", "link_offline", "link_update", "link_unknown")
 HEALTH_LEVELS = ("ok", "warn", "fail")      # a doctor check (`state.health`)
 PURPOSES = ("switch", "quit", "add", "finish-login", "cancel-login", "recover", "capture")
 CONSENTS = ("idle", "now")
@@ -89,42 +89,73 @@ ACTIONS = ("refresh", "rename", "reorder", "switch-plan", "switch", "quit-claude
            "link-setup", "link-invite", "link-invite-cancel", "link-join", "link-confirm", "link-merge-plan",
            "link-merge", "link-borrow", "link-give-back", "link-keep", "link-recall", "link-forget-plan",
            "link-forget", "link-remove-plan", "link-remove", "link-unlink", "link-stop-plan", "link-stop",
-           "link-relay-again", "link-lend-again", "link-dismiss", "link-rename-mac", "link-retry")
+           "link-relay-again", "link-lend-again", "link-dismiss", "link-rename-mac", "link-retry",
+           "link-copy-use-plan", "link-copy-use")
 INTERNAL_SETTINGS = ("recommender_state", "alert_latches", "update_memory", "agy_notice_seen")  # = config's internal keys
 UNSAVED_IDS = {"claude": "unsaved-claude", "codex": "unsaved-codex", "antigravity": "unsaved-antigravity"}
 # Claude switch step ids in order (PLAN §5.4).
 CLAUDE_SWITCH_STEPS = ("prepare", "wait", "stop", "settle", "capture", "restore", "sessions", "launch", "verify", "report")
 MOVE_IMPORT_OUTCOMES = ("new", "updated", "filled", "kept", "on_pc", "deferred", "failed")
-ALERT_ID = re.compile(r"(lk_)?al_\d+")      # store.add_alert's ids; a Linked Mac shows the Main Mac's as lk_<id>
+ALERT_ID = re.compile(r"al_\d+")           # store.add_alert's ids; lk_al_<n> only exists in what the notifier is given
 
 # ---- Linked Macs: the `link` block and the account fields (SPEC §8; accountdeck/link) ----
 LINK_ROLES = link_protocol.ROLES
 LINK_PROVIDERS = link_protocol.LINK_PROVIDERS          # the apps whose sign-ins move between Macs
-LINK_CONNECTION_STATES = ("off", "connecting", "ok", "offline", "update_needed", "removed", "slowed")
+# The first that fits, in this order. The first three are a Mac's that isn't linked: one whose data was copied from
+# another Mac, until its owner has decided about the sign-ins in it; none of these; one its Main Mac removed, until the
+# notice about it is dismissed.
+LINK_CONNECTION_STATES = ("copied", "off", "removed", "keys_missing", "relay_lost", "connecting", "offline",
+                          "update_needed", "slowed", "ok")
+_UNLINKED = ("copied", "off", "removed")
 LINK_CARRIERS = ("relay", "folder")
-LINK_SETUP_STATES = ("off", "main", "linked")
-LINK_MAC_STATES = ("ok", "offline", "update_needed", "removed")
-LINK_MAC_ACTIONS = ("remove",)
+LINK_SETUP_STATES = ("off", "main", "linked", "unlinking")
+LINK_MAC_STATES = ("ok", "offline", "update_needed")
+LINK_MAC_ACTIONS = ("remove", "lend_again")
 LINK_MOVE_STATES = ("moving", "unknown")
 LINK_MOVE_ACTIONS = ("forget",)
 LINK_INVITE_STATES = ("waiting", "code_needed", "expired", "burned")
 LINK_JOIN_STATES = ("waiting", "show_code", "done", "failed")
-LINK_MERGE_STATES = ("ready", "running", "done")
-LINK_MERGE_OUTCOMES = ("kept", "coming", "staying", "retired", "new")
+LINK_MERGE_STATES = ("waiting", "ready", "running", "done")
+LINK_MERGE_OUTCOMES = ("retired", "coming", "signin")
+# link.notice[]: kind -> (its levels, the roles it occurs on, what `args` holds, the buttons it may name), in the order
+# of the list within a level. The words for each are the design's copy deck; `args` fills them.
+LINK_NOTICES = {
+    "keys_missing": (("bad", "warn"), ("main", "linked"), ("mac", "waiting"), ("open_macs",)),
+    "copied": (("bad",), ("standalone",), ("mac", "signed_in"), ("use_here", "open_macs")),
+    "relay_lost": (("warn",), ("main", "linked"), ("main", "deleted"), ("relay_again", "stop", "open_macs")),
+    "claimed": (("warn",), ("main",), ("mac", "labels"), ("open_macs", "dismiss")),
+    "unusable": (("warn",), ("main", "linked"), ("from", "to", "label"), ("lend_again",)),
+    "keeping": (("warn",), ("linked",), ("main", "label", "why", "reachable", "leave", "pays"), ()),
+    "deliver": (("wait",), ("linked",), ("main", "label"), ()),
+    "recall": (("info",), ("linked",), ("main", "label"), ("give_back",)),
+    "by_hand": (("info",), ("linked",), ("main", "label", "outcome"), ()),
+    "swap": (("info",), ("linked",), ("main", "old", "new"), ("dismiss",)),
+    "restored": (("info",), LINK_ROLES, ("mac", "labels", "other"), ("dismiss",)),
+    "removed": (("info",), ("standalone",), ("main",), ("dismiss",)),
+    "budget": (("info",), ("main", "linked"), ("main", "until"), ()),
+}
+LEAVE_REASONS = ("threshold", "out", "login")   # why a borrowed account has to be left (cli_policy.evaluate's `leave`)
+# The `window` of an alert of kind `link` says which one it is (alerts.LINK has the words).
+LINK_ALERTS = ("moved_here", "took_one", "went_back", "swapped", "swap_blocked", "link_down", "mac_quiet", "delivered",
+               "version_gap", "unusable", "ghost", "restored", "claimed", "wrong_account", "by_hand", "put_away",
+               "copied")
 PLACES = ("here", "main", "other", "moving", "unknown", "nowhere")
 ACCOUNT_LINK_ACTIONS = ("use_here", "give_back", "keep_here", "stop_keeping", "ask_back", "never_mind", "forget")
 _LINKED_BUTTONS = frozenset({"use_here", "give_back", "keep_here", "stop_keeping"})    # only a Linked Mac shows these
 _MAIN_BUTTONS = frozenset({"ask_back", "never_mind"})                                 # only the Main Mac
 MAC_REF = re.compile(r"mac_[0-9a-f]{6}")
 MOVE_REF = re.compile(r"mv_[0-9a-f]{6}")
-_LINK_KEYS = ("role", "this_mac", "main", "connection", "deck", "remote_actions", "poll_ms", "macs", "moves", "requests",
-              "setup", "invite", "join", "merge", "notice", "return_minutes", "auto_borrow", "slowed_until")
-_LINK_ACCOUNT_KEYS = ("place", "in_use_on", "place_text", "remote", "returns_at", "returns_text", "kept",
-                      "link_actions", "lend_block")
+_LINK_KEYS = ("role", "view", "this_mac", "main", "connection", "deck", "remote_actions", "poll_ms", "macs", "moves",
+              "requests", "setup", "invite", "join", "merge", "lend", "notice", "return_minutes", "auto_borrow",
+              "slowed_until")
 _LINK_ACCOUNT_DEFAULTS = {"place": None, "in_use_on": None, "place_text": None, "remote": False, "returns_at": None,
-                          "returns_text": None, "kept": False, "link_actions": [], "lend_block": None}
-_LINK_MAC_KEYS = ("ref", "name", "role", "this", "state", "text", "version", "in_use", "holds", "actions")
-_LINK_MOVE_KEYS = ("ref", "account", "provider", "from", "to", "state", "text", "since", "actions")
+                          "returns_text": None, "kept": False, "recalled": False, "link_actions": [],
+                          "lend_block": None}
+_LINK_ACCOUNT_KEYS = tuple(_LINK_ACCOUNT_DEFAULTS)
+_LINK_MAC_KEYS = ("ref", "name", "role", "this", "kind", "version", "state", "heard_at", "text", "in_use", "needs",
+                  "holds", "unusable", "review", "actions")
+_LINK_MOVE_KEYS = ("ref", "kind", "account", "label", "provider", "from", "to", "state", "text", "since", "actions")
+_LINK_MERGE_KEYS = ("account", "label", "provider", "outcome", "text", "waits", "changed")
 
 _SETTING_RULES = {
     "cli_autoswitch": ("bool",), "cli_threshold": ("int", 50, 99),
@@ -302,7 +333,7 @@ class _Report:
 
 _STATE_KEYS = ("app", "version", "rev", "now", "mode", "safe_mode", "ready", "read_only", "settings", "providers",
                "accounts", "now_band", "resetting_soon", "pending", "report", "login", "recovery", "notices", "alerts",
-               "banners", "setup", "sessions", "cwd", "events", "last_manifest", "platform", "link")
+               "banners", "setup", "sessions", "cwd", "events", "last_manifest", "platform", "link", "needs")
 _ACCOUNT_KEYS = ("id", "provider", "label", "email", "plan", "active", "switchable", "saved", "imported_from", "owner",
                  "state", "headline", "credential", "checked", "last_good_at", "stale", "age_tier", "refreshing", "error",
                  "next_check", "paused_until", "score", "recommended", "rank", "sort_order", "windows", "other_windows",
@@ -319,7 +350,7 @@ _PENDING_KEYS = ("id", "kind", "provider", "account", "label", "phase", "message
                  "eta_seconds", "consent", "waiting_on", "steps")
 _REPORT_KEYS = ("op", "kind", "provider", "account", "label", "finished", "outcome", "verified", "verified_at",
                 "verify_reason", "stop_tier", "stop_ms", "helpers_self_exited", "stragglers", "summary", "carried",
-                "account_bound", "manifest", "error")
+                "account_bound", "manifest", "error", "undo")
 _RUNWAY_KEYS = ("pace_per_hour", "room", "accounts", "runs_out_at", "next_refill_at", "refill_after_out_at", "refill_label",
                 "gap_s", "confidence", "basis_s")
 RUNWAY_CONFIDENCES = ("low", "ok")
@@ -380,16 +411,14 @@ def _check_state(state, r):
     for aid in {x for x in ids if ids.count(x) > 1}:
         r.add("accounts", f"duplicate id {aid!r}")
     complete = len(good) == len(accounts)
-    _check_providers(state["providers"], good, r)
+    _check_providers(state["providers"], good, complete, state, r)
     _check_now_band(state["now_band"], state, good, complete, now, r)
     _check_strip(state["resetting_soon"], good, complete and state["ready"] is True, now, r)
     _check_pending(state["pending"], r)
-    _check_report(state["report"], r)
+    _check_report(state["report"], good, r)
     if state["login"] is not None and r.obj(state["login"], ("provider",), "login"):
         r.enum(state["login"]["provider"], ACCOUNT_PROVIDERS, "login.provider")     # Antigravity's Add: its own block
-    if r.obj(state["recovery"], ("pending", "count"), "recovery"):
-        r.flag(state["recovery"]["pending"], "recovery.pending")
-        r.int(state["recovery"]["count"], "recovery.count", low=0)
+    _check_recovery(state["recovery"], r)
     _check_messages(state, r)
     if not isinstance(state["setup"], dict):
         r.add("setup", "must be an object")
@@ -408,8 +437,7 @@ def _check_state(state, r):
         _check_build(state["build"], r)
     if "update" in state:           # the update check (accountdeck/updates.py); every state this build makes has it
         _check_update(state["update"], state["version"], r)
-    if "needs" in state:            # what needs the owner (accountdeck/needs.py); every state this build makes has it
-        _check_needs(state["needs"], r)
+    _check_needs(state["needs"], r)
 
 
 def _check_needs(block, r):
@@ -563,58 +591,80 @@ def _check_platform(block, r):
             r.text(block["labels"][key], f"platform.labels.{key}")
 
 
+# A row's link button and when it may be there (SPEC §8.2); which Mac offers it is `_check_link_accounts`'s.
+_BUTTON_RULES = {
+    "use_here": (lambda a: a["place"] == "main" and a["lend_block"] is None,
+                 "is for an account the Main Mac has, and never beside a lend_block, which says why it is missing"),
+    "give_back": (lambda a: a["place"] == "here", "is for an account this Mac has"),
+    "keep_here": (lambda a: a["place"] == "here" and a["kept"] is False, "is for an account this Mac has and doesn't keep"),
+    "stop_keeping": (lambda a: a["place"] == "here" and a["kept"] is True, "is for an account this Mac keeps"),
+    "ask_back": (lambda a: a["place"] == "other" and a["recalled"] is False,
+                 "is for an account another Mac has that wasn't asked for yet"),
+    "never_mind": (lambda a: a["place"] == "other" and a["recalled"] is True, "is for an account that was asked for"),
+    "forget": (lambda a: a["place"] == "unknown", "is for an account whose move nobody confirmed"),
+}
+
+
 def _check_account_link(a, path, r):
-    """An account's link fields (SPEC §8.2): their types, the buttons they offer and what holds on any Mac. How they
-    agree with the Mac's role is `_check_link`'s."""
+    """An account's link fields (SPEC §8.2): their types, and what holds whichever Mac the state describes."""
     r.enum(a["place"], PLACES, f"{path}.place", nullable=True)
     for key in ("in_use_on", "place_text", "returns_text", "lend_block"):
         r.text(a[key], f"{path}.{key}", nullable=True)
     r.num(a["returns_at"], f"{path}.returns_at")
-    for key in ("remote", "kept"):
+    for key in ("remote", "kept", "recalled"):
         r.flag(a[key], f"{path}.{key}")
-    if a["remote"] is True and a["switchable"] is not False:
-        r.add(f"{path}.switchable", "must be false for a row another Mac holds (remote)")
-    if a["provider"] not in LINK_PROVIDERS and (a["place"] is not None or a["remote"] is True or a["link_actions"]):
-        r.add(path, "Claude Desktop accounts stay on each Mac: no place, never remote, no link buttons")
+    if a["provider"] not in LINK_PROVIDERS and any(
+            a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items() if key != "remote"):
+        r.add(path, "Claude Desktop accounts stay on each Mac: no place and no link buttons")
+    news = a["place"] in ("other", "moving", "unknown", "nowhere") or (a["place"] == "main" and a["in_use_on"] is not None)
+    if a["place"] is not None and (a["place_text"] is not None) != news:
+        r.add(f"{path}.place_text", "says where the account is exactly while that is news: not for one this Mac has, "
+                                    "nor for one that rests on the Main Mac")
+    if a["returns_at"] is not None and (a["returns_text"] is None or a["kept"] is True):
+        r.add(f"{path}.returns_at", "comes with its words (returns_text), and never for an account that is kept")
+    if a["lend_block"] is not None and a["place"] != "main":
+        r.add(f"{path}.lend_block", "is for an account the Main Mac has; of any other place_text says enough")
     if not r.seq(a["link_actions"], f"{path}.link_actions"):
         return
-    actions = a["link_actions"]
-    for index, action in enumerate(actions):
-        r.enum(action, ACCOUNT_LINK_ACTIONS, f"{path}.link_actions[{index}]")
-    if any(actions.count(action) > 1 for action in actions):
+    for index, action in enumerate(a["link_actions"]):
+        if r.enum(action, ACCOUNT_LINK_ACTIONS, f"{path}.link_actions[{index}]"):
+            fits, why = _BUTTON_RULES[action]
+            if not fits(a):
+                r.add(f"{path}.link_actions[{index}]", f"{action} {why}")
+    if len(set(map(str, a["link_actions"]))) != len(a["link_actions"]):
         r.add(f"{path}.link_actions", "lists each button once")
-    if ("keep_here" in actions and a["kept"] is True) or ("stop_keeping" in actions and a["kept"] is not True):
-        r.add(f"{path}.link_actions", "offers Keep It Here only when not kept, and stop keeping only when kept")
-    if "ask_back" in actions and "never_mind" in actions:
-        r.add(f"{path}.link_actions", "asks for an account back, or offers Never Mind, not both")
-    if "use_here" in actions and a["lend_block"] is not None:
-        r.add(f"{path}.link_actions", "has no Use on This Mac while lend_block says why it is off")
+
+
+def _is_ref(value, pattern=MAC_REF):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
 def _check_link(block, state, r):
-    """The `link` block (SPEC §8.1), and how the accounts' link fields, the settings and the banners agree with it. A
-    standalone Mac's block says so and its accounts carry the default link fields, so it shows what 2.3 showed."""
+    """The `link` block (SPEC §8.1), and how the accounts' link fields, the settings and the banners agree with it.
+    Both states of a Linked Mac carry the same block: its own, and the Main Mac's view, for which `view.this` is false. A
+    Mac that isn't linked says so and shows what 2.3 showed."""
     if not r.obj(block, _LINK_KEYS, "link"):
         return
     _forbidden(block, "link", r)
-    if link_protocol.INVITE_PREFIX in repr(block):
+    if link_protocol.INVITE_PREFIX in repr(state):
         r.add("link", "an invite is a secret: it never appears in the state")
     if not r.enum(block["role"], LINK_ROLES, "link.role"):
         return
     role, now = block["role"], state["now"]
     linked, standalone = role == "linked", role == "standalone"
-    this_name = None
-    if r.obj(block["this_mac"], ("name", "ref"), "link.this_mac"):
-        if r.text(block["this_mac"]["name"], "link.this_mac.name"):
-            this_name = block["this_mac"]["name"]
-        ref = block["this_mac"]["ref"]
-        if not ((ref is None and standalone) or (isinstance(ref, str) and MAC_REF.fullmatch(ref))):
+    me = block["this_mac"]
+    if r.obj(me, ("name", "ref", "kind"), "link.this_mac"):
+        r.text(me["name"], "link.this_mac.name")
+        r.enum(me["kind"], link_protocol.MAC_KINDS, "link.this_mac.kind", nullable=True)
+        if not (_is_ref(me["ref"]) or (me["ref"] is None and standalone)):
             r.add("link.this_mac.ref", "must be mac_<6 hex> (null only on a standalone Mac)")
     _check_link_main(block["main"], linked, r)
-    connection = _check_link_connection(block["connection"], standalone, r)
+    theirs = _check_link_view(block, r)
+    connection = _check_link_connection(block["connection"], role, r)
     if linked and connection == "offline" and isinstance(state["banners"], list) and not any(
-            isinstance(b, dict) and b.get("kind") == "link_offline" for b in state["banners"]):
-        r.add("banners", "a Linked Mac that can't reach its Main Mac shows the link_offline banner")
+            isinstance(b, dict) and b.get("kind") == "link_offline" and "link-retry" in (b.get("actions") or ())
+            for b in state["banners"]):
+        r.add("banners", "a Linked Mac that can't reach its Main Mac shows the link_offline banner, with Try Again")
     if block["deck"] is not None:
         if not linked:
             r.add("link.deck", "only a Linked Mac shows the Main Mac's deck")
@@ -627,31 +677,31 @@ def _check_link(block, state, r):
     poll = link_protocol.POLL_MS_LINKED if linked else link_protocol.POLL_MS
     if r.int(block["poll_ms"], "link.poll_ms") and block["poll_ms"] != poll:
         r.add("link.poll_ms", f"must be {poll} on a {role} Mac")
-    _check_link_macs(block["macs"], role, this_name, r)
-    _check_link_moves(block["moves"], standalone, now, r)
+    _check_link_macs(block, state, r)
+    _check_link_moves(block, now, r)
     if r.seq(block["requests"], "link.requests"):
         if block["requests"] and not linked:
             r.add("link.requests", "only a Linked Mac waits for its Main Mac")
         for index, request in enumerate(block["requests"]):
             path = f"link.requests[{index}]"
-            if r.obj(request, ("ref", "text", "since"), path):
+            if r.obj(request, ("ref", "text", "since", "late"), path):
                 r.text(request["ref"], f"{path}.ref")
                 r.text(request["text"], f"{path}.text")
                 r.num(request["since"], f"{path}.since", nullable=False)
+                r.flag(request["late"], f"{path}.late")
     setup = block["setup"]
-    if r.obj(setup, ("state", "carrier", "carrier_text"), "link.setup"):
-        wanted = {"standalone": "off", "main": "main", "linked": "linked"}[role]
-        if r.enum(setup["state"], LINK_SETUP_STATES, "link.setup.state") and setup["state"] != wanted:
-            r.add("link.setup.state", f"must be {wanted!r} on a {role} Mac")
+    if r.obj(setup, ("state", "carrier", "carrier_text", "address"), "link.setup"):
+        wanted = {"standalone": ("off",), "main": ("main",), "linked": ("linked", "unlinking")}[role]
+        if r.enum(setup["state"], LINK_SETUP_STATES, "link.setup.state") and setup["state"] not in wanted:
+            r.add("link.setup.state", f"must be {' or '.join(wanted)} on a {role} Mac")
         r.enum(setup["carrier"], LINK_CARRIERS, "link.setup.carrier", nullable=True)
-        r.text(setup["carrier_text"], "link.setup.carrier_text", nullable=True)
-        if (setup["carrier"] is None) != standalone or (setup["carrier_text"] is None) != standalone:
-            r.add("link.setup", "names the carrier exactly while linked")
+        for key in ("carrier_text", "address"):
+            r.text(setup[key], f"link.setup.{key}", nullable=True)
+        if any((setup[key] is None) != standalone for key in ("carrier", "carrier_text", "address")):
+            r.add("link.setup", "names the carrier and its address exactly while linked")
     _check_link_pairing(block, role, now, r)
-    if block["notice"] is not None and r.obj(block["notice"], ("kind", "text", "level"), "link.notice"):
-        r.text(block["notice"]["kind"], "link.notice.kind")
-        r.text(block["notice"]["text"], "link.notice.text")
-        r.enum(block["notice"]["level"], LEVELS, "link.notice.level")
+    _check_link_lend(block, r)
+    _check_link_notices(block, role, connection, r)
     settings = state["settings"] if isinstance(state["settings"], dict) else {}
     low, high = link_protocol.RETURN_MINUTES
     if r.int(block["return_minutes"], "link.return_minutes") and not low <= block["return_minutes"] <= high:
@@ -663,16 +713,39 @@ def _check_link(block, state, r):
     r.num(block["slowed_until"], "link.slowed_until")
     if connection == "slowed" and block["slowed_until"] is None:
         r.add("link.slowed_until", "says until when, while the connection is slowed")
-    _check_link_accounts(state["accounts"], role, r)
+    _check_link_accounts(state["accounts"], block, theirs, connection, r)
+    _check_link_ids(block, state["accounts"], r)
+    if theirs:
+        # What the Main Mac's view leaves to this Mac's own state: it describes another Mac, from its deck (SPEC §5.2).
+        for key, empty in (("read_only", False), ("notices", []), ("sessions", [])):
+            if state[key] != empty:
+                r.add(key, f"is {empty!r} in the Main Mac's view")
+        if isinstance(state["login"], dict) and state["login"].get("provider") != "codex":
+            r.add("login", "in the Main Mac's view only a Codex sign-in that is open on this Mac")
+
+
+def _check_link_view(block, r):
+    """`link.view`, the Mac the state describes; answers whether that is the Main Mac, seen from a Linked Mac."""
+    view, me, main = block["view"], block["this_mac"], block["main"]
+    if not r.obj(view, ("ref", "name", "this", "role"), "link.view") or not r.flag(view["this"], "link.view.this"):
+        return False
+    theirs = view["this"] is False
+    if theirs and block["role"] != "linked":
+        r.add("link.view.this", "only a Linked Mac shows another Mac's state, its Main Mac's")
+    shown, role = (main, "main") if theirs else (me, block["role"])
+    if isinstance(shown, dict) and (view["ref"], view["name"], view["role"]) != (shown.get("ref"), shown.get("name"), role):
+        r.add("link.view", f"must be {'the Main Mac' if theirs else 'this Mac'}, as link.{'main' if theirs else 'this_mac'} names it")
+    return theirs
 
 
 def _check_link_main(main, linked, r):
     if (main is not None) != linked:
         r.add("link.main", "names the Main Mac exactly on a Linked Mac")
-    if main is None or not r.obj(main, ("name", "ref", "providers", "pending"), "link.main"):
+    if main is None or not r.obj(main, ("name", "ref", "kind", "providers"), "link.main"):
         return
     r.text(main["name"], "link.main.name")
-    if not (isinstance(main["ref"], str) and MAC_REF.fullmatch(main["ref"])):
+    r.enum(main["kind"], link_protocol.MAC_KINDS, "link.main.kind", nullable=True)
+    if not _is_ref(main["ref"]):
         r.add("link.main.ref", "must be mac_<6 hex>")
     if r.obj(main["providers"], LINK_PROVIDERS, "link.main.providers"):
         for provider in LINK_PROVIDERS:
@@ -680,14 +753,13 @@ def _check_link_main(main, linked, r):
             if r.obj(main["providers"][provider], ("active_label", "switching"), path):
                 r.text(main["providers"][provider]["active_label"], f"{path}.active_label", nullable=True)
                 r.flag(main["providers"][provider]["switching"], f"{path}.switching")
-    if main["pending"] is not None and not isinstance(main["pending"], dict):
-        r.add("link.main.pending", "must be null or the Main Mac's running job")
 
 
-def _check_link_connection(connection, standalone, r):
+def _check_link_connection(connection, role, r):
     """`link.connection`; returns its state when it is a known one."""
     if not r.obj(connection, ("state", "text", "level", "heard_at", "carrier"), "link.connection"):
         return None
+    standalone = role == "standalone"
     known = r.enum(connection["state"], LINK_CONNECTION_STATES, "link.connection.state")
     r.text(connection["text"], "link.connection.text")
     r.enum(connection["level"], LEVELS, "link.connection.level")
@@ -697,13 +769,15 @@ def _check_link_connection(connection, standalone, r):
         r.add("link.connection.carrier", "names the carrier exactly while linked")
     if not known:
         return None
-    # A Mac its Main Mac removed is standalone at once, and says so until the notice is dismissed.
-    if standalone != (connection["state"] in ("off", "removed")):
-        r.add("link.connection.state", "is off or removed exactly on a standalone Mac")
+    if standalone != (connection["state"] in _UNLINKED):
+        r.add("link.connection.state", f"is {', '.join(_UNLINKED)} exactly on a standalone Mac")
+    if role == "main" and connection["state"] == "update_needed":
+        r.add("link.connection.state", "is never update_needed on the Main Mac: link.macs says which Mac needs it")
     return connection["state"]
 
 
-def _check_link_macs(macs, role, this_name, r):
+def _check_link_macs(block, state, r):
+    macs, role, me, main = block["macs"], block["role"], block["this_mac"], block["main"]
     if not r.seq(macs, "link.macs"):
         return
     if role == "standalone":
@@ -716,118 +790,336 @@ def _check_link_macs(macs, role, this_name, r):
         if not r.obj(mac, _LINK_MAC_KEYS, path):
             continue
         before = len(r.items)
-        if not (isinstance(mac["ref"], str) and MAC_REF.fullmatch(mac["ref"])):
+        if not _is_ref(mac["ref"]):
             r.add(f"{path}.ref", "must be mac_<6 hex>")
         for key in ("name", "text"):
             r.text(mac[key], f"{path}.{key}")
         r.text(mac["version"], f"{path}.version", nullable=True)
         r.enum(mac["role"], link_protocol.PEER_ROLES, f"{path}.role")
+        r.enum(mac["kind"], link_protocol.MAC_KINDS, f"{path}.kind", nullable=True)
         r.enum(mac["state"], LINK_MAC_STATES, f"{path}.state")
-        for key in ("this", "in_use"):
+        for key in ("this", "in_use", "review"):
             r.flag(mac[key], f"{path}.{key}")
-        if r.seq(mac["holds"], f"{path}.holds"):
-            for position, label in enumerate(mac["holds"]):
-                r.text(label, f"{path}.holds[{position}]")
-        if r.seq(mac["actions"], f"{path}.actions"):
-            for position, action in enumerate(mac["actions"]):
-                r.enum(action, LINK_MAC_ACTIONS, f"{path}.actions[{position}]")
-            if mac["actions"] and (role != "main" or mac["this"] is True or mac["role"] != "linked"):
+        if r.num(mac["heard_at"], f"{path}.heard_at") and mac["this"] is True and mac["heard_at"] is not None:
+            r.add(f"{path}.heard_at", "is null for this Mac")
+        r.int(mac["needs"], f"{path}.needs", nullable=True, low=0)
+        for key in ("holds", "unusable", "actions"):
+            r.seq(mac[key], f"{path}.{key}")
+        if len(r.items) > before:
+            continue
+        linked = mac["role"] == "linked"
+        for position, held in enumerate(mac["holds"]):
+            where = f"{path}.holds[{position}]"
+            if r.obj(held, ("account", "provider", "in_use", "kept"), where):
+                r.text(held["account"], f"{where}.account", nullable=True)
+                r.enum(held["provider"], LINK_PROVIDERS, f"{where}.provider")
+                for key in ("in_use", "kept"):
+                    r.flag(held[key], f"{where}.{key}")
+        for position, provider in enumerate(mac["unusable"]):
+            r.enum(provider, LINK_PROVIDERS, f"{path}.unusable[{position}]")
+        if not linked and (mac["holds"] or mac["unusable"] or mac["review"]):
+            r.add(path, "only a Linked Mac borrows accounts, has sign-ins that didn't work on it, or waits for its review")
+        for position, action in enumerate(mac["actions"]):
+            if not r.enum(action, LINK_MAC_ACTIONS, f"{path}.actions[{position}]"):
+                continue
+            if action == "remove" and (role != "main" or not linked):
                 r.add(f"{path}.actions", "only the Main Mac offers to remove, and only a Linked Mac")
+            if action == "lend_again" and not (linked and mac["unusable"] and (role == "main" or mac["this"])):
+                r.add(f"{path}.actions", "lend_again is for a Linked Mac with unusable sign-ins: on the Main Mac, and on that Mac")
         if len(r.items) == before:
             good.append(mac)
     if len(good) != len(macs):
         return
-    this = [mac for mac in good if mac["this"]]
+    if len({mac["ref"] for mac in good}) != len(good):
+        r.add("link.macs", "lists each Mac once")
+    this, mains = [mac for mac in good if mac["this"]], [mac for mac in good if mac["role"] == "main"]
     if len(this) != 1:
         r.add("link.macs", "exactly one of them is this Mac")
-    elif this[0]["role"] != role or (this_name is not None and this[0]["name"] != this_name):
-        r.add("link.macs", "this Mac's entry has its role and link.this_mac's name")
-    if sum(mac["role"] == "main" for mac in good) != 1:
-        r.add("link.macs", "exactly one of them is the Main Mac")
+    elif isinstance(me, dict) and (this[0]["role"], *(this[0][key] for key in ("name", "ref", "kind"))) != (
+            role, *(me.get(key) for key in ("name", "ref", "kind"))):
+        r.add("link.macs", "this Mac's entry is link.this_mac, with this Mac's role")
+    if len(mains) != 1 or good[0]["role"] != "main":
+        r.add("link.macs", "exactly one of them is the Main Mac, and it comes first")
+    elif isinstance(main, dict) and any(mains[0][key] != main.get(key) for key in ("name", "ref", "kind")):
+        r.add("link.macs", "the Main Mac's entry is link.main")
     if sum(mac["in_use"] for mac in good) > 1:
         r.add("link.macs", "at most one of them is the Mac in use")
+    # The count on a Mac in the picker is the one its own list shows.
+    shown = next((mac for mac in good if isinstance(block["view"], dict) and mac["ref"] == block["view"].get("ref")), None)
+    if shown is not None and isinstance(state["needs"], dict) and shown["needs"] != state["needs"].get("count"):
+        r.add("link.macs", f"{shown['name']}'s `needs` must be the count of the list in this state")
 
 
-def _check_link_moves(moves, standalone, now, r):
+def _check_link_moves(block, now, r):
+    moves = block["moves"]
     if not r.seq(moves, "link.moves"):
         return
-    if moves and standalone:
+    if moves and block["role"] == "standalone":
         r.add("link.moves", "a standalone Mac has no open moves")
+    macs = block["macs"] if isinstance(block["macs"], list) else []
+    roles = {mac.get("ref"): mac.get("role") for mac in macs if isinstance(mac, dict)}
     for index, move in enumerate(moves):
         path = f"link.moves[{index}]"
         if not r.obj(move, _LINK_MOVE_KEYS, path):
             continue
-        if not (isinstance(move["ref"], str) and MOVE_REF.fullmatch(move["ref"])):
+        if not _is_ref(move["ref"], MOVE_REF):
             r.add(f"{path}.ref", "must be mv_<6 hex>")
-        for key in ("account", "from", "to", "text"):
+        r.text(move["account"], f"{path}.account", nullable=True)
+        for key in ("label", "text"):
             r.text(move[key], f"{path}.{key}")
         r.enum(move["provider"], LINK_PROVIDERS, f"{path}.provider")
         r.enum(move["state"], LINK_MOVE_STATES, f"{path}.state")
+        if r.enum(move["kind"], link_protocol.MOVE_KINDS, f"{path}.kind"):
+            ends = ("main", "linked") if move["kind"] == "lend" else ("linked", "main")
+            if (roles.get(move["from"]), roles.get(move["to"])) != ends:
+                r.add(path, f"a {move['kind']} goes from {'the Main Mac' if ends[0] == 'main' else 'a Linked Mac'} to "
+                            f"{'a Linked Mac' if ends[0] == 'main' else 'the Main Mac'}, each named by its ref")
         if r.num(move["since"], f"{path}.since", nullable=False) and r.seq(move["actions"], f"{path}.actions"):
             for position, action in enumerate(move["actions"]):
                 r.enum(action, LINK_MOVE_ACTIONS, f"{path}.actions[{position}]")
-            if "forget" in move["actions"] and (move["state"] != "unknown"
-                                                 or now - move["since"] < link_protocol.FORGET_AFTER):
-                r.add(f"{path}.actions", "Forget This Move is offered only on a move unknown for over 24 hours")
+            if "forget" in move["actions"]:
+                if move["state"] != "unknown" or now - move["since"] < link_protocol.FORGET_AFTER:
+                    r.add(f"{path}.actions", "Forget This Move is offered only on a move unknown for over 24 hours")
+                if isinstance(block["this_mac"], dict) and move["from"] != block["this_mac"].get("ref"):
+                    r.add(f"{path}.actions", "only the Mac that gave the account away can forget its move")
 
 
 def _check_link_pairing(block, role, now, r):
     """`link.invite` (the Main Mac's open invite, never the invite itself), `link.join` (a Mac joining) and
-    `link.merge` (the plan shown on both Macs)."""
+    `link.merge` (what linking does with a new Mac's own sign-ins, confirmed there)."""
     invite, join, merge = block["invite"], block["join"], block["merge"]
     if invite is not None:
         if role != "main":
             r.add("link.invite", "only the Main Mac makes invites")
-        elif r.obj(invite, ("state", "expires_at", "tries_left", "joiner"), "link.invite"):
-            r.enum(invite["state"], LINK_INVITE_STATES, "link.invite.state")
+        elif r.obj(invite, ("state", "expires_at", "tries_left", "joiner", "text"), "link.invite"):
+            asks = r.enum(invite["state"], LINK_INVITE_STATES, "link.invite.state") and invite["state"] == "code_needed"
             r.num(invite["expires_at"], "link.invite.expires_at", nullable=False)
             if r.int(invite["tries_left"], "link.invite.tries_left", low=0) and \
                     invite["tries_left"] > link_protocol.CODE_TRIES:
                 r.add("link.invite.tries_left", f"is at most {link_protocol.CODE_TRIES}")
             r.text(invite["joiner"], "link.invite.joiner", nullable=True)
+            if r.text(invite["text"], "link.invite.text", nullable=True) and (invite["text"] is None) != asks:
+                r.add("link.invite.text", "says how the invite is, except while the code is asked for (code_needed)")
     if join is not None:
         if role == "main":
             r.add("link.join", "the Main Mac joins no other Mac")
-        elif r.obj(join, ("state", "code", "text"), "link.join"):
+        elif r.obj(join, ("state", "code", "text", "main"), "link.join"):
             shown = r.enum(join["state"], LINK_JOIN_STATES, "link.join.state") and join["state"] == "show_code"
             r.text(join["text"], "link.join.text")
+            r.text(join["main"], "link.join.main", nullable=True)
             if shown and not (isinstance(join["code"], str) and link_protocol.CODE.fullmatch(join["code"])):
                 r.add("link.join.code", "is the ABCD-EFGH code to type on the Main Mac")
             elif not shown and join["code"] is not None:
                 r.add("link.join.code", "is null unless the code is to be typed now")
     if merge is not None:
-        if role == "standalone":
-            r.add("link.merge", "a merge plan belongs to a link")
-        elif r.obj(merge, ("state", "rows"), "link.merge"):
-            r.enum(merge["state"], LINK_MERGE_STATES, "link.merge.state")
+        if role != "linked":
+            r.add("link.merge", "is the Linked Mac's: what linking does is confirmed there")
+        elif r.obj(merge, ("state", "rows", "deck"), "link.merge"):
+            waiting = r.enum(merge["state"], LINK_MERGE_STATES, "link.merge.state") and merge["state"] == "waiting"
+            if merge["deck"] is None:
+                if not waiting:
+                    r.add("link.merge.deck", "is null only until the first deck is here (waiting)")
+            elif r.obj(merge["deck"], LINK_PROVIDERS, "link.merge.deck"):
+                for provider in LINK_PROVIDERS:
+                    r.int(merge["deck"][provider], f"link.merge.deck.{provider}", low=0)
             if r.seq(merge["rows"], "link.merge.rows"):
                 for index, row in enumerate(merge["rows"]):
-                    path = f"link.merge.rows[{index}]"
-                    if r.obj(row, ("account", "provider", "outcome", "text"), path):
-                        r.text(row["account"], f"{path}.account")
-                        r.enum(row["provider"], LINK_PROVIDERS, f"{path}.provider")
-                        r.enum(row["outcome"], LINK_MERGE_OUTCOMES, f"{path}.outcome")
-                        r.text(row["text"], f"{path}.text")
+                    _check_merge_row(row, f"link.merge.rows[{index}]", r)
 
 
-def _check_link_accounts(accounts, role, r):
-    """The accounts' link fields against the Mac's role: none on a standalone Mac; each button only on the Mac that
-    offers it; a remote row only on a Linked Mac."""
+def _check_merge_row(row, path, r):
+    if r.obj(row, _LINK_MERGE_KEYS, path):
+        r.text(row["account"], f"{path}.account", nullable=True)
+        r.enum(row["provider"], LINK_PROVIDERS, f"{path}.provider")
+        r.enum(row["outcome"], LINK_MERGE_OUTCOMES, f"{path}.outcome")
+        for key in ("label", "text"):
+            r.text(row[key], f"{path}.{key}")
+        for key in ("waits", "changed"):
+            r.flag(row[key], f"{path}.{key}")
+
+
+def _check_link_lend(block, r):
+    """`link.lend`: for each app the account this Mac would get from the Main Mac, or why there is none."""
+    lend = block["lend"]
+    if lend is None:
+        if block["role"] == "linked" and block["deck"] is not None:
+            r.add("link.lend", "says what this Mac would get as soon as it has a deck")
+        return
+    if block["role"] != "linked":
+        r.add("link.lend", "only a Linked Mac borrows")
+        return
+    if r.obj(lend, LINK_PROVIDERS, "link.lend"):
+        for provider in LINK_PROVIDERS:
+            path = f"link.lend.{provider}"
+            if r.obj(lend[provider], ("pick", "why"), path):
+                r.text(lend[provider]["pick"], f"{path}.pick", nullable=True)
+                r.text(lend[provider]["why"], f"{path}.why", nullable=True)
+                if (lend[provider]["pick"] is None) == (lend[provider]["why"] is None):
+                    r.add(path, "names an account, or says why there is none")
+                if lend[provider]["pick"] is not None and block["remote_actions"] is not True:
+                    r.add(f"{path}.pick", "is null while the Main Mac can't be asked for it")
+
+
+_NOTICE_FLAGS = ("waiting", "deleted", "reachable", "pays")
+_NOTICE_NULLS = (("copied", "mac"), ("restored", "other"), ("keeping", "why"))     # (kind, arg) that may be null
+
+
+def _check_link_notices(block, role, connection, r):
+    """`link.notice`: what the link has to say, most serious first; each kind with its fixed args and buttons."""
+    if not r.seq(block["notice"], "link.notice"):
+        return
+    seen, kinds, levels = [], set(), []
+    for index, notice in enumerate(block["notice"]):
+        path = f"link.notice[{index}]"
+        if not (r.obj(notice, ("kind", "level", "text", "provider", "account", "args", "actions"), path)
+                and r.enum(notice["kind"], LINK_NOTICES, f"{path}.kind")):
+            continue
+        kind, args = notice["kind"], notice["args"]
+        allowed, roles, names, buttons = LINK_NOTICES[kind]
+        if role not in roles:
+            r.add(path, f"{kind} occurs only on a {' or '.join(roles)} Mac")
+        r.text(notice["text"], f"{path}.text")
+        r.text(notice["account"], f"{path}.account", nullable=True)
+        about = kind in ("unusable", "keeping", "deliver", "recall", "by_hand", "swap")       # ... a sign-in of an app
+        r.enum(notice["provider"], LINK_PROVIDERS, f"{path}.provider", nullable=not about)
+        if not r.obj(args, names, f"{path}.args"):
+            continue
+        for name in names:
+            _check_notice_arg(kind, name, args[name], f"{path}.args.{name}", r)
+        if kind == "keys_missing":
+            allowed = ("bad",) if args["waiting"] is True else ("warn",)
+        elif kind == "relay_lost":
+            gone = args["deleted"] is True
+            buttons = (("stop",) if gone else ("relay_again",)) if role == "main" else ("open_macs",) if gone else ()
+        elif kind == "keeping" and args["pays"] is True and args["leave"] != "out":
+            r.add(f"{path}.args.pays", "only an account that is out goes on with paid credits")
+        elif kind == "recall" and notice["account"] is None:
+            r.add(f"{path}.account", "names the account to give back")
+        if r.enum(notice["level"], allowed, f"{path}.level"):
+            levels.append(notice["level"])
+        if r.seq(notice["actions"], f"{path}.actions"):
+            for position, action in enumerate(notice["actions"]):
+                r.enum(action, buttons, f"{path}.actions[{position}]")
+        kinds.add(kind)
+        # One for each Mac it is about: on the Main Mac several can claim accounts, or find its sign-ins unusable.
+        mac = {"claimed": args["mac"] if kind == "claimed" else None,
+               "unusable": (args["from"], args["to"]) if kind == "unusable" else None}.get(kind)
+        seen.append((kind, notice["provider"], notice["account"], mac))
+    if len(set(map(repr, seen))) != len(seen):
+        r.add("link.notice", "has at most one of a kind for each app and account")
+    if levels != sorted(levels, key=needs.LEVELS.index):
+        r.add("link.notice", f"must come in the order {', '.join(needs.LEVELS)}")
+    for kind, stands in (("copied", connection == "copied"), ("removed", connection == "removed"),
+                         ("keys_missing", connection == "keys_missing"), ("relay_lost", connection == "relay_lost"),
+                         ("budget", block["slowed_until"] is not None)):
+        if connection is not None and (kind in kinds) != stands:
+            r.add("link.notice", f"has {kind} exactly while {'slowed_until is set' if kind == 'budget' else f'the connection is {kind}'}")
+
+
+def _check_notice_arg(kind, name, value, path, r):
+    if value is None and (kind, name) in _NOTICE_NULLS:
+        return
+    if name in _NOTICE_FLAGS:
+        r.flag(value, path)
+    elif name == "until":
+        r.num(value, path, nullable=False)
+    elif name == "leave":
+        r.enum(value, LEAVE_REASONS, path)
+    elif name == "outcome":
+        r.enum(value, ("retired", "coming"), path)
+    elif name in ("labels", "signed_in"):
+        if r.seq(value, path):
+            if name == "labels" and not value:
+                r.add(path, "names at least one account")
+            for index, item in enumerate(value):
+                if name == "labels":
+                    r.text(item, f"{path}[{index}]")
+                else:
+                    r.enum(item, LINK_PROVIDERS, f"{path}[{index}]")
+    else:
+        r.text(value, path)
+
+
+def _check_link_accounts(accounts, block, theirs, connection, r):
+    """The accounts' link fields against the Mac the state describes: none on a standalone Mac, but for what is off on a
+    copied one; each button only on the Mac that offers it; a remote row in a Linked Mac's own state is there to be
+    borrowed, never to be used; in the Main Mac's view every row is remote, and the buttons of the link are gone."""
     if not isinstance(accounts, list):
         return
+    role, macs = block["role"], block["macs"] if isinstance(block["macs"], list) else []
+    names = {mac.get("name") for mac in macs if isinstance(mac, dict)}
+    shown = block["view"].get("name") if isinstance(block["view"], dict) else None
+    using = {hold.get("account"): mac.get("name") for mac in macs if isinstance(mac, dict) and isinstance(mac.get("holds"), list)
+             for hold in mac["holds"] if isinstance(hold, dict) and hold.get("in_use") is True and hold.get("account")}
     for index, a in enumerate(accounts):
-        if not isinstance(a, dict) or not all(key in a for key in _LINK_ACCOUNT_KEYS):
+        if not isinstance(a, dict) or not all(key in a for key in (*_LINK_ACCOUNT_KEYS, "provider", "active", "switchable",
+                                                                   "recommended")):
             continue                    # _check_account reported it
         path = f"accounts[{index}]"
+        movable, remote = a["provider"] in LINK_PROVIDERS, a["remote"] is True
+        actions = set(map(str, a["link_actions"])) if isinstance(a["link_actions"], list) else set()
         if role == "standalone":
-            if any(a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items()):
+            off = connection == "copied" and movable and a["switchable"] is False and isinstance(a["place_text"], str)
+            if any(a[key] != value for key, value in _LINK_ACCOUNT_DEFAULTS.items() if not (off and key == "place_text")):
                 r.add(path, "a standalone Mac's accounts carry no link fields")
             continue
-        actions = a["link_actions"] if isinstance(a["link_actions"], list) else []
-        if role == "main" and (a["remote"] is True or _LINKED_BUTTONS & set(actions)):
-            r.add(path, "the Main Mac has no remote rows and offers no Linked Mac's buttons")
-        if role == "linked" and _MAIN_BUTTONS & set(actions):
-            r.add(f"{path}.link_actions", "only the Main Mac asks for an account back")
+        if a["place"] is None and a["place_text"] is not None:
+            r.add(f"{path}.place_text", "stands without a place only on a copied Mac")
+        if a["in_use_on"] is not None and a["in_use_on"] not in names:
+            r.add(f"{path}.in_use_on", "must name a Mac of link.macs")
+        if (a["in_use_on"] == shown and not a["active"]) or (a["place"] == "here" and a["active"] and a["in_use_on"] != shown):
+            r.add(f"{path}.in_use_on", "names the Mac the state describes exactly while the account is active there")
+        if a.get("id") in using and a["in_use_on"] != using[a.get("id")]:
+            r.add(f"{path}.in_use_on", f"must be {using[a.get('id')]}, which says in link.macs that it uses the account")
+        if theirs:
+            if not remote:
+                r.add(f"{path}.remote", "every row of the Main Mac's view comes from its deck")
+            if actions or a["lend_block"] is not None:
+                r.add(path, "the Main Mac's view has no buttons of the link")
+        elif role == "main":
+            if remote or _LINKED_BUTTONS & actions:
+                r.add(path, "the Main Mac has no remote rows and offers no Linked Mac's buttons")
+        else:
+            if remote and (not movable or a["active"] or a["switchable"] or a["recommended"]):
+                r.add(path, "a row another Mac holds (remote) is a Claude Code or Codex one, never in use, switchable or "
+                            "recommended here")
+            if _MAIN_BUTTONS & actions:
+                r.add(f"{path}.link_actions", "only the Main Mac asks for an account back")
+            if a["place"] == "main" and ("use_here" in actions) == (a["lend_block"] is not None):
+                r.add(path, "an account of the Main Mac has Switch (use_here), or lend_block says why not")
+            if "use_here" in actions and block["remote_actions"] is not True:
+                r.add(f"{path}.link_actions", "no use_here while the Main Mac can't be asked")
+        if a["place"] == "main" and (theirs or role == "main"):
+            r.add(f"{path}.place", "main is only for a Linked Mac's own state; there the Main Mac is here")
+
+
+def _check_link_ids(block, accounts, r):
+    """Every `account` in the block is an account of this state, or null when the state has no such one; a `label` beside
+    it is its label."""
+    if not isinstance(accounts, list):
+        return
+    known = {a["id"]: a for a in accounts if isinstance(a, dict) and isinstance(a.get("id"), str)}
+    named = []
+    for key in ("moves", "notice"):
+        rows = block[key] if isinstance(block[key], list) else []
+        named += [(f"link.{key}[{index}]", row) for index, row in enumerate(rows)]
+    if isinstance(block["merge"], dict) and isinstance(block["merge"].get("rows"), list):
+        named += [(f"link.merge.rows[{index}]", row) for index, row in enumerate(block["merge"]["rows"])]
+    for number, mac in enumerate(block["macs"] if isinstance(block["macs"], list) else []):
+        if isinstance(mac, dict) and isinstance(mac.get("holds"), list):
+            named += [(f"link.macs[{number}].holds[{index}]", row) for index, row in enumerate(mac["holds"])]
+    if isinstance(block["lend"], dict):
+        named += [(f"link.lend.{provider}", {"account": offer.get("pick"), "provider": provider})
+                  for provider, offer in block["lend"].items() if isinstance(offer, dict)]
+    for path, row in named:
+        if not isinstance(row, dict) or row.get("account") is None:
+            continue
+        account = known.get(row["account"])
+        args = row["args"] if isinstance(row.get("args"), dict) else {}
+        if account is None or account.get("provider") != row.get("provider"):
+            r.add(f"{path}.account", f"{row['account']!r} must be the id of such an account in this state, or null")
+        elif row.get("label", args.get("label", account.get("label"))) != account.get("label"):
+            r.add(f"{path}.label", f"must be {account.get('label')!r}, the account's label")
 
 
 def _is_move_code(value):
@@ -1177,7 +1469,13 @@ def _check_order(windows, path, r):
         r.add(path, "must be sorted session, weekly, then models by label")
 
 
-def _check_providers(providers, accounts, r):
+def _main_view(state):
+    """Whether a state is the Main Mac's view on a Linked Mac, whose rows all come from the deck (SPEC §5.2)."""
+    link = state["link"] if isinstance(state["link"], dict) else {}
+    return isinstance(link.get("view"), dict) and link["view"].get("this") is False
+
+
+def _check_providers(providers, accounts, complete, state, r):
     if not r.obj(providers, PROVIDERS, "providers"):
         return
     for p in PROVIDERS:
@@ -1219,7 +1517,7 @@ def _check_providers(providers, accounts, r):
         elif p == "antigravity":
             _check_agy(entry, path, r)
         else:
-            _check_terminal(entry, path, accounts, r)
+            _check_terminal(entry, path, accounts, complete, state, r)
 
 
 def _check_runway(block, path, r):
@@ -1257,12 +1555,13 @@ def _check_watch(watch, path, r):
         r.num(last["reaction_s"], f"{path}.last.reaction_s", low=0)
     if r.seq(watch["stopped"], f"{path}.stopped"):
         for row in watch["stopped"]:
-            if r.obj(row, ("session", "name", "project", "kind", "at"), f"{path}.stopped[]"):
+            if r.obj(row, ("session", "name", "project", "kind", "at", "hidden"), f"{path}.stopped[]"):
                 r.text(row["session"], f"{path}.stopped[].session")
                 r.text(row["name"], f"{path}.stopped[].name", nullable=True)
                 r.text(row["project"], f"{path}.stopped[].project", nullable=True)
                 r.enum(row["kind"], WATCH_KINDS[:-1], f"{path}.stopped[].kind")
                 r.num(row["at"], f"{path}.stopped[].at", nullable=False)
+                r.flag(row["hidden"], f"{path}.stopped[].hidden")        # the owner put the line away (`hide-stopped`)
 
 
 def _check_usage_shape(block, path, r):
@@ -1276,9 +1575,34 @@ def _check_usage_shape(block, path, r):
                 r.text(name, f"{path}.{key}[]")
 
 
-def _check_terminal(entry, path, accounts, r):
-    if not r.obj(entry, ("autoswitch", "enrollment", "readonly_reason", "signin_due"), path):
+def terminal_pool(accounts, now):
+    """`providers.claude_cli.pool` (SPEC §8.3): what is left on average over the Claude Code accounts auto-switch may use,
+    the one in use included, in whole per cent. A limit that hasn't started counts as 100, one that is out or locked as 0;
+    an account without that limit, or whose percentage is hidden, is left out of that number only, and a number nobody
+    counts for is null. The engine and the fixtures fill it, and the validator works it out again."""
+    usable = [a for a in accounts if a["provider"] == "claude_cli" and a["saved"] and a["health"] == "ok"
+              and a["credential"]["state"] != "reauth_required"
+              and (a["login_ends_at"] is None or a["login_ends_at"] > now)
+              and (a["active"] or (a["switchable"] and not a["excluded"]))]
+    found = {"session": [], "weekly": []}
+    for account in usable:
+        for kind, shares in found.items():
+            window = next((w for w in account["windows"] if w["kind"] == kind and not w["model"]), None)
+            if window is None:
+                continue
+            spent = rules.locked(window) or window["severity"] == "out"
+            left = 0 if spent else 100 if not window["started"] else window["left"]
+            if left is not None:
+                shares.append(left)
+    five, week = (_round(sum(shares) / len(shares)) if shares else None for shares in found.values())
+    return {"counted": len(usable), "five_left": five, "week_left": week}
+
+
+def _check_terminal(entry, path, accounts, complete, state, r):
+    if not r.obj(entry, ("autoswitch", "enrollment", "readonly_reason", "signin_due", "pool"), path):
         return
+    if complete and entry["pool"] != terminal_pool(accounts, state["now"]):
+        r.add(path + ".pool", f"must be {terminal_pool(accounts, state['now'])!r}")
     r.text(entry["readonly_reason"], path + ".readonly_reason", nullable=True)
     if r.seq(entry["signin_due"], path + ".signin_due"):
         for row in entry["signin_due"]:
@@ -1310,17 +1634,18 @@ def _check_terminal(entry, path, accounts, r):
         r.num(auto["threshold"], path + ".autoswitch.threshold", nullable=False, low=50, high=99)
         r.text(auto["hold"], path + ".autoswitch.hold", nullable=True)
         if r.seq(auto["next_up"], path + ".autoswitch.next_up"):
-            mine = {a["id"] for a in accounts if a["provider"] == "claude_cli" and not a["remote"]}
             ids = []
             for row in auto["next_up"]:
                 if r.obj(row, ("id", "label", "skip", "room", "weekly_reset"), path + ".autoswitch.next_up[]"):
                     ids.append(row["id"])
                     r.text(row["skip"], path + ".autoswitch.next_up[].skip", nullable=True)
                     r.num(row["room"], path + ".autoswitch.next_up[].room")
-            # A Linked Mac's auto-switch knows the accounts it holds; the Main Mac's rows beside them may be missing.
-            known = {a["id"] for a in accounts if a["provider"] == "claude_cli"}
-            if not mine <= set(ids) <= known or len(ids) != len(set(ids)):
-                r.add(path + ".autoswitch.next_up", "must list every terminal account this Mac holds once")
+            # A Linked Mac's own auto-switch knows the accounts that are there, not those it could borrow.
+            theirs = _main_view(state)
+            known = {a["id"] for a in accounts if a["provider"] == "claude_cli" and (theirs or not a["remote"])}
+            if set(ids) != known or len(ids) != len(known):
+                r.add(path + ".autoswitch.next_up", "must list every Claude Code account once, but for those another Mac "
+                                                    "has in a Linked Mac's own state (remote)")
         last = auto["last"]
         if last is not None and r.obj(last, ("from", "to", "at", "kind", "reason", "undo_until"), path + ".autoswitch.last"):
             for key in ("from", "to", "reason"):
@@ -1733,7 +2058,20 @@ def _check_pending(pending, r):
         _check_plan(pending["plan"], "pending.plan", r)
 
 
-def _check_report(report, r):
+def _check_recovery(recovery, r):
+    """Switches that were cut short. `provider`, `from` and `to` (labels) say which one Recover starts with."""
+    if not r.obj(recovery, ("pending", "count", "provider", "from", "to"), "recovery"):
+        return
+    r.flag(recovery["pending"], "recovery.pending")
+    r.int(recovery["count"], "recovery.count", low=0)
+    r.enum(recovery["provider"], ACCOUNT_PROVIDERS, "recovery.provider", nullable=True)     # Antigravity's: its own block
+    for key in ("from", "to"):
+        r.text(recovery[key], f"recovery.{key}", nullable=True)
+    if recovery["pending"] is False and any(recovery[key] is not None for key in ("provider", "from", "to")):
+        r.add("recovery", "names a switch only while one waits to be recovered")
+
+
+def _check_report(report, accounts, r):
     if report is None or not r.obj(report, _REPORT_KEYS, "report"):
         return
     r.text(report["kind"], "report.kind")
@@ -1753,6 +2091,15 @@ def _check_report(report, r):
                     r.text(item["label"], f"report.{key}[{index}].label")
     if report["error"] is not None and r.obj(report["error"], ("code", "message", "step"), "report.error"):
         r.enum(report["error"]["code"], ERROR_CODES, "report.error.code")
+    undo = report["undo"]
+    if undo is not None and r.obj(undo, ("provider", "account"), "report.undo"):
+        if (report["kind"], report["outcome"], report["provider"]) not in (("switch", "success", "claude"),
+                                                                          ("switch", "success", "codex")):
+            r.add("report.undo", "is for a finished switch of Claude Desktop or Codex")
+        back = next((a for a in accounts if a["id"] == undo["account"]), None)
+        if undo["provider"] != report["provider"] or back is None or back["provider"] != undo["provider"] \
+                or back["active"] or not back["switchable"]:
+            r.add("report.undo", "names an account of that app that can be switched to now, and isn't in use")
 
 
 def _check_messages(state, r):
@@ -1765,15 +2112,19 @@ def _check_messages(state, r):
                 r.text(n["message"], f"{path}.message")
                 r.num(n["at"], f"{path}.at", nullable=False)
                 r.flag(n["sticky"], f"{path}.sticky")
-    alert_keys = ("id", "kind", "level", "account", "window", "title", "message", "at", "snoozed_until", "dismissed")
+    alert_keys = ("id", "kind", "level", "provider", "account", "window", "title", "message", "at", "snoozed_until",
+                  "dismissed")
     if r.seq(state["alerts"], "alerts"):
         for index, a in enumerate(state["alerts"]):
             path = f"alerts[{index}]"
             if r.obj(a, alert_keys, path):
                 if r.text(a["id"], f"{path}.id") and not ALERT_ID.fullmatch(a["id"]):
-                    r.add(f"{path}.id", "must be al_<n>, or lk_al_<n> for an alert of the Main Mac's")
-                r.enum(a["kind"], ALERT_KINDS, f"{path}.kind")
+                    r.add(f"{path}.id", "must be al_<n>")
+                if r.enum(a["kind"], ALERT_KINDS, f"{path}.kind") and a["kind"] == "link":
+                    r.enum(a["window"], LINK_ALERTS, f"{path}.window")
                 r.enum(a["level"], LEVELS, f"{path}.level")
+                if r.enum(a["provider"], PROVIDERS, f"{path}.provider", nullable=True) and None not in (a["provider"], a["account"]):
+                    r.add(f"{path}.provider", "is for an alert without an account: the account says its app")
                 r.text(a["title"], f"{path}.title")
                 r.text(a["message"], f"{path}.message")
                 r.num(a["at"], f"{path}.at", nullable=False)
@@ -1881,6 +2232,124 @@ def _check_reset_plan(plan, path, r):
                 r.text(blocker["message"], f"{path}.blockers[{index}].message")
     if plan["default"] is None and not plan["blockers"]:
         r.add(f"{path}.blockers", "must say why when no choice can be used")
+
+
+# ---- what the actions of SPEC §8.3 answer with, next to the server's own {"ok": true} ----
+# A plan is good for link_protocol.PLAN_TTL; its id is these letters and 32 hex digits.
+PLAN_IDS = {"remove-plan": "rm", "link-merge-plan": "mp", "link-forget-plan": "fp", "link-remove-plan": "dp",
+            "link-stop-plan": "sp", "link-copy-use-plan": "cp"}
+_ANSWERS = {"link-relay-again": ("missing",), "link-invite": ("text", "expires_at"), "link-join": ("state",),
+            "link-confirm": ("ok", "tries_left"), "link-borrow": ("move",), "link-give-back": ("move", "waiting"),
+            **dict.fromkeys(PLAN_IDS, ("plan",))}
+_PLAN_SHAPES = {"remove-plan": ("provider", "account", "effects", "blockers"), "link-merge-plan": ("rows",),
+                "link-forget-plan": ("move", "account", "label", "mac", "since"),
+                "link-remove-plan": ("mac", "holds", "lately", "back", "moves"), "link-stop-plan": ("macs", "moves"),
+                "link-copy-use-plan": ("mac", "was_main", "keeps", "signin")}
+
+
+def validate_answer(action, answer):
+    """Every contract violation in what `action`, one of SPEC §8.3's, answers with, as "path: problem" strings. An action
+    for the Main Mac that is still under way there answers {"queued": true, "request": ref} (SPEC §5.3)."""
+    report = _Report()
+    try:
+        if isinstance(answer, dict) and "queued" in answer:
+            if answer != {"queued": True, "request": answer.get("request")} or not isinstance(answer["request"], str):
+                report.add("answer", "must be {queued: true, request: text}")
+        else:
+            _check_answer(action, answer, report)
+    except Exception as exc:
+        report.add("answer", f"could not be validated ({type(exc).__name__}: {exc})")
+    return report.items
+
+
+def _check_answer(action, answer, r):
+    either = action == "link-give-back"             # a move, or why the owner has to wait for it
+    if not r.obj(answer, () if either else _ANSWERS.get(action, ()), "answer"):
+        return
+    if set(answer) - set(_ANSWERS.get(action, ())) or (either and len(answer) != 1):
+        r.add("answer", f"holds only {' or '.join(_ANSWERS.get(action, ())) or 'nothing'}")
+    _forbidden(answer, "answer", r)
+    if "plan" in answer:
+        _check_link_plan(action, answer["plan"], "answer.plan", r)
+    if "missing" in answer and r.seq(answer["missing"], "answer.missing"):
+        for index, name in enumerate(answer["missing"]):
+            r.text(name, f"answer.missing[{index}]")
+    if action == "link-join" and answer["state"] != "waiting":
+        r.add("answer.state", "must be 'waiting': the state's link.join says how it goes on")
+    if action == "link-confirm" and r.flag(answer["ok"], "answer.ok"):
+        r.int(answer["tries_left"], "answer.tries_left", low=0)
+    if "move" in answer and not _is_ref(answer["move"], MOVE_REF):
+        r.add("answer.move", "must be mv_<6 hex>")
+    for key in ("text", "waiting"):
+        if key in answer:
+            r.text(answer[key], f"answer.{key}")
+    if "expires_at" in answer:
+        r.num(answer["expires_at"], "answer.expires_at", nullable=False)
+
+
+def _check_link_plan(action, plan, path, r):
+    """What a plan of SPEC §8.3 says before its owner confirms it. An account is {account, label, provider}, where
+    `account` is its id in the state or null. A Mac goes by its ref; only a copied Mac's plan names one, the Mac its data
+    came from, because nothing in its state does."""
+    if not r.obj(plan, ("plan_id", "expires") + _PLAN_SHAPES[action], path):
+        return
+    if not isinstance(plan["plan_id"], str) or not re.fullmatch(PLAN_IDS[action] + "_[0-9a-f]{32}", plan["plan_id"]):
+        r.add(f"{path}.plan_id", f"must be {PLAN_IDS[action]}_ and 32 hex digits")
+    r.num(plan["expires"], f"{path}.expires", nullable=False)
+
+    def accounts(key, rows, where, extra=()):
+        if r.seq(rows, where):
+            for index, row in enumerate(rows):
+                if r.obj(row, ("account", "label", "provider", *extra), f"{where}[{index}]"):
+                    r.text(row["account"], f"{where}[{index}].account", nullable=True)
+                    r.text(row["label"], f"{where}[{index}].label")
+                    r.enum(row["provider"], LINK_PROVIDERS, f"{where}[{index}].provider")
+                    for name in extra:
+                        r.num(row[name], f"{where}[{index}].{name}", nullable=False)
+
+    for key in ("holds", "back", "keeps", "signin"):
+        if key in plan:
+            accounts(key, plan[key], f"{path}.{key}")
+    if "lately" in plan:
+        accounts("lately", plan["lately"], f"{path}.lately", ("until",))
+    if action == "link-copy-use-plan":
+        r.text(plan["mac"], f"{path}.mac", nullable=True)
+    elif "mac" in plan and not _is_ref(plan["mac"]):
+        r.add(f"{path}.mac", "must be mac_<6 hex>")
+    if "was_main" in plan:
+        r.flag(plan["was_main"], f"{path}.was_main")
+    if "macs" in plan and r.seq(plan["macs"], f"{path}.macs"):
+        for index, mac in enumerate(plan["macs"]):
+            if r.obj(mac, ("mac", "holds"), f"{path}.macs[{index}]"):
+                if not _is_ref(mac["mac"]):
+                    r.add(f"{path}.macs[{index}].mac", "must be mac_<6 hex>")
+                accounts("holds", mac["holds"], f"{path}.macs[{index}].holds")
+    if "moves" in plan and r.seq(plan["moves"], f"{path}.moves"):
+        for index, ref in enumerate(plan["moves"]):
+            if not _is_ref(ref, MOVE_REF):
+                r.add(f"{path}.moves[{index}]", "must be mv_<6 hex>")
+    if action == "link-merge-plan" and r.seq(plan["rows"], f"{path}.rows"):
+        for index, row in enumerate(plan["rows"]):
+            _check_merge_row(row, f"{path}.rows[{index}]", r)
+    if action == "link-forget-plan":
+        if not _is_ref(plan["move"], MOVE_REF):
+            r.add(f"{path}.move", "must be mv_<6 hex>")
+        r.text(plan["account"], f"{path}.account", nullable=True)
+        r.text(plan["label"], f"{path}.label")
+        r.num(plan["since"], f"{path}.since", nullable=False)
+    if action == "remove-plan":
+        r.enum(plan["provider"], PROVIDERS, f"{path}.provider")
+        if r.obj(plan["account"], ("id", "label", "email", "plan"), f"{path}.account"):
+            for key in ("id", "label", "email", "plan"):
+                r.text(plan["account"][key], f"{path}.account.{key}", nullable=key in ("email", "plan"))
+        if r.seq(plan["effects"], f"{path}.effects"):
+            for index, text in enumerate(plan["effects"]):
+                r.text(text, f"{path}.effects[{index}]")
+        if r.seq(plan["blockers"], f"{path}.blockers"):
+            for index, blocker in enumerate(plan["blockers"]):
+                if r.obj(blocker, ("code", "message"), f"{path}.blockers[{index}]"):
+                    r.enum(blocker["code"], ERROR_CODES, f"{path}.blockers[{index}].code")
+                    r.text(blocker["message"], f"{path}.blockers[{index}].message")
 
 
 def _check_plan_windows(windows, path, r):
