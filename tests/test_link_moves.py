@@ -3,6 +3,8 @@ all along, and fails as soon as two Macs could use one sign-in or an older login
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
 import copy
+import threading
+import types
 import unittest
 from unittest import mock
 
@@ -10,7 +12,7 @@ from accountdeck import cli_accounts
 from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
-from accountdeck.link.moves import Moves
+from accountdeck.link.moves import Moves, _Queue
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers import codex
@@ -1922,6 +1924,34 @@ class StaleEpochTests(TwoMacsTestCase):
                 first, again = [move for move in main.tables().moves if move["kind"] == "lend"]
                 self.assertEqual((again["otk"], again["epoch"]), (first["otk"], 10))
                 rig.nothing_lost()
+
+
+class QueueTests(TwoMacsTestCase):
+    """The move thread's queue, and the pass that each tick puts on it (the merge engineer's "Found on the way" 1, 2)."""
+
+    def test_a_pass_that_could_not_be_queued_comes_at_the_next_tick(self):
+        rig, main, laptop, work = self.two_macs()
+        moves = laptop.link.moves
+        with mock.patch.object(moves.queue, "add", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                moves.tick(rig.clock(), None)
+        self.assertFalse(moves._passing)
+        with mock.patch.object(moves, "_pass") as passes:
+            moves.tick(rig.clock(), None)
+        self.assertEqual(passes.call_count, 1)
+
+    def test_a_thread_that_could_not_start_is_started_by_the_next_job(self):
+        queue = _Queue(types.SimpleNamespace(inline=False, closers=[]))
+        try:
+            with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+                with self.assertRaises(RuntimeError):
+                    queue.add(lambda tell: tell("first"))
+            self.assertEqual((queue.thread, list(queue.jobs)), (None, []))     # nothing left that would never run
+            job = queue.add(lambda tell: tell("second"))
+            self.assertTrue(job.answered.wait(5))
+            self.assertEqual(job.answer, "second")
+        finally:
+            queue.close()
 
 
 class EpochTestCase(TwoMacsTestCase):

@@ -215,10 +215,13 @@ class _Queue:
             if self.closed:
                 job.tell(None)
                 return job
-            self.jobs.append(job)
             if self.thread is None and not self.engine.inline:
-                self.thread = threading.Thread(target=self._loop, name="ad2-link-move", daemon=True)
-                self.thread.start()
+                # Kept once it runs: a start that fails leaves nothing queued, and the next add tries again. The thread
+                # waits for this lock before it looks for a job.
+                thread = threading.Thread(target=self._loop, name="ad2-link-move", daemon=True)
+                thread.start()
+                self.thread = thread
+            self.jobs.append(job)
             self.changed.notify_all()
         if not wait:
             self.run()
@@ -2418,8 +2421,12 @@ class Moves:
         processes."""
         self._count_idle(machine)
         if not self._passing:
-            self._passing = True
-            self.queue.add(lambda _tell: self._pass(machine))
+            self._passing = True                # before: inline, the pass runs inside `add` and clears it
+            try:
+                self.queue.add(lambda _tell: self._pass(machine))
+            except BaseException:               # not queued (no thread could start, say): the next tick tries again
+                self._passing = False
+                raise
 
     def _pass(self, machine):
         """Whatever may have to be done, or done again: each part on its own, so that one that fails doesn't stop the
