@@ -867,6 +867,17 @@ class DeliverTests(DeliverTestCase):
                                  [True])
                 rig.nothing_lost()
 
+    def test_delivered_says_it_waits_only_while_the_main_mac_asks_the_owner(self):
+        """§6.5: `waits` follows the deck's own `accept_new` (the Main Mac's `link_accept_new`, a setting of its own)."""
+        for accept in (True, False):
+            with self.subTest(accept=accept):
+                rig, main, laptop, _work = self.two_macs()
+                laptop.link.deck = {**laptop.link.deck, "accept_new": accept}
+                self.signed_in(laptop, LAMBDA)
+                rig.run()
+                self.assertEqual([args["waits"] for window, _key, args in laptop.link.alerts if window == "delivered"],
+                                 [accept])
+
     def test_a_codex_account_learns_its_e_mail_from_a_renewal_there(self):
         """§0A A21 point 2: what the Laptop's login says is the note's word. The Main Mac's own renewal is the
         provider's."""

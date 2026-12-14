@@ -2455,14 +2455,15 @@ class Moves:
 
     def _waits_there(self, provider, identity):
         """For the alert `delivered` (§6.5): the Main Mac's last deck lists no row of the account, so the delivery
-        makes one, and the Main Mac's `link_accept_new` isn't off, so it waits there for the owner. Asked when the
-        delivery is sealed: by its answer a newer deck may list it already. Without a deck nobody can say: False."""
+        makes one, and the Main Mac's `link_accept_new` isn't off (the deck's own `accept_new`: the setting is each
+        Mac's own, so it isn't in `settings`), so it waits there for the owner. Asked when the delivery is sealed: by its
+        answer a newer deck may list it already. Without a deck nobody can say: False."""
         deck = self.service.deck
         if not isinstance(deck, dict):
             return False
         ref = protocol.account_ref(provider, identity)
         listed = any((one.get("link") or {}).get("ref") == ref for one in deck.get("accounts") or ())
-        return not listed and (deck.get("settings") or {}).get("link_accept_new") is not False
+        return not listed and deck.get("accept_new") is not False
 
     def _label_of(self, provider, identity, out):
         row = self.rows.find(provider, identity)
