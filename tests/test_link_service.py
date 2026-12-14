@@ -587,6 +587,16 @@ class StartTests(SyntheticTestCase):
         self.assertEqual((engine.started, engine.link.role, self.copy_shown(engine)),
                          (True, "standalone", (False, "off", [])))
 
+    def test_use_them_here_while_the_move_thread_cannot_take_it_answers_busy(self):
+        """§0A A32 point 4: Moves.copy_use runs on the move thread and answers `busy` when that thread can't take it now.
+        The page gets it as any busy answer, and the Mac is still a copy."""
+        engine, _ring = self.a_copy()
+        busy = DeckError("AccountDeck is busy. Try again in a minute.", "busy")
+        with self.assertRaises(DeckError) as answer:
+            self.use_them_here(engine, side_effect=busy)
+        self.assertEqual(answer.exception.code, "busy")
+        self.assertEqual(self.copy_shown(engine), (True, "copied", ["copied"]))
+
     def test_what_a_restore_put_away_is_said_until_the_owner_puts_it_away(self):
         """§6.11 step 7: Moves.restore writes the history line and raises the alert; the notice `restored` is the
         service's, from what the restore answers, and stays after a restart until `link-dismiss` puts it away. It names

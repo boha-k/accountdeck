@@ -1753,7 +1753,9 @@ class LinkService:
             return self._plan("link-copy-use-plan", None, **self.moves.copy_plan())
 
     def _link_copy_use(self, body):
-        """Use Them Here. Then the state says what this Mac is (reports/P3-copied.md ask 9)."""
+        """Use Them Here. Moves.copy_use runs it on the move thread and raises `busy` when that thread can't take it
+        now (§0A A32 point 4): the page is told so, as of any busy answer. Then the state says what this Mac is
+        (reports/P3-copied.md ask 9)."""
         with self.pairing.no_join():
             self._confirmed("link-copy-use-plan", body)
             try:
