@@ -5,13 +5,11 @@
   'use strict';
   const AD = window.AD = window.AD || {};
   const { el, icon, maskEmail: mask } = AD.dom;
-  const { steps, quiet, more, named } = AD.parts;
+  const { steps, quiet, facts, more, named } = AD.parts;
   const t = (...args) => AD.t(...args);
 
   const done = () => [{ text: AD.copy.sheet.done, default: true }];
   const isNum = (value) => typeof value === 'number' && Number.isFinite(value);
-  const facts = (rows) => el('dl', 'facts', rows.filter(([, what]) => what && what.length)
-    .map(([name, what]) => [el('dt', null, name), el('dd', null, [].concat(what).map((line) => el('div', null, mask(line))))]));
 
   // ---- Activity -------------------------------------------------------------------------------------
 
@@ -91,7 +89,7 @@
         view: 'explain', size: record ? 'wide' : null, here: true, title: t(named(ctx, W.title, W.titleOn), { me: ctx.me.name }),
         body: [
           lead && el('p', null, mask(lead)), record && facts(rows),
-          record && el('details', 'more', el('summary', null, icon('chevron', { small: true }), W.record), value('', record)),
+          record && more(W.record, value('', record)),
         ],
         actions: done(),
       };
@@ -148,9 +146,7 @@
   function setup({ message, note, groups }) {
     const W = AD.copy.health;
     const status = (group) => (group.error ? W.review : group.servers.length ? group.servers.join(', ') : group.present ? W.kept : W.notSetUp);
-    const list = facts((groups || []).map((group) => [group.label, status(group)]));
-    return el('details', 'more', el('summary', null, icon('chevron', { small: true }), W.setup),
-      el('div', 'form__section', quiet(message), list, quiet(note)));
+    return more(W.setup, el('div', 'form__section', quiet(message), facts((groups || []).map((group) => [group.label, status(group)])), quiet(note)));
   }
 
   async function diagnostics() {

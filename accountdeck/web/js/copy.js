@@ -627,6 +627,43 @@
       }
     },
 
+    // After Update and Skip, and the last check as Settings › About tells it. {version} is the new one, {current} yours.
+    update: {
+      started: 'Updating AccountDeck to {version}', startedOn: 'Updating AccountDeck on {me} to {version}',
+      window: 'The update goes on in the Terminal window. This window closes while AccountDeck restarts. Once its icon is back in the menu bar, choose Open AccountDeck there.',
+      page: 'The update goes on in the Terminal window. This page loses its connection while AccountDeck restarts. Once its icon is back in the menu bar, choose Open AccountDeck there.',
+      skippedNow: 'AccountDeck {version} won’t be offered again. A later version will be.',
+      checking: 'Checking for updates…', checked: 'Checked {age} ago.', tried: 'Last tried {age} ago.',
+      available: 'AccountDeck {version} is available.', have: 'You have {current}.',
+      skipped: 'You skipped AccountDeck {version}.', again: 'Check Now offers it again.',
+      never: 'Not checked yet.', neverHint: 'The first check runs 30 seconds after AccountDeck starts.',
+      failed: 'Couldn’t check for updates.', failedHint: 'Check the internet connection, or try again later.',
+      off: 'Update checks are off.', offHint: 'AccountDeck never asks GitHub.',
+      unavailable: 'Update checks are unavailable.'
+    },
+
+    importing: {
+      title: 'Import accounts from a PC', titleOn: 'Import accounts from a PC to {me}',
+      lead: 'Open the encrypted bundle AccountDeck 2 exported on your PC, with the passphrase you kept with it.',
+      file: 'Bundle file', filePlace: '~/Downloads/accounts.adeck', fileHint: 'To copy its path, select the file in Finder and press ⌥⌘C.',
+      passphrase: 'Passphrase',
+      storage: 'If macOS asks about Claude Safe Storage, choose Allow. Always Allow isn’t needed.',
+      preview: 'Preview Import',
+      review: 'Import these accounts?', refused: 'This bundle can’t be imported yet', ok: 'Import',
+      does: {
+        new: 'new on this Mac', update: 'updates the copy on this Mac', fill: 'gets its sign-in from the PC',
+        on_pc: 'still in use on the PC, so it’s only listed here', refused: 'can’t be imported'
+      },
+      later: 'It’s ready once Claude Desktop has been opened on this Mac.',
+      running: 'Importing your accounts', saving: 'Saving them on this Mac…',
+      runningHint: 'The code for your PC appears here once every account is saved, and stays under Needs you.',
+      done: 'Your accounts are on this Mac', typeIt: 'Type this code on your PC to finish the move there.', codeSay: 'Code',
+      failed: 'Some accounts couldn’t be imported', again: 'So there is no code for your PC. Choose Cancel Move there and export again.',
+      stopped: 'This import isn’t finished', resume: 'Import the same bundle again to go on with it.',
+      unfinished: 'Finish importing Claude Desktop accounts',
+      stays: 'This stays under Needs you until you dismiss it.'
+    },
+
     demo: { title: 'Demo clock', now: 'At the demo’s own time', later: '{time} later', earlier: '{time} earlier', reset: 'Reset' },
 
     terms: {

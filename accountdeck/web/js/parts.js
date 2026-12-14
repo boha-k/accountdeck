@@ -34,11 +34,16 @@
     return text ? el('p', 'tone-muted', mask(text)) : null;
   }
 
-  /** More about it, closed until asked for: [[what, text or list of texts]]. */
-  function more(title, rows) {
+  /** Facts in two columns: [[what, text or list of texts]]; those without a text are left out. */
+  function facts(rows) {
     const told = rows.filter(([, what]) => what && what.length);
-    return told.length ? el('details', 'more', el('summary', null, icon('chevron', { small: true }), title),
-      el('dl', 'facts', told.map(([name, what]) => [el('dt', null, name), el('dd', null, [].concat(what).map((line) => el('div', null, mask(line))))]))) : null;
+    return told.length ? el('dl', 'facts', told.map(([name, what]) => [el('dt', null, mask(name)), el('dd', null, [].concat(what).map((line) => el('div', null, mask(line))))])) : null;
+  }
+
+  /** More about it, closed until asked for: facts, or nodes. */
+  function more(title, what) {
+    const told = Array.isArray(what) ? facts(what) : what;
+    return told && el('details', 'more', el('summary', null, icon('chevron', { small: true }), title), told);
   }
 
   /** What is running: [{key, name, state, busy, action}]; null when nothing is. */
@@ -64,10 +69,19 @@
 
   // ---- In a form ------------------------------------------------------------------------------------
 
+  const hintId = (key) => `hint-${key.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+  /** A field in a sheet: its name over it, a line of explanation under it. The rest of `props` are the input's. */
+  function field(label, hint, props) {
+    const id = hint ? hintId(label) : null;
+    return el('label', { class: 'form__field', key: label }, el('span', null, label),
+      el('input', { class: 'field selectable', autocomplete: 'off', spellcheck: 'false', 'aria-describedby': id, ...props }), hint ? el('span', { class: 'form__hint', id }, hint) : null);
+  }
+
   /** One line of a form: what it is, a line of explanation, the control on the right. `tag` stands beside the name; `key`
    * says which row it is when its words can change. */
   function row(label, hint, control, { tag, key = label } = {}) {
-    const id = hint ? `hint-${key.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : null;
+    const id = hint ? hintId(key) : null;
     const first = [].concat(control).find((node) => node && node.nodeType);
     const field = first && (first.matches('input, button') ? first : first.querySelector('input, button'));
     if (id && field && !field.hasAttribute('aria-describedby')) field.setAttribute('aria-describedby', id);
@@ -143,8 +157,8 @@
   }
 
   AD.parts = {
-    subject, steps, callout, waiting, quiet, more, sessions, swap,
-    row, group, toggle, segments, popup, check, choices,
+    subject, steps, callout, waiting, quiet, facts, more, sessions, swap,
+    field, row, group, toggle, segments, popup, check, choices,
     account, named, list, off, offHere,
   };
 })();
