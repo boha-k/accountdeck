@@ -2351,6 +2351,7 @@ class Moves:
             # the ledger item knows the Add was decided and a start deletes a `link-out` left of it (§0A A24 point 3).
             epoch = self.store.next_epoch()
             key = self._sign_in_here(provider, out["record"], epoch=epoch, later=True)
+            self._saved_add(move, key, out["record"])
             with self._step():
                 self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
                                        **NEW_HOLDING)
@@ -2382,6 +2383,7 @@ class Moves:
         key, epoch = self.rows.find(provider, identity)["id"], self.store.next_epoch()
         with self._record_lock(provider, key):
             fields, digest, saved = self._fill(key, provider, record, epoch=epoch, signed_in=True)
+            self._saved_add(move, key, record)
             with self._step():
                 self.store.update_account(key, owner="v2", **fields)
                 self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
@@ -2394,6 +2396,14 @@ class Moves:
         diagnostics.log("link.signed_in", acct=diagnostics.account_ref(key))
         self._changed()
         return key
+
+    def _saved_add(self, move, key, record):
+        """An Add that was put away and goes on again, after the database was put back, finds that copy beside its row
+        once its sign-in is saved here: the same sign-in a second time, which T7 could bring back after a lend and a
+        removal. It goes (§0A A28 point 1). One that `older()` kept out of the row stays put away."""
+        fp = _fingerprint(move["provider"], record)
+        if fp is not None and fp == _fingerprint(move["provider"], self._record(key)):
+            self.vault.remove(RETIRED + move["id"])
 
     def _delivering_text(self, provider, identity, record):
         row = self.rows.find(provider, identity)
@@ -2492,7 +2502,8 @@ class Moves:
         record, row = out["record"], self.rows.find(provider, identity)
         if self._holds(row):
             with self._deliver_lock(provider):
-                self._sign_in_here(provider, record, later=True)
+                key = self._sign_in_here(provider, record, later=True)
+            self._saved_add(move, key, record)
             with self._step():
                 self.store.set_move(name, "returned", reason=reason)
             return
@@ -2505,6 +2516,7 @@ class Moves:
         epoch = self.store.next_epoch()
         with self._account(key), self._record_lock(provider, key):
             fields, digest, saved = self._fill(key, provider, record, epoch=epoch, signed_in=True)
+            self._saved_add(move, key, record)
             with self._step():
                 self.store.update_account(key, owner="v2", **fields)
                 self.store.set_account(provider, identity, main_id=move["main_id"], holder=move["giver"],

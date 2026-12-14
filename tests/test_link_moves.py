@@ -1178,6 +1178,60 @@ class DeliverMoreTests(DeliverTestCase):
                 self.assertEqual((mark["mac"], mark["name"], mark["accepted"]), (air.id, "Air", None))
                 rig.nothing_lost()
 
+    def test_an_add_that_goes_on_again_leaves_no_copy_of_itself_put_away(self):
+        """§0A A28 point 1, N77, its last part: the Main Mac's own Add of Work was put away, and the database put back
+        from before it, so it goes on (played here by its put-away copy, laid beside the Add). The Laptop has Work and
+        hasn't answered since the start, so the Add waits. Once the Laptop counts as silent it is taken, and once Work
+        is back it is saved over the login that came back if it ends later (`older`). Its put-away copy goes with it;
+        one that ends sooner isn't saved, and its copy stays put away."""
+        for back in (None, "later", "sooner"):
+            with self.subTest(back=back):
+                rig, main, laptop, work = self.two_macs()
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                laptop.stop()
+                main.restart()
+                again = self.signed_in(main, WORK)
+                add, moves = main.tables().moves[-1], main.link.moves
+                self.assertEqual((add["kind"], add["closed"], rig.where(again)["on"]), ("deliver", None, []))
+                moves._put_away(add["id"], "claude_cli", work.identity, moves._record("link-out-" + add["id"])["record"])
+                if back:
+                    if back == "later":
+                        rig.authority.access["claude_cli"] = 3600       # the login that comes back ends in an hour
+                    laptop.start()
+                    rig.run()
+                    rig.give_back(work)
+                    rig.run()
+                    main.tick()
+                else:
+                    rig.live(protocol.OFFLINE_AFTER + 60, step=300)
+                self.assertEqual(main.link.store.move(add["id"])["state"], "aborted")
+                if back == "sooner":
+                    self.assertEqual((rig.where(again)["on"], len(rig.where(again)["put away"])), ([], 1))
+                    self.assertEqual(rig.where(work)["on"], ["Main"])
+                else:
+                    self.assertEqual((rig.where(again)["on"], rig.where(again)["put away"]), (["Main"], []))
+                rig.nothing_lost(work)
+
+    def test_a_linked_mac_s_add_that_comes_back_leaves_no_copy_of_itself_put_away(self):
+        """§0A A28 point 1 on a Linked Mac: its Add of an account the Main Mac has no room for comes back to it
+        (`capacity`), and the put-away copy that a database put back left beside it goes."""
+        rig, main, laptop, work = self.two_macs()
+        moves, real = laptop.link.moves, laptop.link.moves._adopt_delivery
+
+        def beside(move, out, reason):
+            moves._put_away(move["id"], move["provider"], move["identity"], out["record"])
+            return real(move, out, reason)
+        with mock.patch.object(protocol, "BROUGHT_MAX", 0), mock.patch.object(moves, "_adopt_delivery", side_effect=beside):
+            mine = self.signed_in(laptop, "own@example.test")
+            rig.run()
+            laptop.tick()
+            rig.run()
+        self.assertEqual(laptop.link.store.account("claude_cli", mine.identity)["status"], "adopted")
+        self.assertEqual((rig.where(mine)["on"], rig.where(mine)["put away"]), (["Laptop"], []))
+        rig.nothing_lost()
+
     def test_the_main_mac_s_own_add_once_decided_is_named_by_its_move(self):
         """§0A A24 point 3, N73: the account is held here at the Add's epoch, so the ledger item names the Add's move."""
         rig, main, laptop, work = self.two_macs()
