@@ -8,7 +8,13 @@ before the Worker runs), `Authorization: Bearer <token, base64url without paddin
 `GET /v1/g/{group}/inbox?after={n}&wait={s}` (wait clamped to 0..25), remembering the highest version it was given.
 Neither the token, nor a note body, nor the relay host is ever logged.
 
-One call is one request: nothing is tried twice here, so what the service counts (§4.13) is what the relay sees.
+One call is one request, but for `create_group`, which asks `/v1/health` first: nothing is tried twice here, so what
+the service counts (§4.13) is what the relay sees.
+
+What a relay says is not taken on its word (§4.10): an answer is read up to ANSWER_MAX bytes (a longer one is
+"too_large") and its JSON values are counted before they are made; a version has at most 15 digits, as the relay takes
+back no longer `after`; a Retry-After counts up to RETRY_AFTER_MAX; the setup token goes only to an address whose
+`/v1/health` answered as a relay does.
 """
 from __future__ import annotations
 
@@ -29,13 +35,15 @@ from ..config import SafetyViolation
 from ..providers.errors import retry_after_seconds
 from ..providers.http import _HTTPConnection, _HTTPSConnection, gate    # these also give up on a stuck name lookup
 from .carrier import Carrier, CarrierError, InboxItem, is_mac
-from .protocol import NOTE_MAX, SLOTS, WAIT
+from .protocol import NOTE_MAX, RETRY_AFTER_MAX, SLOTS, WAIT
 
 KINDS = {401: "auth", 403: "auth", 410: "gone", 413: "too_large", 429: "rate_limited"}     # any other is "protocol"
 CONNECT_TIMEOUT = 10.0
 WAIT_GRACE = 10.0                # an answer may come this long after the wait that was asked for
 IDLE_MAX = 90.0                  # a connection unused for longer is not trusted: a router may have forgotten it
 ANSWER_MAX = 16 * 1024 * 1024    # every slot of a full link at its largest is 12 MiB in base64
+VALUES_MAX = 1_000               # JSON values in an answer, by its commas and brackets: a full inbox has some 170
+VERSION_MAX = 10**15 - 1         # a relay's versions have up to 15 digits (§4.13), and so has the `after` it takes
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -75,11 +83,7 @@ class RelayCarrier(Carrier):
         return items
 
     def health(self):
-        def probe():
-            answer = self._ask("GET", "/v1/health", identity={})
-            if not isinstance(answer, dict) or answer.get("ok") is not True or answer.get("api") != 1:
-                raise CarrierError("protocol", status=200)
-        return self._measured(probe)
+        return self._measured(self._a_relay)
 
     def close(self):
         self._closed.set()
@@ -87,9 +91,18 @@ class RelayCarrier(Carrier):
         self._asking.close()
 
     def create_group(self, setup_token):
-        """Fails with "protocol" and status 409 when the relay knows the group already, or knew it and deleted it."""
+        """Fails with "protocol" and status 409 when the relay knows the group already, or knew it and deleted it.
+        The setup token goes out only once `/v1/health` has shown a relay at this address, so a mistyped address never
+        sees it; one that doesn't answer as a relay is "protocol" without a status (never "auth", which would blame
+        the token, and never a 409, which would say the token was right), or "unreachable" or "rate_limited"."""
         if not re.fullmatch(r"[\x21-\x7e]+", setup_token):
             raise CarrierError("auth")           # no header can carry it, and no relay was set up with it
+        try:
+            self._a_relay()
+        except CarrierError as exc:
+            if exc.kind in ("unreachable", "rate_limited"):
+                raise
+            raise CarrierError("protocol") from None
         self._ask("POST", "/v1/groups",
                   {"group": self.group, "admin": self.mac, "admin_token_sha256": self._token_sha256},
                   identity={"Authorization": f"Bearer {setup_token}"})
@@ -108,6 +121,12 @@ class RelayCarrier(Carrier):
     def _group(self):
         return f"/v1/g/{self.group}"
 
+    def _a_relay(self):
+        """Raises a CarrierError unless `/v1/health` answers as a relay of this API does."""
+        answer = self._ask("GET", "/v1/health", identity={})
+        if not isinstance(answer, dict) or answer.get("ok") is not True or answer.get("api") != 1:
+            raise CarrierError("protocol", status=200)
+
     def _ask(self, method, path, body=None, *, line=None, limit=None, identity=None):
         """One request: the JSON of a 2xx answer (None for a 204), else a CarrierError. `body` is a note or a dict;
         `identity` takes the place of this Mac's own id and token."""
@@ -124,27 +143,39 @@ class RelayCarrier(Carrier):
             status, answer_headers, data = line.ask(method, path, headers, body, limit or self.timeout)
             if not 200 <= status < 300:
                 wait = retry_after_seconds(answer_headers.get("Retry-After")) if status == 429 else None
-                raise CarrierError(KINDS.get(status, "protocol"), status=status, retry_after=wait)
-            answer = None if status == 204 else json.loads(data)     # an empty 200 is one that was cut off
+                raise CarrierError(KINDS.get(status, "protocol"), status=status,
+                                   retry_after=None if wait is None else min(wait, RETRY_AFTER_MAX))
+            answer = None if status == 204 else _json(data)          # an empty 200 is one that was cut off
         except CarrierError as exc:
             error = exc
         except (ValueError, RecursionError):
             error = CarrierError("protocol", status=status)      # an answer, but not the relay's
         if error is None or not self._closed.is_set():           # what `close` cut off is no failure
-            diagnostics.log("link.carrier", "info" if error else "debug", kind=self.kind, status=status,
-                            result=error.kind if error else "ok", ms=round((time.monotonic() - started) * 1000))
+            diagnostics.log("link.carrier", "info" if error else "debug", kind=self.kind,
+                            status=error.status if error else status, result=error.kind if error else "ok",
+                            ms=round((time.monotonic() - started) * 1000))
         if error:
             raise error
         return answer
 
 
+def _json(data):
+    """The JSON of an answer. Its values are counted first, by their commas and brackets, for what they would cost:
+    15 MiB of `{},` is 400 MB of objects for a moment, and no answer of a relay's has VALUES_MAX values."""
+    if data.count(b",") + data.count(b"[") + data.count(b"{") > VALUES_MAX:
+        raise ValueError("more values than an answer of a relay's has")
+    return json.loads(data)
+
+
 def _items(answer, after):
-    """The notes of an inbox answer. The relay is not trusted: one thing in it that cannot be, and none of it counts."""
+    """The notes of an inbox answer. The relay is not trusted: one thing in it that cannot be, and none of it counts.
+    A version above VERSION_MAX is one of those: the relay would refuse it back as `after`, and the Mac hear nothing."""
     try:
         items = [InboxItem(one["from"], one["slot"], base64.b64decode(one["note"], validate=True), one["version"])
                  for one in answer["items"]]
         versions = [after, *(item.version for item in items)]
-        sound = (all(type(version) is int for version in versions) and answer["version"] == versions[-1]
+        sound = (all(type(version) is int and version <= VERSION_MAX for version in versions)
+                 and answer["version"] == versions[-1]
                  and all(earlier < later for earlier, later in itertools.pairwise(versions))
                  and all(is_mac(item.sender) and item.slot in SLOTS and 0 < len(item.note) <= NOTE_MAX
                          for item in items))
@@ -170,7 +201,8 @@ class _Line:
 
     def ask(self, method, path, headers, body, limit):
         """(status, headers, body) of the answer, which has to be complete within `limit` seconds. "unreachable" when
-        none came or it broke off, "protocol" when it is not HTTP or too large."""
+        none came or it broke off, "protocol" when it is not HTTP, "too_large" when it is longer than ANSWER_MAX: its
+        rest is not read."""
         try:
             with self._turn:
                 return self._ask(method, path, headers, body, limit)
@@ -197,10 +229,11 @@ class _Line:
             connection.request(method, path, body, headers)
             response = connection.getresponse()
             data = response.read(ANSWER_MAX + 1)
+            if len(data) > ANSWER_MAX:           # before its length is looked at: what is left of it is not read
+                self._drop()
+                raise CarrierError("too_large", status=response.status)
             if response.length or self._cut_off:     # http.client takes headers that end early for whole ones
                 raise ConnectionError("the answer broke off")
-            if len(data) > ANSWER_MAX:
-                raise http.client.HTTPException("the answer is too large")
         except (OSError, http.client.HTTPException, SafetyViolation) as exc:
             self._drop()
             broke_off = self._cut_off or isinstance(exc, (OSError, http.client.IncompleteRead, SafetyViolation))

@@ -1,19 +1,20 @@
 """A loopback HTTP server that implements the relay's API (SPEC §4.11) in plain Python, for tests.
 
 It must pass the same conformance items as `relay/worker.js` (tests/test_link_relay.py), so it makes the same checks in
-the same order: change them together. It listens on 127.0.0.1 on a free port (never 53157 or 53147), registers itself
-with `providers.http.register_test_host` (safe mode only), and holds the setup token's SHA-256, never the token. It
-logs nothing.
+the same order: change them together. Like the Worker, it reads a request's body only once the checks that come before
+it passed (§4.11): a token that hasn't the shape of one leaves the body unread, and the connection ends after the
+answer. It listens on 127.0.0.1 on a free port (never 53157 or 53147), registers itself with
+`providers.http.register_test_host` (safe mode only), and holds the setup token's SHA-256, never the token. It logs
+nothing.
 
 `hub` is the carrier.MemoryHub that keeps its notes, so the same faults apply: lost, doubled, late and held-back notes
 between two Macs, and `fail_next` for any request ("unreachable" hangs up without an answer, "protocol" is a 500). To
 choose the seed, set `hub` before `start`. `clock` is what ages invites, notes and the rate limit; a held GET waits in
-real time.
+real time. `forget` makes it lose a link.
 """
 from __future__ import annotations
 
 import base64
-import binascii
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -54,6 +55,7 @@ _ROUTES = [(re.compile(path), methods) for path, methods in (
 )]
 _IDS = {"group": HEX32.fullmatch, "mac": is_mac, "recipient": is_mac, "slot": SLOTS.__contains__}
 _AFTER = re.compile(r"[0-9]{1,15}")
+_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")       # every member's token: 32 bytes in base64url without padding
 _WAIT = re.compile(r"-?[0-9]{1,9}(\.[0-9]{1,9})?")
 
 
@@ -127,8 +129,24 @@ class FakeRelay:
             self.hub.changed.notify_all()
         server.hang_up()
 
+    def forget(self, group: str, *, deleted: bool = True) -> None:
+        """Makes the relay lose a link, for a test of what the Macs do then. As if its Main Mac had deleted it: 410 from
+        then on, and its id can't be made again. With `deleted=False`, as if the relay had never had it (one set up
+        anew, with nothing): 401 from then on, and it may be made again. Either way its notes are gone and a held GET
+        ends."""
+        with self.hub.changed:
+            link = self._groups[group]
+            if deleted:
+                link.gone = True
+            else:
+                del self._groups[group]
+            link.members.clear()
+            self.hub.discard(group, lambda *_note: True)
+            self.hub.changed.notify_all()
+
     # ---- the API: each returns (status, JSON or None) or raises _Refused ----
-    def answer(self, method, target, headers, body):
+    def answer(self, method, target, headers, read):
+        """`read()` gives the request's body; it is called only by a route that wants one, after its earlier checks."""
         failure = self.hub.next_failure()
         if failure == "unreachable":
             raise _HangUp
@@ -148,7 +166,7 @@ class FakeRelay:
         if not all(_IDS[name](value) for name, value in ids.items()):
             raise _Refused(400, "bad_request")
         query = {name: values[0] for name, values in urllib.parse.parse_qs(query, keep_blank_values=True).items()}
-        return getattr(self, f"_{methods[method]}")(SimpleNamespace(headers=headers, body=body, query=query, **ids))
+        return getattr(self, f"_{methods[method]}")(SimpleNamespace(headers=headers, read=read, query=query, **ids))
 
     def _health(self, _call):
         return 200, {"ok": True, "api": 1}
@@ -156,7 +174,7 @@ class FakeRelay:
     def _create_group(self, call):
         if not hmac.compare_digest(hashlib.sha256((_bearer(call) or "").encode()).hexdigest(), self._setup_sha256):
             raise _Refused(401, "auth")
-        fields = _fields(call.body)
+        fields = _fields(call.read())
         group, admin, sha256 = fields.get("group"), fields.get("admin"), fields.get("admin_token_sha256")
         if not (_is(HEX32, group) and _is(HEX32, admin) and _is(SHA256_HEX, sha256)):
             raise _Refused(400, "bad_request")
@@ -185,7 +203,8 @@ class FakeRelay:
                                      for mac, member in group.members.items()]}
 
     def _set_member(self, call):
-        caller, fields = _caller(call), _fields(call.body)
+        caller = _caller(call)
+        fields = _fields(call.read())
         sha256, kind, ttl = fields.get("token_sha256"), fields.get("kind"), fields.get("ttl")
         if INVITE_MEMBER.fullmatch(call.mac):
             sound = kind == "invite" and type(ttl) in (int, float) and 0 < ttl <= INVITE_TTL_MAX
@@ -217,9 +236,10 @@ class FakeRelay:
 
     def _put_note(self, call):
         caller = _caller(call)
-        if len(call.body) > NOTE_MAX:
+        note = call.read()
+        if len(note) > NOTE_MAX:
             raise _Refused(413, "too_large")
-        if not call.body:
+        if not note:
             raise _Refused(400, "bad_request")
         mac = caller[0]
         with self.hub.changed:
@@ -233,8 +253,7 @@ class FakeRelay:
                 raise _Refused(403, "forbidden")
             if call.recipient not in group.members:
                 raise _Refused(404, "not_found")
-            return 200, {"version": self.hub.put(call.group, mac, call.recipient, call.slot, call.body,
-                                                 now=self.clock())}
+            return 200, {"version": self.hub.put(call.group, mac, call.recipient, call.slot, note, now=self.clock())}
 
     def _inbox(self, call):
         mac, sha256 = caller = _caller(call)
@@ -301,18 +320,15 @@ def _bearer(call):
 
 
 def _caller(call):
-    """Who says to be calling: (Mac id, SHA-256 of the token's bytes). `_enter` finds out whether it is true."""
+    """Who says to be calling: (Mac id, SHA-256 of the token's bytes). `_enter` finds out whether it is true. A token
+    that hasn't the shape of one gets no further than no token: in the Worker, it never reaches a link's object."""
     mac = call.headers.get("X-AD2-Mac")
     if mac is not None and not is_mac(mac):
         raise _Refused(400, "bad_request")
     text = _bearer(call) or ""
-    try:
-        token = base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
-    except (binascii.Error, ValueError):
-        token = b""
-    if mac is None or not token:
+    if mac is None or not _TOKEN.fullmatch(text):
         raise _Refused(401, "auth")
-    return mac, hashlib.sha256(token).hexdigest()
+    return mac, hashlib.sha256(base64.urlsafe_b64decode(text + "=")).hexdigest()
 
 
 def _fields(body):
@@ -365,13 +381,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     wbufsize = -1                    # headers and body leave together
 
     def _serve(self):
-        size = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(min(size, BODY_MAX))
-        if size > BODY_MAX:
-            self.close_connection = True
+        size, body = int(self.headers.get("Content-Length") or 0), None
+
+        def read():
+            nonlocal body
+            if body is None:
+                body = self.rfile.read(min(size, BODY_MAX))
+            return body
         retry_after = None
         try:
-            status, answer = self.server.relay.answer(self.command, self.path, self.headers, body)
+            status, answer = self.server.relay.answer(self.command, self.path, self.headers, read)
         except _HangUp:
             self.close_connection = True
             return
@@ -380,9 +399,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()    # a mistake in here: shown to whoever runs the test, not to the client
             status, answer = 500, {"error": "internal"}
+        if size > BODY_MAX or (size and body is None):
+            self.close_connection = True     # what is left of the body would be taken for the next request
         text = b"" if answer is None else json.dumps(answer, separators=(",", ":")).encode()
         self.send_response_only(status)
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         if text:
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(text)))

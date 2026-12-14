@@ -1,5 +1,5 @@
-"""The relay of Linked Macs (SPEC §4.11): its 20 conformance items, run against both things that implement it, and the
-client that talks to it.
+"""The relay of Linked Macs (SPEC §4.11): its conformance items, run against both things that implement it, the client
+that talks to it, and the Worker's settings.
 
 `FakeRelay` is checked always. The Worker (relay/worker.js) is checked as well when ACCOUNTDECK_RELAY_URL and
 ACCOUNTDECK_RELAY_SETUP_TOKEN name one, on this Mac under `wrangler dev` or deployed (relay/README.md says how). That
@@ -14,9 +14,13 @@ import http.client
 import io
 import json
 import os
+import pathlib
+import re
 import socketserver
 import threading
 import time
+import tomllib
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -27,6 +31,7 @@ from tests import helpers  # noqa: F401  (turns safe mode on)
 from accountdeck.config import DEFAULT_PORT, V1_PORT, SafetyViolation
 from accountdeck.link.carrier import CarrierError
 from accountdeck.link.fake_relay import FakeRelay
+from accountdeck.link.protocol import NOTE_MAX, RETRY_AFTER_MAX
 from accountdeck.link.relay import RelayCarrier
 from accountdeck.providers.http import gate, register_test_host, unregister_test_host
 from tests.test_link_carrier import fate
@@ -38,6 +43,11 @@ WORKER = os.environ.get("ACCOUNTDECK_RELAY_URL", "").rstrip("/")
 def new_mac(prefix=""):
     """A Mac as the relay sees it: an id and a token."""
     return SimpleNamespace(id=prefix + os.urandom(8 if prefix else 16).hex(), token=os.urandom(32))
+
+
+def answer(text, status="200 OK"):
+    """The pieces of an HTTP answer with `text` (ASCII) as its body, for a server that misbehaves."""
+    return [f"HTTP/1.1 {status}\r\nContent-Length: {len(text)}\r\n\r\n{text}".encode()]
 
 
 def sha256(token):
@@ -62,17 +72,20 @@ class Conformance:
         self.group = self.new_group(self.main)
         self.assertEqual(self.add(self.pro), (204, None))
 
-    def connect(self):
+    def connect(self, timeout=40):
         parts = urllib.parse.urlsplit(self.url)
         kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        line = kind(parts.hostname, parts.port, timeout=40)
+        line = kind(parts.hostname, parts.port, timeout=timeout)
         self.addCleanup(line.close)
         return line
 
-    def call(self, method, path, who=None, body=None, *, token=None, named=None, line=None):
-        """(status, JSON or None) of one request by `who`; `token` and `named` take the place of its token and id. Part
-        of item 20 is checked here, on every answer: no secret of any request comes back in it."""
+    def call(self, method, path, who=None, body=None, *, token=None, named=None, line=None, announced=None):
+        """(status, JSON or None) of one request by `who`; `token` and `named` take the place of its token and id, and
+        `announced` is the length of a body it announces and never sends. Part of item 20 is checked here, on every
+        answer: no secret of any request comes back in it."""
         headers = {"User-Agent": "AccountDeck/conformance"}
+        if announced is not None:
+            headers["Content-Length"] = str(announced)
         if who is not None:
             self.secrets |= {b64url(who.token), who.token.hex(), sha256(who.token)}
             token = token or b64url(who.token)
@@ -355,6 +368,22 @@ class Conformance:
                              ("GET", self.at("slots", self.main.id, "ctl")), ("DELETE", self.at("inbox"))):
             self.assertEqual(self.call(method, path, self.main), (405, {"error": "method"}), path)
 
+    def test_21_a_token_without_its_shape_goes_no_further(self):
+        """Step 2 of the order of checks (§0A A18): a token that isn't 32 bytes in base64url without padding is refused
+        before a link's object is reached and before a body is read. So a request that announces a note and never
+        sends it is answered at once, also for a link nobody made."""
+        token, refused, made_up = self.pro.token, (401, {"error": "auth"}), f"/v1/g/{os.urandom(16).hex()}"
+        routes = (("PUT", self.at("slots", self.main.id, "ctl")), ("PUT", self.at("members", new_mac().id)),
+                  ("PUT", f"{made_up}/slots/{self.main.id}/ctl"), ("GET", self.at("inbox")),
+                  ("GET", f"{made_up}/inbox"), ("DELETE", self.at("members", self.pro.id)))
+        for shapeless in (b64url(token[:31]), b64url(token + b"!"), b64url(token) + "=", "AAAA"):
+            for method, path in routes:
+                answer = self.call(method, path, self.pro, token=shapeless, line=self.connect(timeout=5),
+                                   announced=NOTE_MAX if method == "PUT" else None)
+                self.assertEqual(answer, refused, (shapeless, method, path))
+        self.assertEqual(self.notes(self.main), [])
+        self.assertEqual(self.notes(self.pro), [])
+
 
 class FakeRelayTests(Conformance, unittest.TestCase):
     patient = False
@@ -379,6 +408,29 @@ class FakeRelayTests(Conformance, unittest.TestCase):
             self.relay.hub.fail_next("protocol")
             self.assertEqual(self.put(self.pro, self.main), (500, {"error": "internal"}))
         self.assertEqual(printed.getvalue(), "")
+
+    def test_forget_loses_a_link_as_if_deleted_or_never_made(self):
+        """For the tests of what the Macs do when the relay lost their link (S15): 410 from then on, as after its Main
+        Mac deleted it; with `deleted=False` 401, as on a relay that never had it, which may make it again."""
+        gone, refused = (410, {"error": "gone"}), (401, {"error": "auth"})
+        again = {"group": self.group, "admin": self.main.id, "admin_token_sha256": sha256(self.main.token)}
+        self.sent(self.pro, self.main)
+        with self.waiting(self.pro) as held:
+            self.relay.forget(self.group)
+            self.assertEqual(held.result()[0], gone)
+        for answer in (self.inbox(self.main), self.put(self.main, self.pro), self.add(new_mac()),
+                       self.call("DELETE", self.at(), self.main)):
+            self.assertEqual(answer, gone)
+        self.assertEqual(self.call("POST", "/v1/groups", token=SETUP, body=again), (409, {"error": "conflict"}))
+        self.group = self.new_group(self.main)
+        self.add(self.pro)
+        self.sent(self.pro, self.main)
+        with self.waiting(self.pro) as held:
+            self.relay.forget(self.group, deleted=False)
+            self.assertEqual(held.result()[0], refused)
+        self.assertEqual(self.inbox(self.main), refused)
+        self.new_group(self.main, self.group)
+        self.assertEqual(self.notes(self.main), [])
 
 
 if WORKER:
@@ -508,8 +560,6 @@ class RelayCarrierTests(unittest.TestCase):
         self.assertEqual(self.refused(self.main.fetch, 0), ("gone", 410))
 
     def test_answers_that_are_not_the_relays(self):
-        def answer(text, status="200 OK"):
-            return [f"HTTP/1.1 {status}\r\nContent-Length: {len(text)}\r\n\r\n{text}".encode()]
         good = {"from": self.main.mac, "slot": "ctl", "version": 5, "note": "eA=="}
         for pieces in ([b"not HTTP at all\r\n\r\n"], answer("<html>Sign in to this Wi-Fi</html>"),
                        answer("[" * 100_000), answer(""), answer("", "302 Found\r\nLocation: http://127.0.0.1:1/"),
@@ -538,25 +588,88 @@ class RelayCarrierTests(unittest.TestCase):
         self.assertEqual(self.refused(dripped_on.put, self.main.mac, "ctl", b"x")[0], "unreachable")
         self.assertLess(time.monotonic() - started, 2)
 
+    # What a relay says is not taken on its word (SECURITY-1, "Small ones" and section 5; §4.10).
+    def test_an_answer_over_answer_max_is_too_large_and_not_read_to_its_end(self):
+        mebibyte = b"x" * 1024 * 1024
+        whole = [b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (17 * len(mebibyte)), *[mebibyte] * 17]
+        self.assertEqual(self.refused(self.carrier(self.macs[1], self.misbehaving(whole)).fetch, 0), ("too_large", 200))
+        # A gigabyte promised, 17 MiB sent, then nothing: the client stops at ANSWER_MAX, it doesn't wait for the rest.
+        promised = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n"
+        endless = self.misbehaving([promised, *[mebibyte] * 17], stall=10)
+        started = time.monotonic()
+        self.assertEqual(self.refused(self.carrier(self.macs[1], endless, timeout=5).fetch, 0), ("too_large", 200))
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_an_answer_of_tiny_values_costs_no_more_than_its_size(self):
+        text = b'{"version":5,"items":[' + b"{}," * (8 * 1024 * 1024 // 3) + b"{}]}"
+        head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(text)
+        tiny = self.carrier(self.macs[1], self.misbehaving([head, text]))
+        tracemalloc.start()
+        try:
+            self.assertEqual(self.refused(tiny.fetch, 0), ("protocol", 200))
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * len(text))                 # made into objects, it would be some 25 times its size
+
+    def test_a_version_no_relay_has_is_not_believed(self):
+        good = {"from": self.main.mac, "slot": "ctl", "note": "eA=="}
+        for version in (10**15, 10**18):                     # 16 digits and more: the relay refuses such an `after`
+            odd = self.carrier(self.macs[1], self.misbehaving(answer(json.dumps(
+                {"version": version, "items": [{**good, "version": version}]}))))
+            self.assertEqual(self.refused(odd.fetch, 0), ("protocol", 200))
+            self.assertEqual(odd._after, 0)
+        top = self.carrier(self.macs[1], self.misbehaving(answer(json.dumps(
+            {"version": 10**15 - 1, "items": [{**good, "version": 10**15 - 1}]}))))
+        self.assertEqual([item.version for item in top.fetch(0)], [10**15 - 1])
+
+    def test_retry_after_counts_up_to_an_hour(self):
+        for said, waits in (("1000000000000000000", RETRY_AFTER_MAX), ("7", 7.0),
+                            ("Fri, 01 Jan 2100 00:00:00 GMT", RETRY_AFTER_MAX)):
+            busy = self.carrier(self.macs[1], self.misbehaving(answer("{}", f"429 Too Many\r\nRetry-After: {said}")))
+            with self.assertRaises(CarrierError) as caught:
+                busy.fetch(0)
+            self.assertEqual((caught.exception.kind, caught.exception.retry_after), ("rate_limited", waits), said)
+
+    def test_an_address_without_a_relay_never_sees_the_setup_token(self):
+        for pieces in (answer("<html>Sign in to this Wi-Fi</html>"), answer(json.dumps({"ok": True, "api": 2})),
+                       answer('{"error":"auth"}', "401 Unauthorized"), answer("{}", "409 Conflict"),
+                       answer("{}", "404 Not Found"), []):
+            heard = []
+            nowhere = self.carrier(self.macs[0], self.misbehaving(pieces, heard=heard))
+            self.assertEqual(self.refused(nowhere.create_group, SETUP),
+                             ("protocol", None) if pieces else ("unreachable", None), pieces[:1])
+            self.assertEqual([request.split(b" ", 2)[:2] for request in heard], [[b"GET", b"/v1/health"]])
+            self.assertNotIn(SETUP.encode(), b"".join(heard))
+
     @staticmethod
     def in_chunks(text):
         """An answer without a length, as a server on the way may send it on; the last piece says that it is whole."""
         return [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
                 *(f"{len(part):x}\r\n{part}\r\n".encode() for part in (text[:9], text[9:])), b"0\r\n\r\n"]
 
-    def misbehaving(self, pieces, gap=0.0):
-        """The address of a server that reads a request and answers with `pieces`, `gap` seconds apart."""
+    def misbehaving(self, pieces, gap=0.0, *, heard=None, stall=0.0):
+        """The address of a server that reads a request and answers with `pieces`, `gap` seconds apart, then waits up to
+        `stall` seconds for the client to hang up. `heard`, a list, gets each request it read, whole."""
         class Handler(socketserver.StreamRequestHandler):
             def handle(self):
-                size = 0
-                while line := self.rfile.readline().strip().lower():
-                    if line.startswith(b"content-length:"):
+                size, request = 0, []
+                while line := self.rfile.readline():
+                    request.append(line)
+                    if not line.strip():
+                        break
+                    if line.lower().startswith(b"content-length:"):
                         size = int(line.split(b":")[1])
-                self.rfile.read(size)
+                request.append(self.rfile.read(size))
+                if heard is not None:
+                    heard.append(b"".join(request))
                 with contextlib.suppress(OSError):           # the client may have had enough
                     for piece in pieces:
                         self.wfile.write(piece)
                         time.sleep(gap)
+                    if stall:
+                        self.connection.settimeout(stall)
+                        self.rfile.read(1)                   # until the client hangs up
         while True:
             server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
             if server.server_address[1] not in (DEFAULT_PORT, V1_PORT):
@@ -608,3 +721,16 @@ class RelayCarrierTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkerSettingsTests(unittest.TestCase):
+    def test_the_worker_is_deployed_under_a_name_of_its_own(self):
+        """The relay's address starts with the Worker's name, so the name gets a random part at deploy (§4.13):
+        wrangler.toml holds a placeholder that wrangler refuses (its rule for a name allows no capital letters), and
+        step 1 of the README replaces it."""
+        folder = pathlib.Path(__file__).resolve().parents[1] / "relay"
+        name = tomllib.loads((folder / "wrangler.toml").read_text())["name"]
+        self.assertIsNone(re.fullmatch(r"[a-z0-9_][a-z0-9-_]*", name), name)
+        placeholder = re.search(r"[A-Z][A-Z-]*", name)[0]
+        self.assertTrue(f"s/{placeholder}/$(openssl rand -hex 8)/" in (folder / "README.md").read_text(),
+                        "README.md doesn't put a random part in its place")

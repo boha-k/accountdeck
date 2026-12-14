@@ -1,5 +1,7 @@
 # The relay of AccountDeck's Linked Macs. README.md says how to deploy it and set its one secret, SETUP_TOKEN_SHA256.
-name = "accountdeck-relay"
+# The name is the first part of the relay's address, https://<name>.<the account's subdomain>.workers.dev, so it gets
+# a random part before the first deploy (README.md, step 1). Until then wrangler refuses to run: a name has no capitals.
+name = "accountdeck-relay-CHOOSE-A-RANDOM-PART"
 main = "worker.js"
 compatibility_date = "2026-12-08"       # the newest date it was tested with
 workers_dev = true

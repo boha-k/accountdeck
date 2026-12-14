@@ -29,6 +29,7 @@ const REFUSED = 4_000;                      // a waiting GET is refused by closi
 const SHA256 = /^[0-9a-f]{64}$/;
 const INVITE = /^invite-[0-9a-f]{16}$/;
 const MAC = /^(?:[0-9a-f]{32}|invite-[0-9a-f]{16})$/;
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;        // every member's token: 32 bytes in base64url without padding
 const IDS = { group: /^[0-9a-f]{32}$/, mac: MAC, recipient: MAC, slot: /^(?:ctl|deck|join|welcome)$/ };
 const is = (pattern, value) => typeof value === 'string' && pattern.test(value);
 
@@ -92,18 +93,22 @@ function bearer(request) {
 }
 
 /** A route for the members of a link. `ask` gets the link's object and who is calling: the Mac id and the SHA-256 of
- *  the token's bytes. Whether those two belong together is the object's to say. */
+ *  the token's bytes. Whether those two belong together is the object's to say.
+ *  A token that hasn't the shape of one is refused here, before a link's object is reached and before a body is read,
+ *  so it starts no object and holds no connection open. One of the right shape that nobody was given still reaches
+ *  the object of the link it names, which refuses it and makes no table. */
 function member(ask) {
   return async (call) => {
     const mac = call.request.headers.get('X-AD2-Mac');
     if (mac !== null && !MAC.test(mac)) return refuse(400, 'bad_request');
+    const text = bearer(call.request) ?? '';
     let token = null;
     try {
-      token = Uint8Array.fromBase64(bearer(call.request) ?? '', { alphabet: 'base64url' });
+      if (TOKEN.test(text)) token = Uint8Array.fromBase64(text, { alphabet: 'base64url' });
     } catch {
-      // Not base64url: like no token at all.
+      // Not base64url after all: like no token at all.
     }
-    if (mac === null || !token?.byteLength) return refuse(401, 'auth');
+    if (mac === null || token?.byteLength !== 32) return refuse(401, 'auth');
     return ask(call.env.RELAY.getByName(call.ids.group), { mac, hash: await sha256(token) }, call);
   };
 }
