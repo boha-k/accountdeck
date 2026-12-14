@@ -561,6 +561,15 @@ class Moves:
     def _no_answer(self):
         self._silent = self._now() + protocol.NO_ANSWER_PAUSE
 
+    def rest(self, row):
+        """How long this Mac's own sign-in of the account waits before it leaves by itself again (§6.2): the merge plan's
+        (link/merge.py)."""
+        return self._rest(row["provider"], row["identity"], _fingerprint(row["provider"], self._record(row["id"])))
+
+    def in_use(self, provider, machine=None):
+        """An app on this Mac uses its login now (§6.10): the merge plan's."""
+        return self._in_use(provider, machine)
+
     def _rest(self, provider, identity, fp, *, but=None):
         """How long this sign-in stays here before it leaves by itself again (§6.2): 10 minutes after a try that came to
         nothing, then 20, 40, at most 60. A few answers let it try again at once, but only so often in a row. `but`: the
@@ -1792,7 +1801,10 @@ class Moves:
             row = self.rows.find(provider, identity)
             if link["holder"] != me or row is None or is_frozen(row) or self.store.open_move(provider, identity):
                 continue
-            reason = link["back"] or ("recall" if link["recall"] is not None else None) or (
+            # `own` and `retire` are the merge plan's (§7.4): it tries them again itself, after its own checks, and a
+            # wish of its that a crash left behind is never a give back of the pass's.
+            reason = (link["back"] if link["back"] not in ("own", "retire") else None) or (
+                "recall" if link["recall"] is not None else None) or (
                 "idle" if link["status"] == "held" and not link["keep"]
                 and self._idle.get((provider, identity), link["idle_s"] or 0.0) >= limit else None)
             if reason is None or reason != "manual" and self._rest(provider, identity, _fingerprint(

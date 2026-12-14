@@ -2181,6 +2181,26 @@ class BringBackTests(EpochTestCase):
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].tick(), then, meanwhile=(False,)), 3)
 
 
+class MergeSeamTests(TwoMacsTestCase):
+    """What the merge plan (link/merge.py, §7.4) calls, and what it leaves to Moves."""
+
+    def test_a_wish_of_the_plan_is_no_give_back_of_the_pass(self):
+        """Its ask 8: `back` "own" or "retire" is the plan's to try again, after its own checks; one that a crash left
+        behind is never given back by a pass. Any other wish is."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        moves, row = laptop.link.moves, laptop.account(work)
+        self.assertEqual((moves.rest(row), moves.in_use("claude_cli")), (0.0, moves._in_use("claude_cli")))
+        for back in ("own", "retire", "manual"):
+            laptop.link.store.set_account("claude_cli", work.identity, back=back)
+            laptop.tick()
+            rig.run()
+            self.assertEqual(rig.where(work)["on"], ["Main" if back == "manual" else "Laptop"])
+        rig.nothing_lost()
+
+
 class RecallTests(TwoMacsTestCase):
     """§6.7: Ask for It Back sets `recall` in the Main Mac's link row; the Laptop copies it and gives the account back as
     soon as no session uses it, also when it is kept there. Nothing is taken by force."""
