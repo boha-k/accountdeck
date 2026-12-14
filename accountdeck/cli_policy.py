@@ -513,9 +513,13 @@ def lend_block(account, now, *, held=()):
     return "ending" if ends is not None and ends - now <= LEND_LOGIN_MARGIN else None
 
 
-# Why the Main Mac has none to give, the first that fits; `{main}` is its name.
+# Why the Main Mac has none to give, the first that fits; `{main}` is its name. "waits" and "waits_one": every other
+# account waits for the owner and the asking Mac brought none of them (several, or one).
 LEND_WHY = {"no_answer": "Claude’s sign-in service isn’t answering. {main} tries again in a few minutes.",
-            "none": "No other account is saved.", "ending": "Every other account’s sign-in ends within 12 hours.",
+            "none": "No other account is saved.",
+            "waits": "The other accounts wait for you to accept them on {main}.",
+            "waits_one": "The other account waits for you to accept it on {main}.",
+            "ending": "Every other account’s sign-in ends within 12 hours.",
             "signin": "Every other account needs a new sign-in.",
             "full": "Every other account is in use or out of room.",
             "busy": "{main} is busy with another change. Try again in a minute."}
@@ -528,14 +532,20 @@ def lend_pick(provider, accounts, settings, now, *, held=(), has=(), to=None, bu
     sign-in service left a move here unanswered in the last 10 minutes (§6.1), so the Main Mac offers none by itself.
     `to`: the asking Mac as an account's `brought.mac` names it (`protocol.short_ref("mac", its id)`). An account that
     waits for the owner goes only to the Mac that brought it, the one its mark names now (§0A A18 point 1 b, A24 point
-    4); for any other Mac, and when `to` is None, it is passed over as one that Mac has."""
+    4); for any other Mac, and when `to` is None, it is passed over as one that Mac has. When every other account is
+    passed over so, the answer says that they wait for the owner ("waits", or "waits_one" for one)."""
     if no_answer:
         return None, "no_answer"
-    others = [(account, lend_block(account, now, held=held)) for account in accounts
-              if account.get("provider") == provider and account["id"] not in has and not account.get("active")
-              and not (waits(account) and (to is None or account["brought"].get("mac") != to))]
+    others, waiting = [], 0
+    for account in accounts:
+        if account.get("provider") != provider or account["id"] in has or account.get("active"):
+            continue
+        if waits(account) and (to is None or account["brought"].get("mac") != to):
+            waiting += 1
+            continue
+        others.append((account, lend_block(account, now, held=held)))
     if not others:
-        return None, "none"
+        return None, "waits_one" if waiting == 1 else "waits" if waiting else "none"
     blocks = {block for _, block in others}
     if len(blocks) == 1 and blocks <= {"ending", "signin"}:
         return None, blocks.pop()

@@ -2,6 +2,8 @@
 switching by itself, the Main Mac alone lends and alone decides about limit resets, and an alert is shown on one Mac.
 The link's service is a small stand-in here (`Link`), over the real link tables."""
 import datetime as dt
+from pathlib import Path
+import re
 import time
 import types
 import unittest
@@ -297,7 +299,6 @@ class LendingTests(unittest.TestCase):
         lam, some = added("Lambda", 90), saved("Some", 30)
         self.assertEqual(pick(lam, some, to="mac_b00b00"), ("Lambda", None))
         self.assertEqual([pick(lam, some, to="mac_a1a1a1"), pick(lam, some)], [("Some", None)] * 2)
-        self.assertEqual(pick(lam, to="mac_a1a1a1"), (None, "none"))
         moved = added("Lambda", 90, mac="mac_a1a1a1")
         self.assertEqual([pick(moved, some, to="mac_a1a1a1"), pick(moved, some, to="mac_b00b00")],
                          [("Lambda", None), ("Some", None)])
@@ -305,6 +306,25 @@ class LendingTests(unittest.TestCase):
         self.assertEqual(pick(unknown, some, to="mac_b00b00"), ("Some", None))
         accepted = saved("Lambda", 90, brought={"mac": "mac_b00b00", "at": NOW - HOUR, "accepted": True})
         self.assertEqual(pick(accepted, some, to="mac_a1a1a1"), ("Lambda", None))
+
+    def test_a_mac_that_brought_none_of_the_accounts_that_wait_is_told_that_they_wait(self):
+        """SPEC §7.2 with §0A A18 point 1 b: when every other account waits for the owner and the asking Mac brought none
+        of them, the Main Mac says that they wait, not that no other account is saved. With an account beside them that
+        it may lend, or that it can't lend for a reason of its own, the answer is the ordinary one."""
+        lam, mu, work = added("Lambda", 90), added("Mu", 60), saved("Work", 40, active=True)
+
+        def answer(*rows, **asked):
+            key, why = pick(*rows, **asked)
+            return key or cli_policy.LEND_WHY[why].format(main="Mac Studio")
+        self.assertEqual([answer(lam, mu, work, to="mac_a1a1a1"), answer(lam, mu)],
+                         ["The other accounts wait for you to accept them on Mac Studio."] * 2)
+        self.assertEqual([answer(lam, work, to="mac_a1a1a1"),
+                          answer(lam, saved("Some", 30), to="mac_a1a1a1", has={"Some"})],        # Some is that Mac's
+                         ["The other account waits for you to accept it on Mac Studio."] * 2)
+        self.assertEqual(answer(lam, mu, work, saved("Some", 30), to="mac_a1a1a1"), "Some")
+        self.assertEqual(answer(lam, mu, saved("Out", 0), to="mac_a1a1a1"), "Every other account is in use or out of room.")
+        self.assertEqual(answer(lam, mu, to="mac_b00b00"), "Lambda")               # the Mac that brought them
+        self.assertEqual(answer(work), "No other account is saved.")
 
     def test_the_main_mac_lends_the_one_with_the_most_room_that_it_can_spare(self):
         spared = [saved("in use", 90, active=True), saved("lent", 90, owner="moved"),
@@ -487,6 +507,18 @@ class AlertTests(RoleTestCase):
              "it. If you don’t know this account, remove MacBook Pro in Settings › Macs."),
             ("nu", "Another Mac added an account", "Mac Studio doesn’t use this Claude Code account until you accept it. "
              "If you don’t know this account, remove it.")])
+
+    def test_delivered_says_that_the_main_mac_uses_it_once_it_is_accepted_there(self):
+        """SPEC §6.5 (§0A A18 point 1 f, A23 point 4): for an account the Main Mac had no row of, while its `accept_new` is
+        on, `delivered` says besides what the Add sheet says, character for character (`signin.addedWaits`)."""
+        said = {"label": "Work", "main": "Mac Studio", "provider": "codex"}
+        plain, waits = (alerts.link_alert("delivered", NOW, **said, **extra) for extra in ({"waits": False}, {"waits": True}))
+        sheet = re.search(r"addedWaits: '([^']*)'", (Path(alerts.__file__).parent / "web/js/copy.js").read_text()).group(1)
+        self.assertEqual([(alert["level"], alert["title"], alert["message"]) for alert in (plain, waits)], [
+            ("good", "Work’s sign-in reached Mac Studio", "It is kept there now."),
+            ("good", "Work’s sign-in reached Mac Studio", "It is kept there now. " + sheet.format(main="Mac Studio"))])
+        self.assertEqual(waits["message"], "It is kept there now. Mac Studio uses it once you accept it there.")
+        self.assertEqual(alerts.link_alert("delivered", NOW, **said)["message"], "It is kept there now.")
 
     def test_each_alert_of_the_link_has_its_level_and_only_five_alerts_pass_quiet_hours(self):
         words = WORDS

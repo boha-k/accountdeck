@@ -879,6 +879,12 @@ def _by_hand(label, main, outcome, **_):
             else f"It goes to {main} {once}.")
 
 
+def _delivered(main, waits=False, **_):
+    """`waits`: the Main Mac had no row of the account and its `accept_new` is on, so the account waits for the owner
+    there (§6.5, §0A A18 point 1 f, A23 point 4). The second sentence is the Add sheet's (`signin.addedWaits`)."""
+    return _said("It is kept there now.", f"{main} uses it once you accept it there." if waits else None)
+
+
 def _added_title(mac, email=None, **_):
     """By the e-mail the provider gave, never by the label, which the other Mac chose (§0A A21 point 2; the item and
     the history line say it so too)."""
@@ -920,7 +926,7 @@ LINK = {
     "link_down": ("warning", "Can’t reach {main}", _link_down),
     "mac_quiet": ("warning", "{mac} hasn’t been heard from in {days} days",
                   "It holds {names}. If {mac} is lost, remove it in Settings › Macs."),
-    "delivered": ("good", "{label}’s sign-in reached {main}", "It is kept there now."),
+    "delivered": ("good", "{label}’s sign-in reached {main}", _delivered),
     "version_gap": ("warning", "Update AccountDeck on {mac}", "{mac} runs {old}; {other} runs {new}."),
     "unusable": ("warning", "{app} sign-ins from {giver} didn’t work on {mac}",
                  "Nothing was lost. {label} is still on {giver}."),
