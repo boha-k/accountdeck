@@ -197,11 +197,12 @@ def _label(entry, row):
 def by_hand(service, deck: dict) -> list[dict]:
     """The notices `by_hand` (§8.1): one for each sign-in that isn't the plan's while it waits to be put away or to go
     to the Main Mac, {"provider", "account", "label", "main", "outcome"} as words.notice takes them. `main`: the Mac
-    that has the account, for one that is put away. Changes nothing, and never raises: the state asks for it all the
+    that has the account, for one that is put away. None once this Mac leaves the link (`_links`): what U4 has just
+    brought back stays here (two-Macs re-check R5). Changes nothing, and never raises: the state asks for it all the
     time."""
     try:
         store = service.store
-        if store.role() != "linked" or not isinstance(deck, dict):
+        if not _links(store) or not isinstance(deck, dict):
             return []
         found = []
         for row, _link in _later(service, store.meta("merge")):

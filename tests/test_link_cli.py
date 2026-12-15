@@ -409,7 +409,7 @@ class PlanTests(LinkCommandCase):
             "If MacBook Pro is lost, also end that session in your Claude account settings.",
             "Delta was on its way to MacBook Pro. Here it will show Sign In Again.",
             "What another Mac added and you haven’t accepted goes on waiting here: new@example.com.",
-            "The relay can’t tell MacBook Pro. Choose Unlink there, then Unlink Anyway."])
+            "The relay can’t tell MacBook Pro. Choose Unlink there."])
         # The window's words, so the two can't drift apart unnoticed.
         page = (Path(run.__file__).parent / "accountdeck" / "web" / "js" / "copy.js").read_text(encoding="utf-8")
         for words in ("What {mac} added and you haven’t accepted goes with it: {names}.",
@@ -429,7 +429,7 @@ class PlanTests(LinkCommandCase):
         code, out, err = self.cli("--link-stop", typed="n\n")
         self.assertEqual(code, 1)
         self.assertTrue(out.startswith("The relay has deleted this link."), out)
-        self.assertIn("The relay can’t tell MacBook Pro. Choose Unlink there, then Unlink Anyway.", out)
+        self.assertIn("The relay can’t tell MacBook Pro. Choose Unlink there.", out)
         self.assertEqual(self.link()["role"], "main")
         self.assertEqual(self.cli("--link-stop", typed="y\n")[0], 0)
         self.assertEqual(self.link()["role"], "standalone")

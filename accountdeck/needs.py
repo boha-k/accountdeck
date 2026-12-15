@@ -748,9 +748,9 @@ def _linking(view):
     """What linking does with a new Mac's own sign-ins waits until someone confirms it, which only that Mac can (SPEC
     §0A A8); the Main Mac says where. `linked` ends with the `join` block, ten minutes after the code."""
     merge, join = _dict(view.link.get("merge")), _dict(view.link.get("join"))
-    changed = any(row.get("changed") is True for row in _rows(merge.get("rows")))
-    waits = merge.get("state") in ("waiting", "ready") or changed
-    if view.linked and waits:
+    # Not for a row that changed while the plan still runs: its time hasn't come (a session uses the account), and
+    # Review… would find nothing to review until the plan is `ready` again (two-Macs re-check R1).
+    if view.linked and merge.get("state") in ("waiting", "ready"):
         yield _item("link_review", {"mac": view.me, "main": view.main}, key=_key("link_review", view.ref),
                     actions=[_button("review", "sheet", "merge", "there")])
     elif view.linked and merge.get("state") in ("running", "done") and join.get("state") == "done":

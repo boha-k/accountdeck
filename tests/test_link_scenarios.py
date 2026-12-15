@@ -755,6 +755,23 @@ class S7Tests(ScenarioTestCase):
         self.assertIsNotNone(laptop.account(WORK))
         rig.nothing_lost(mine[WORK])
 
+    def test_s7_unlink_says_nothing_about_what_it_brings_back(self):
+        """Two-Macs re-check R5: while Unlink runs, a sign-in that U4 has just brought back is none made by hand. No
+        notice says that it is put away once no session uses it here."""
+        rig, main, laptop, theirs, mine = self.joined("codex", (WORK,), main_has=(WORK,))
+        self.confirm(laptop)
+        rig.live(SETTLE + 60)
+        self.assertEqual(rig.where(mine[WORK])["on"], [])
+        with mock.patch.object(laptop.link.moves, "_say_unlinked", return_value=False):
+            laptop.engine.action("link-unlink", {})
+            rig.live(30, step=5)
+            self.assertEqual(rig.where(mine[WORK])["on"], ["Laptop"])
+            notices = laptop.engine.snapshot()["link"]["notice"]
+            self.assertEqual([one for one in notices if one["kind"] == "by_hand"], [])
+        rig.live(60, step=5)
+        self.assertEqual((laptop.link.role, rig.where(mine[WORK])["on"]), ("standalone", ["Laptop"]))
+        rig.nothing_lost()
+
     def test_s7_a_codex_sign_in_made_again_while_the_plan_runs(self):
         """Two-Macs test F3: Work is dead on both Macs, and the Laptop's Codex is on its ended login. The new sign-in made
         there reaches the Main Mac, which asks for nothing. The dead login in Codex held it back for good."""
@@ -2171,6 +2188,30 @@ class S39Tests(ScenarioTestCase):
                 settle(rig)
                 self.assertEqual((self.codex_has(mac), self.told(mac), rig.where(third)["on"]),
                                  ([third] if mac is main else [], [], ["Main"]))
+                rig.nothing_lost()
+
+    def test_s39_no_notice_once_the_account_is_to_go_back(self):
+        """Two-Macs re-check R3: Give Back When It Ends, or the Main Mac asks for it back, while Codex is still open.
+        The account then goes back when Codex is closed, so "Quit Codex once… gets the new one" no longer stands; the
+        new sign-in goes with the account."""
+        def given_back(main, laptop, ids):
+            ask(laptop, "link-give-back", {"account": ids["Laptop"], "anyway": True})
+
+        def asked_back(main, laptop, ids):
+            main.engine.action("link-recall", {"account": ids["Main"], "on": True})
+        for way in (given_back, asked_back):
+            with self.subTest(way=way.__name__):
+                rig, laptop, session, work, new = self.again()
+                rig.live(60)
+                self.assertEqual(len(self.told(laptop)), 1)
+                way(rig["Main"], laptop, {mac.name: mac.account(WORK, "codex")["id"] for mac in rig.macs})
+                settle(rig)
+                rig.live(60, step=10)
+                self.assertEqual((self.told(laptop), self.codex_has(laptop)), ([], [work]))
+                session.end()
+                settle(rig)
+                rig.live(600, step=60)
+                self.assertEqual((rig.where(new)["on"], self.told(laptop)), (["Main"], []))
                 rig.nothing_lost()
 
     def test_s39_the_new_one_goes_where_the_account_goes(self):

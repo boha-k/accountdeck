@@ -602,8 +602,8 @@ def _link_stop(client, args):
                                "will show Sign In Again.", mac=mac)
             lines += _lost(mac, entry["holds"])
         lines += moving + waiting
-        lines.append(f"The relay can’t tell {left[0]}. Choose Unlink there, then Unlink Anyway." if len(left) == 1 else
-                     f"The relay can’t tell {_names(left)}. On each of them, choose Unlink, then Unlink Anyway.")
+        lines.append(f"The relay can’t tell {left[0]}. Choose Unlink there." if len(left) == 1 else
+                     f"The relay can’t tell {_names(left)}. Choose Unlink on each of them.")
     else:       # what becomes of the link at its carrier, no further than the app can know it (SPEC §0A A41 point 4)
         folder = link["setup"]["carrier"] == "folder"
         there = ("The link’s files stay in the shared folder. You can delete them." if folder

@@ -252,7 +252,10 @@
     if (account.saved === false) {
       groups.push([{ text: AD.copy.row.save, disabled: ctx.off, run: () => save(account) }], [email]);
     } else if (borrowed(account, ctx) || importing(account, ctx)) {
-      groups.push([change, ...here], [email, ...deck]);
+      // A borrowed account that is here is signed in again here, as its row's own button does once it is signed out: this
+      // Mac may not know yet that the provider ended the sign-in (two-Macs re-check R2).
+      const again = borrowed(account, ctx) && account.place === 'here' ? { text: M.signIn, disabled: ctx.off, run: () => signIn(account) } : null;
+      groups.push([change, ...here, again], [email, ...deck]);
     } else {
       const { rename, leaveOut, remove } = deckActions(account, ctx);
       const { count, usable } = resetsOf(account, ctx);

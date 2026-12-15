@@ -707,7 +707,7 @@ that stayed). Over a shared folder, the link's files stay in it, in a folder suc
 and you can delete that. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac:
 choose **Set Up Again…** there and paste the relay's setup token. If the relay has deleted the link, Stop Linking
 works with Linked Macs left too: its plan says which accounts they have, and on each of them you then choose
-**Unlink…**, then **Unlink Anyway**.
+**Unlink…**.
 
 A move that isn't confirmed after 2 minutes says so, and neither Mac uses the sign-in meanwhile. After 24 hours the Mac
 that gave the account away offers **Forget This Move…**: the account then shows Sign In Again there, and if the other

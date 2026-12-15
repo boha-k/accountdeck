@@ -654,7 +654,8 @@ class NeedsTests(unittest.TestCase):
                 (notice("by_hand"), ["by_hand"], [], None), (notice("swap"), ["swap"], [], None),
                 ({"notice": told("removed", main=STUDIO)}, ["removed"], [], None),      # one object, as P0 has it
                 ({"merge": {"state": "waiting", "rows": []}}, ["link_review"], [], None),
-                ({"merge": {"state": "running", "rows": [{"label": "Beta", "changed": True}]}}, ["link_review"], [], None),
+                ({"merge": {"state": "ready", "rows": [{"label": "Beta", "changed": True}]}}, ["link_review"], [], None),
+                ({"merge": {"state": "running", "rows": [{"label": "Beta", "changed": True}]}}, [], [], None),
                 ({"moves": [move(STUDIO)]}, [], [], ["move_unknown"]),
                 ({"moves": [move(REFS[STUDIO])]}, [], [], ["move_unknown"]),
                 ({"moves": [move(BOOK, "return")]}, ["move_unknown"], [], []),

@@ -2104,14 +2104,17 @@ class Moves:
     def _codex_back_in(self):
         """§0A A39 point 4 (changed 22:30), A53: as soon as no Codex runs here, one that is `_codex_behind` gets its
         account's sign-in by R7's switch, at each pass until it has, and BACK_IN_AGAIN after a switch that failed; while
-        a Codex runs, nothing changes in Codex, and a notice says what helps. Read from what is there, so a crash in
-        between changes nothing. The login Codex had is `gone` (`_gone`): it is never saved again, also not as the
-        switch's outgoing one."""
+        a Codex runs, nothing changes in Codex, and a notice says what helps. Not while the account is to go back
+        once no session uses it (Give Back, asked back, the merge): then Codex here gets nothing, and the card says
+        what happens (two-Macs re-check R3). Read from what is there, so a crash in between changes nothing. The login
+        Codex had is `gone` (`_gone`): it is never saved again, also not as the switch's outgoing one."""
         row = self._codex_behind()
         used = row is not None and self._in_use(CODEX)
-        if used and self._quit_codex is None:
+        link = self.store.account(CODEX, row["identity"]) if used else None
+        told = used and (link is None or link["back"] is None and link["recall"] is None)
+        if told and self._quit_codex is None:
             self._quit_codex = self.engine.notice(QUIT_CODEX.format(label=row["label"]), "warning")
-        elif not used and self._quit_codex is not None:
+        elif not told and self._quit_codex is not None:
             self.engine.drop_notice(self._quit_codex)
             self._quit_codex = None
         if row is None or used:
