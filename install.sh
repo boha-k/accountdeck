@@ -540,7 +540,7 @@ write_build() {   # write_build SRC OUT: build.json, what `run.py --version` and
 }
 
 run_suite() {   # run_suite PYTHON SRC CODE: the new code's tests in safe mode; a package has none, so its code must import
-    local python=$1 src=$2 code=$3 status=0
+    local python=$1 src=$2 code=$3 status=0 summary=3
     if [ ! -d "$src/tests" ]; then
         (cd "$code" && env -i PATH=/usr/bin:/bin HOME="$WORK" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 "$python" -B -E -s \
             -c 'import run, accountdeck.server, accountdeck.engine, accountdeck.doctor') >"$WORK/suite.log" 2>&1 || status=$?
@@ -553,13 +553,19 @@ run_suite() {   # run_suite PYTHON SRC CODE: the new code's tests in safe mode; 
     fi
     say "Tests: running the suite against the new code..."
     SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/accountdeck-suite-XXXXXX")
-    (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
-        "$python" -B -E -s -m unittest discover -s tests -t .) >"$WORK/suite.log" 2>&1 || status=$?
+    if [ -f "$src/tests/__main__.py" ]; then     # each file in a process of its own; its last line has the sums
+        (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
+            "$python" -B -E -s -m tests) >"$WORK/suite.log" 2>&1 || status=$?
+        summary=1
+    else
+        (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
+            "$python" -B -E -s -m unittest discover -s tests -t .) >"$WORK/suite.log" 2>&1 || status=$?
+    fi
     if [ "$status" -ne 0 ]; then
         tail -n 40 "$WORK/suite.log" >&2
         die "the test suite failed on the new code. Nothing was changed (--skip-tests skips it)."
     fi
-    say "Tests: $(tail -n 3 "$WORK/suite.log" | tr '\n' ' ' | sed 's/  */ /g')"
+    say "Tests: $(tail -n "$summary" "$WORK/suite.log" | tr '\n' ' ' | sed 's/  */ /g')"
 }
 
 sq() {   # a single-quoted shell word
