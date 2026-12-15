@@ -2455,6 +2455,30 @@ class HighestEpochTests(EpochTestCase):
         self.assertEqual(rig.where(new)["on"], ["Laptop"])
         rig.nothing_lost()
 
+    def test_a_claim_that_finds_no_sign_in_here_to_put_away_says_so(self):
+        """As below, but the Main Mac's own record of Work is gone when the claim comes: its retire keeps nothing, and
+        the history line says what the notice says there (`away` false): no record of lending it (§0A A38 point 4)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                saved = main.copy()
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                main.stop()
+                main.put_back(saved, "whole")
+                main.start()
+                main.engine.vault.remove(main.account(work, provider)["id"])
+                self.settle(rig, main, laptop)
+                self.assertEqual((main.link.moves._ids("link-retired-"), self.link_of(main, work, provider)["holder"]),
+                                 ([], laptop.id))
+                said = [event["message"] for event in main.engine.store.events(50)
+                        if event["message"].startswith("Laptop says it has")]
+                self.assertEqual(said, [f"Laptop says it has {main.account(work)['label']}. This Mac has no record of "
+                                        "lending it."])
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                rig.nothing_lost()
+
     def test_a_claim_is_believed_and_what_it_puts_away_is_kept(self):
         """The Main Mac is put back whole from before a lend and has forgotten it: the Laptop's holding at the higher
         epoch is only a claim. The Main Mac believes the epoch and puts its own sign-in away, Codex's too, and the

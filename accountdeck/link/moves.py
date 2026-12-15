@@ -3308,8 +3308,8 @@ class Moves:
                         tell({"move": move["id"]})
                         if clear:
                             self._clear(move, check, sessions=checks)
-                    self._put_aside(move, key, keep=checks or main or provider == CLAUDE)
-                    self._retired(move, receiver, status=status, claim=claim)
+                    away = self._put_aside(move, key, keep=checks or main or provider == CLAUDE)
+                    self._retired(move, receiver, status=status, claim=claim, away=away)
                 if clear and provider == CLAUDE:
                     self.engine.bump()
         except Exception as exc:
@@ -3350,22 +3350,26 @@ class Moves:
     def _put_aside(self, move, key, *, keep=True):
         """T3: the record as `link-retired-<move>`, then owner `moved`, then the record and its stash go. `seen`: when
         the access token of the working sign-in elsewhere ends, as the deck says (T5 asks whether it was renewed since),
-        or null. A sign-in that is itself dead is not kept, nor one that `keep` says not to keep."""
+        or null. A sign-in that is itself dead is not kept, nor one that `keep` says not to keep. Answers whether one
+        was kept."""
         provider, row, record = move["provider"], self.rows.account(key), self._record(key)
         dead = row["credential_state"] == "reauth_required" if provider == CODEX else (
             (record or {}).get("health") == "needs_signin")
-        if keep and record is not None and not dead:
+        kept = keep and record is not None and not dead
+        if kept:
             ends = ((self._in_deck(provider, move["identity"]) or {}).get("credential") or {}).get("expires_at")
             self._put_away(move["id"], provider, move["identity"], record,
                            seen=ends if _number(ends) else None)
         self.rows.update(key, owner="moved")
         for spare in (key, STASH[provider] + key, EPOCH + key):
             self.vault.remove(spare)
+        return kept
 
-    def _retired(self, move, receiver=None, *, status=None, claim=False):
+    def _retired(self, move, receiver=None, *, status=None, claim=False, away=True):
         """T4: one transaction: the move `retired`, the link row nobody's (`retired`) at the move's epoch, or `receiver`'s
         on the Main Mac (§6.11), or `status`; the ledger's next number. Then the ledger item. A claim (§0A A10) gets its
-        notice in the same transaction (`info.claimed` of that Mac, §3.1), and a line in the history."""
+        notice in the same transaction (`info.claimed` of that Mac, §3.1), and a line in the history: CLAIM where this
+        Mac's own sign-in was put away for it (`away`), else CLAIM_UNLENT, as the notice then says (§0A A38 point 4)."""
         provider, identity = move["provider"], move["identity"]
         ref = protocol.account_ref(provider, identity)
         with self._step():
@@ -3381,9 +3385,9 @@ class Moves:
         diagnostics.log("link.retired", provider=provider, move=protocol.short_ref("mv", move["id"]))
         if claim:
             row = self.rows.find(provider, identity)
-            diagnostics.log("link.claim", mac=protocol.short_ref("mac", receiver), provider=provider)
-            self.engine.store.event("link", CLAIM.format(mac=self._name(receiver), label=row["label"] if row else
-                                                         APPS[provider]))
+            diagnostics.log("link.claim", mac=protocol.short_ref("mac", receiver), provider=provider, away=away)
+            self.engine.store.event("link", (CLAIM if away else CLAIM_UNLENT).format(
+                mac=self._name(receiver), label=row["label"] if row else APPS[provider]))
         self._changed()
 
     def _unretire(self, move, reason=None, *, locks=None):
