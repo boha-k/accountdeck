@@ -466,10 +466,18 @@ class Moves:
     # ---- locks (§6.1) ----
     @contextmanager
     def _account(self, key):
-        """The scheduler's lock of one account, held through a whole give or take: nothing reads it meanwhile."""
+        """The scheduler's lock of one account, held through a whole give or take: nothing reads it meanwhile. Never
+        waited for while a switch of the account's app is pending here, which may hold it as long as sessions run (a
+        Codex switch that waits for them holds every Codex account's): what needs it waits for a later pass, or the
+        owner asks again (§6.1, §0A A35 point 3)."""
         lock = self.engine.scheduler.account_lock(key)
-        if not lock.acquire(timeout=self.engine.timings.lock_wait):
-            raise _Wait(READING, later=True)
+        if not lock.acquire(blocking=False):
+            runner, row = self.engine.runner, self.rows.account(key)
+            if runner.busy and ((job := runner.pending()) is None or job["provider"] in (None, (row or {}).get(
+                    "provider"))):
+                raise _Wait(self._say(SWITCHING))
+            if not lock.acquire(timeout=self.engine.timings.lock_wait):
+                raise _Wait(READING, later=True)
         try:
             yield
         finally:

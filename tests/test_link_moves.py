@@ -7,6 +7,7 @@ import contextlib
 import copy
 import os
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -2356,6 +2357,45 @@ class OldKeyTests(TwoMacsTestCase):
             main.tick()
         kept = set(moves._ids("link-otk-"))
         self.assertEqual((used in kept, "a" * 32 in kept), (False, True))
+        rig.nothing_lost()
+
+
+class PendingSwitchTests(TwoMacsTestCase):
+    """§6.1 and §0A A35 point 3 (P8-7): a switch of an app that waits for its sessions holds its accounts' locks all
+    that time. Nothing of the moves waits for one of them meanwhile: not a pass (the engine's tick), not the owner's
+    Give Back."""
+
+    def test_a_lock_that_a_pending_switch_holds_is_never_waited_for(self):
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        key, runner = laptop.account(work, "codex")["id"], laptop.engine.runner
+        held, done = threading.Event(), threading.Event()
+
+        def switch():
+            with laptop.engine.scheduler.account_lock(key):
+                held.set()
+                done.wait(30)
+        thread = threading.Thread(target=switch)
+        thread.start()
+        held.wait(5)
+        try:
+            with mock.patch.object(type(runner), "busy", new_callable=mock.PropertyMock, return_value=True), \
+                    mock.patch.object(runner, "pending", return_value={"provider": "codex", "phase": "waiting_idle"}):
+                began = time.monotonic()
+                with self.assertRaises(DeckError) as caught:
+                    with laptop.link.moves._account(key):
+                        pass
+                self.assertLess(time.monotonic() - began, 0.5)
+                self.assertIn("A switch is running", str(caught.exception))
+                began = time.monotonic()
+                answer = laptop.link.moves.give_back("codex", work.identity, reason="manual")
+                self.assertLess(time.monotonic() - began, 0.5)
+                self.assertIn("A switch is running", answer["waiting"])
+        finally:
+            done.set()
+            thread.join(5)
         rig.nothing_lost()
 
 
