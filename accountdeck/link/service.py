@@ -858,8 +858,9 @@ class LinkService:
                 left = peer["removed"] is not None
                 standing = [ref for ref, gone in (peer["info"].get("claimed") or {}).items()
                             if gone is None and ref in labels]
-                for away, refs in self._put_away_for(peer["mac"], standing):
+                for away, refs in self._put_away_for(peer["mac"], standing):     # `ref`: what its Dismiss names
                     found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
+                                              ref=protocol.short_ref("mac", peer["mac"]),
                                               labels=[labels[ref] for ref in refs],
                                               **({"left": True} if left else {}), **({} if away else {"away": False})))
                 if left:
@@ -1946,16 +1947,24 @@ class LinkService:
     def _link_dismiss(self, body):
         """Puts a notice of the link away (§8.3): `claimed` on the Main Mac (each claim then counts as gone, §0A A10;
         a goodbye's claim too, on the removed Mac's row, A36 point 1), `removed` on a Mac its Main Mac removed
-        (`link_meta.left` goes), `swap` and `restored`."""
+        (`link_meta.left` goes), `swap` and `restored`. A `claimed` names its notice (§0A A41 point 5): `mac`, the ref of
+        the Mac that claimed (also one that has left), and `away`, its kind (`_put_away_for`); only those claims get
+        their time. Without `mac` every claim does, as before; for a Mac the link doesn't have, none."""
         kind, now = body.get("kind"), self.engine.clock()
         if kind not in ("swap", "restored", "removed", "claimed") or kind == "claimed" and self.role != "main":
             raise DeckError("That line stays until what it says is settled.", "invalid")
         if kind == "claimed":
+            named, away = body.get("mac"), body.get("away")
+            if named is not None and not (isinstance(named, str) and isinstance(away, bool)):
+                raise DeckError("That line stays until what it says is settled.", "invalid")
             for peer in self.store.peers(removed=True):
                 claimed = peer["info"].get("claimed") or {}
-                if any(gone is None for gone in claimed.values()):
-                    self.store.note_peer(peer["mac"], claimed={ref: now if gone is None else gone
-                                                               for ref, gone in claimed.items()})
+                standing = [ref for ref, gone in claimed.items() if gone is None]
+                if named is not None:
+                    standing = [] if protocol.short_ref("mac", peer["mac"]) != named else next(
+                        (refs for put, refs in self._put_away_for(peer["mac"], standing) if put == away), [])
+                if standing:
+                    self.store.note_peer(peer["mac"], claimed={**claimed, **dict.fromkeys(standing, now)})
         elif kind == "swap" and self.role == "linked":
             self.store.note_peer(self.store.meta("main"), swap_seen=now)
         elif kind == "restored":

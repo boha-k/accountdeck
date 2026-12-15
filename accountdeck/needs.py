@@ -838,8 +838,11 @@ def _ref_of(names, view):
 def _link_button(name, notice, view):
     """A button the notice names (SPEC §8.1), if this build knows it."""
     where, app, account = "here" if view.joined else "there", _app(notice.get("provider")), _text(notice.get("account"))
-    if name == "dismiss":
-        return _button("dismiss", "action", "link-dismiss", where, kind=notice["kind"])
+    if name == "dismiss":                   # a claim's names its notice: the Mac and the kind (SPEC §0A A41 point 5)
+        told = _dict(notice.get("args"))
+        which = {"mac": told["ref"], "away": told.get("away") is not False} if (
+            notice["kind"] == "claimed" and _text(told.get("ref"))) else {}
+        return _button("dismiss", "action", "link-dismiss", where, kind=notice["kind"], **which)
     if name == "open_macs":
         return _button("open_settings", "pane", "macs", where)
     if name == "relay_again":

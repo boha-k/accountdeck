@@ -1017,10 +1017,12 @@ def _check_link_notices(block, role, connection, r):
             r.add(f"{path}.account", "names the account to give back")
         elif kind == "restored" and args["labels"] == [] and args["signin"] == []:      # §0A A31 point 2
             r.add(f"{path}.args", "names at least one account, put away or asking for a new sign-in")
-        elif kind == "claimed" and ("left" in args or "away" in args):     # §0A A36 point 2, A38 point 4
+        elif kind == "claimed":                 # §0A A36 point 2, A38 point 4; `ref`, what its Dismiss names, A41 point 5
             for flag in ("left", "away"):
                 if flag in args:
                     r.flag(args[flag], f"{path}.args.{flag}")
+            if "ref" in args and not _is_ref(args["ref"]):
+                r.add(f"{path}.args.ref", f"must be a Mac's ref, got {args['ref']!r}")
             buttons = ("dismiss",) if args.get("left") is True else buttons     # made in a goodbye: no Mac to remove
         if r.enum(notice["level"], allowed, f"{path}.level"):
             levels.append(notice["level"])

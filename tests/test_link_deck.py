@@ -2044,7 +2044,8 @@ class ClaimTests(RigTestCase):
                 ["Laptop says it has " + label])
         self.assertEqual(self.told(main), said)
         first = {alert["id"] for alert in main.engine.store.alerts(include_dismissed=True, limit=1000)}
-        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [label]})])
+        ref = protocol.short_ref("mac", laptop.id)                     # what its Dismiss names (§0A A41 point 5)
+        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "ref": ref, "labels": [label]})])
         self.assertEqual((self.notices(laptop), self.told(laptop)), ([], ([], [])))
         rig.pass_time(protocol.DECK_GAP)
         laptop.link.send_soon()
@@ -2053,7 +2054,7 @@ class ClaimTests(RigTestCase):
         rig.pass_time(8 * self.DAY)              # no end of its own: a week later it still stands, said once
         rig.live(120)
         self.assertEqual((self.notices(main), self.told(main, first)), (
-            [("claimed", {"mac": "Laptop", "labels": [label]})], (said[0], [])))
+            [("claimed", {"mac": "Laptop", "ref": ref, "labels": [label]})], (said[0], [])))
         with self.assertRaises(DeckError) as refused:
             laptop.engine.action("link-dismiss", {"kind": "claimed"})
         self.assertEqual(refused.exception.code, "invalid")
@@ -2081,15 +2082,16 @@ class ClaimTests(RigTestCase):
         claimed = main.link.store.peer(laptop.id)["info"]["claimed"]
         main.link.store.note_peer(laptop.id, claimed={**claimed, protocol.account_ref(*spare.account): None})
         main.restart()
+        ref = protocol.short_ref("mac", laptop.id)
         unlent = "Main has no record of lending it to Laptop. If Laptop shouldn’t have it, remove Laptop in Settings › Macs."
         main.engine.bump()
-        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label]}),
-                                              ("claimed", {"mac": "Laptop", "labels": [spare_label], "away": False})])
+        self.assertEqual(self.notices(main), [
+            ("claimed", {"mac": "Laptop", "ref": ref, "labels": [work_label]}),
+            ("claimed", {"mac": "Laptop", "ref": ref, "labels": [spare_label], "away": False})])
         rig.live(alerts.HOLD + 30)
         state = main.engine.snapshot()
         texts = [one["text"] for one in state["link"]["notice"] if one["kind"] == "claimed"]
         self.assertEqual(texts[1], f"Laptop says it has {spare_label}. {unlent}")
-        ref = protocol.short_ref("mac", laptop.id)
         self.assertEqual([(item["key"], item["args"].get("away")) for item in state["needs"]["items"]
                           if item["kind"] == "claimed"], [(f"claimed:{ref}", None), (f"claimed:unlent:{ref}", False)])
         self.assertEqual([alert["message"] for alert in main.engine.store.alerts(include_dismissed=True, limit=1000)
@@ -2152,7 +2154,8 @@ class ClaimTests(RigTestCase):
         detail = "Main put its own sign-in for it away when Laptop was unlinked. To use it on Main, sign in again."
         (notice,), (item,), said = self.found(main)
         self.assertEqual((notice["args"], notice["actions"], notice["text"]), (
-            {"mac": "Laptop", "labels": [label], "left": True}, ["dismiss"], f"Laptop says it has {label}. {detail}"))
+            {"mac": "Laptop", "ref": protocol.short_ref("mac", laptop.id), "labels": [label], "left": True}, ["dismiss"],
+            f"Laptop says it has {label}. {detail}"))
         self.assertEqual((item["key"], item["args"]["left"], [button["id"] for button in item["actions"]]),
                          ("claimed:Laptop", True, ["dismiss"]))
         self.assertEqual(said, [(f"Laptop says it has {label}", detail)])
@@ -2172,6 +2175,54 @@ class ClaimTests(RigTestCase):
         self.assertIsNone(self.deck_of(rig, air, work))
         rig.live(120)
         self.assertEqual(len(self.found(main)[2]), 1)                   # and not again
+
+    def test_putting_one_claim_away_puts_only_that_one_away(self):
+        """§0A A41 point 5 (REVIEW-END-SECURITY E7): the Dismiss of a Needs-you item names its notice, the Mac and the
+        kind (`mac`, `away`), and only those claims get their time. The Laptop, gone with a goodbye, has two notices
+        (for Work this Mac put a sign-in away, for Spare none); the Air, still linked, claims Work. A request without
+        `mac` puts every claim away, as before; one that names a Mac the link doesn't have, none."""
+        rig, main, laptop, air, work = self.goodbye()
+        spare = main.add("claude_cli", "spare@example.test")
+        work_ref, spare_ref = (protocol.account_ref(*one.account) for one in (work, spare))
+        laptop_mac, air_mac = (protocol.short_ref("mac", one.id) for one in (laptop, air))
+        store = main.link.store
+        store.note_peer(laptop.id, claimed={**store.peer(laptop.id)["info"]["claimed"], spare_ref: None})
+        store.note_peer(air.id, claimed={work_ref: None})
+        back = {laptop.id: [(work.account, None, None)]}         # what this Mac put away on that Mac's word
+
+        def standing():
+            return [sorted(ref for ref, gone in store.peer(mac)["info"]["claimed"].items() if gone is None)
+                    for mac in (laptop.id, air.id)]
+
+        def press(key):
+            item, = (one for one in self.found(main)[1] if one["key"] == key)
+            button, = (one for one in item["actions"] if one["id"] == "dismiss")
+            return button["args"], main.engine.action(button["name"], button["args"])
+
+        with mock.patch.object(main.link.moves, "back_from", lambda mac: back.get(mac, []), create=True):
+            self.assertEqual((standing(), sorted(item["key"] for item in self.found(main)[1])), (
+                [sorted([work_ref, spare_ref]), [work_ref]],
+                ["claimed:Laptop", "claimed:unlent:Laptop", f"claimed:unlent:{air_mac}"]))
+            state = main.engine.snapshot()                      # the notice's `ref` is a Mac's ref
+            state["link"]["notice"][0]["args"]["ref"] = "Laptop"
+            self.assertEqual([problem.split(":")[0] for problem in contract.validate_state(state)],
+                             ["link.notice[0].args.ref"])
+            self.assertEqual(press("claimed:unlent:Laptop"),
+                             ({"kind": "claimed", "mac": laptop_mac, "away": False}, {}))
+            self.assertEqual(standing(), [[work_ref], [work_ref]])
+            self.assertIsInstance(store.peer(laptop.id)["info"]["claimed"][spare_ref], (int, float))
+            self.assertEqual(press(f"claimed:unlent:{air_mac}"), ({"kind": "claimed", "mac": air_mac, "away": False}, {}))
+            self.assertEqual(standing(), [[work_ref], []])
+            self.assertEqual(main.engine.action("link-dismiss", {"kind": "claimed", "mac": "mac_000000", "away": True}),
+                             {})
+            for wrong in ({"mac": laptop_mac, "away": "yes"}, {"mac": 7, "away": True}, {"mac": laptop_mac}):
+                with self.assertRaises(DeckError) as refused:
+                    main.engine.action("link-dismiss", {"kind": "claimed", **wrong})
+                self.assertEqual(refused.exception.code, "invalid")
+            self.assertEqual(standing(), [[work_ref], []])
+            store.note_peer(air.id, claimed={work_ref: None})
+            self.assertEqual(main.engine.action("link-dismiss", {"kind": "claimed"}), {})
+            self.assertEqual((standing(), self.found(main)[:2]), ([[], []], ([], [])))
 
     def test_a_claim_of_a_mac_the_owner_removed_shows_nothing(self):
         """§0A A36 point 3: Remove This Mac gives each claim of that Mac that stands its time as it removes it (P3's
