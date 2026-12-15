@@ -107,22 +107,23 @@
         const going = open(plan.moves, ctx).filter((move) => move.kind === 'lend' && !holds.some((held) => held.account === move.account));
         const said = (...parts) => parts.filter(Boolean).join(' ');
         // What can't come back, what that Mac had lately, and what comes back here that it may still have (SPEC §0A A41
-        // point 2). What to do at the provider names them all, once, after the last of these sentences.
+        // point 2). What to do at the provider names them all, once, after the last of these, in a paragraph of its own
+        // so that each can be found: in the red box when the box is the last (the lead, after 825dbfa).
         const told = [gone(labels(holds), labels(going), about),
           lately.length ? t(L.removeLately, { ...about, names: list(labels(lately)) }) : null,
           some(labels(back), L.removeBackOne, L.removeBack, about)];
         const last = told[2] ? 2 : told[1] ? 1 : 0;
-        const advice = ifLost([...holds, ...going, ...lately, ...back], about).join(' ');
-        const [fate, had, returns] = told.map((text, at) => (text && at === last ? said(text, advice) : text));
+        const advice = ifLost([...holds, ...going, ...lately, ...back], about).join(' ') || null;
+        const [fate, had, returns] = told.map((text, at) => (text ? [text, at === last ? advice : null] : []));
         // No app can take a shared folder away from a Mac (A41 point 4).
         const folder = ctx.mine.link.setup.carrier === 'folder' && t(L.removeFolder, about);
         return {
           view: 'remove-mac', title: t(L.removeTitle, about),
           body: [
             line(said(t(L.removeLead, about), folder)),
-            fate ? callout(fate, 'bad', 'alert') : null,
-            line(had),
-            line(returns),
+            fate.length ? callout([line(fate[0]), fate[1] && el('p', { class: 'callout__then' }, mask(fate[1]))], 'bad', 'alert') : null,
+            ...had.map(line),
+            ...returns.map(line),
             ...added(brought, about, ctx),
           ],
           actions: [safe(), risky(t(L.removeOk, about), send)],

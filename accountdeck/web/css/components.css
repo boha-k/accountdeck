@@ -1341,6 +1341,8 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 .callout > .icon { margin-top: 1px; color: var(--warn); }
 .callout--bad { background: var(--bad-bg); }
 .callout--bad > .icon { color: var(--bad); }
+/* A second thing a box says, in a paragraph of its own: the Remove sheet's advice for a lost Mac after what it holds. */
+.callout__then { margin-top: var(--space-2); }
 
 .sessions {
   display: grid;
