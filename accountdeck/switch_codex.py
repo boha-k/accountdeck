@@ -36,6 +36,14 @@ def moving(engine, account):
     return row is not None and engine.link.store.open_move("codex", row["identity"]) is not None
 
 
+def _left_live(ctx, account):
+    """The login Codex has now is one this Mac gave away or put away, and the account's row has another (`left`)."""
+    try:
+        return ctx.accounts.left(ctx.codex.current(), ctx.engine.store.account(account))
+    except DeckError:
+        return False
+
+
 def build_plan(ctx, account, purpose="switch", *, ignore_op=None):
     if purpose not in ("switch", "capture", "add", "finish-login", "cancel-login", "recover"):
         raise DeckError("That Codex action is unavailable.", "invalid")
@@ -50,7 +58,9 @@ def build_plan(ctx, account, purpose="switch", *, ignore_op=None):
     target = next((a for a in views if a["id"] == account), None) if purpose == "switch" else None
     if purpose == "switch" and (target is None or not target["switchable"]):
         raise DeckError("Choose a saved Codex account.", "not_found")
-    if target and target["active"]:
+    # Codex on the account with a login that this Mac gave away or put away, while the row has another: the switch
+    # puts the row's sign-in in, and the login Codex had is never saved (§0A A39 point 4, `AccountService.left`).
+    if target and target["active"] and not _left_live(ctx, account):
         raise DeckError("This account is already active.", "invalid")
     consumers, daemons, found = processes(ctx)
     blockers = []

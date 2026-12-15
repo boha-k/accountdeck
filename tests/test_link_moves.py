@@ -1813,8 +1813,9 @@ class RefusedStoredTests(DeliverTestCase):
     Where the Main Mac's own look at it answers, it takes the row, and the stored one is put away, not deleted; the row is
     `refused` no more. Without an answer (Codex can't be asked there), the one that came is put away, as before.
 
-    Codex's own auth.json keeps the login it has, as where a dead stored one is replaced (A39 point 4; §6.1: AccountDeck
-    leaves that file alone), so the rig is told not to count it as a login left in an app (`excused`)."""
+    Codex's own auth.json keeps the login it has until R7's switch gives Codex the row's sign-in, once no Codex runs
+    (A39 point 4 as changed at 22:30, CodexBackInTests), as where a dead stored one is replaced (A14); so the rig is told
+    not to count it as a login left in an app (`excused`)."""
 
     def refused(self, rig, main, work):
         main.use(work, "codex")
@@ -3185,6 +3186,161 @@ class OfferBackTests(EpochTestCase):
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Laptop"].tick(), then, on="Laptop",
                                             meanwhile=(False,)), 3)
+
+
+class CodexBackInTests(DeliverTestCase):
+    """§0A A39 point 4 (changed 22:30): the Main Mac's Codex is on Work, whose stored sign-in is refused (A39) or dead
+    (A14), and a new sign-in of Work comes from the Laptop and takes the row. The login Codex had is put away, and
+    Codex gets the one that came by R7's switch as soon as no Codex runs, at each pass until it has; while a Codex runs,
+    nothing changes in Codex. After the switch the rig needs no `excused`: no login that this Mac put away is left in
+    an app, and the row is `refused` no more at the next reads."""
+
+    def stored(self, rig, main, work, case):
+        if case == "refused":
+            return RefusedStoredTests.refused(self, rig, main, work)
+        main.use(work, "codex")
+        work.ended = "by its owner"
+        main.engine.store.update(main.account(work, "codex")["id"], credential_state="reauth_required")
+        rig.excused.add(work)
+        return codex.fingerprint(main.record(work, "codex"))
+
+    @staticmethod
+    def app(main):
+        return codex.fingerprint(main.live_login("codex"))
+
+    def taken(self, rig, main, laptop, work, came, stored):
+        self.assertEqual(main.move_state(came), "took")
+        away = [codex.fingerprint(one["record"]) for _name, one in main.link.moves._put_aways().get(
+            ("codex", work.identity), [])]
+        self.assertEqual((codex.fingerprint(main.record(work, "codex")) != stored, away), (True, [stored]))
+
+    def switched(self, rig, main, work, stored):
+        record = codex.fingerprint(main.record(work, "codex"))
+        self.assertEqual((self.app(main), record == stored), (record, False))   # nothing saved over it on the way
+        self.assertTrue(main.engine.accounts.gone(stored))
+        for _ in range(3):
+            rig.live(600, step=300)
+        self.assertEqual((self.app(main) == codex.fingerprint(main.record(work, "codex")),
+                          "refused" in main.account(work, "codex")["flags"]), (True, False))
+        rig.excused.discard(work)
+        rig.check()
+        rig.nothing_lost()
+
+    def test_codex_gets_the_sign_in_that_came(self):
+        for case in ("refused", "dead"):
+            with self.subTest(case=case):
+                rig, main, laptop, work = self.two_macs("codex")
+                stored = self.stored(rig, main, work, case)
+                came = self.signed_in(laptop, WORK, "codex")
+                rig.run()
+                laptop.tick()
+                rig.run()
+                self.taken(rig, main, laptop, work, came, stored)
+                main.tick()
+                self.switched(rig, main, work, stored)
+
+    def test_not_while_a_codex_runs(self):
+        for case in ("refused", "dead"):
+            with self.subTest(case=case):
+                rig, main, laptop, work = self.two_macs("codex")
+                stored = self.stored(rig, main, work, case)
+                session = main.session("codex")
+                came = self.signed_in(laptop, WORK, "codex")
+                rig.run()
+                laptop.tick()
+                rig.run()
+                self.taken(rig, main, laptop, work, came, stored)
+                for _ in range(3):
+                    main.tick()
+                self.assertEqual(self.app(main), stored)
+                session.end()
+                main.tick()
+                self.switched(rig, main, work, stored)
+
+    def test_a_crash_between_the_take_and_the_switch(self):
+        for case in ("refused", "dead"):
+            with self.subTest(case=case):
+                rig, main, laptop, work = self.two_macs("codex")
+                stored = self.stored(rig, main, work, case)
+                came = self.signed_in(laptop, WORK, "codex")
+                with main.crash(when=lambda: main.move_state(came) == "took"):
+                    rig.run()
+                    laptop.tick()
+                    rig.run()
+                self.assertEqual(self.app(main), stored)
+                main.start()
+                rig.run()
+                main.tick()
+                self.taken(rig, main, laptop, work, came, stored)
+                self.switched(rig, main, work, stored)
+
+    def test_a_login_typed_by_hand_since_stays_in_codex(self):
+        """A login the person typed into Codex since the take is theirs: it becomes Work's, and Codex keeps it."""
+        rig, main, laptop, work = self.two_macs("codex")
+        stored = self.stored(rig, main, work, "dead")
+        session = main.session("codex")
+        came = self.signed_in(laptop, WORK, "codex")
+        rig.run()
+        laptop.tick()
+        rig.run()
+        self.taken(rig, main, laptop, work, came, stored)
+        hand = main.type_login("codex", WORK)
+        session.end()
+        main.tick()
+        self.assertEqual(rig.authority.found(main.live_login("codex"))[0][0], hand)
+        rig.excused.discard(work)
+
+    def put_away(self, case, way):
+        """REVIEW-RECHECK-END N1: while a Codex runs on the Main Mac after the take, Work is put away there, by a claim
+        above the row's epoch or by a goodbye that names it `kept`. The login Codex has is one this Mac put away: it is
+        only cleared, at once, and the one that came is what is put away, not lost. (Without the change Codex's ended
+        login was saved over it, and it was lost.)"""
+        rig, main, laptop, work = self.two_macs("codex")
+        stored = self.stored(rig, main, work, case)
+        session = main.session("codex")
+        came = self.signed_in(laptop, WORK, "codex")
+        rig.run()
+        laptop.tick()
+        rig.run()
+        self.taken(rig, main, laptop, work, came, stored)
+        epoch = main.link.store.account("codex", work.identity)["epoch"] + 1
+        says = [UnexplainedHoldingTests.says("codex", work.identity, epoch, "kept" if way == "goodbye" else "held")]
+        if way == "claim":
+            main.link.moves.on_holdings(laptop.id, says)
+            main.tick()
+            rig.run()
+        else:
+            with mock.patch.object(laptop.link.moves, "holdings", return_value=says):
+                GoodbyeTests.says_goodbye(laptop)
+                rig.run()
+                main.tick()
+                rig.run()
+        away = [codex.fingerprint(one["record"]) for _name, one in main.link.moves._put_aways().get(
+            ("codex", work.identity), [])]
+        self.assertEqual((self.app(main), [place.partition(":")[0] for place in rig.where(came)["put away"]],
+                          stored in away), (None, ["Main"], True))
+        session.end()
+        main.tick()
+        self.assertIsNone(self.app(main))
+        rig.excused.discard(work)
+        rig.check()
+        rig.nothing_lost(came)      # put away here, as a claim or a kept goodbye has it where that Mac has none
+
+    def test_put_away_before_the_switch(self):
+        for case in ("refused", "dead"):
+            for way in ("claim", "goodbye"):
+                with self.subTest(case=case, way=way):
+                    self.put_away(case, way)
+
+
+class CodexBackInServiceTests(DeliverTestCase):
+    """The switch and N1's walk with the real LinkService, as the re-check tried them (REVIEW-RECHECK-END N1)."""
+    service = LinkService
+    stored, taken, switched, put_away = (CodexBackInTests.stored, CodexBackInTests.taken, CodexBackInTests.switched,
+                                         CodexBackInTests.put_away)
+    app = staticmethod(CodexBackInTests.app)
+    test_codex_gets_the_sign_in_that_came = CodexBackInTests.test_codex_gets_the_sign_in_that_came
+    test_put_away_before_the_switch = CodexBackInTests.test_put_away_before_the_switch
 
 
 class NewerReturnTests(TwoMacsTestCase):

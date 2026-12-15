@@ -363,7 +363,7 @@ class Moves:
         self._passing = False                   # a `_pass` is queued
         self._delivering = threading.RLock()    # one decision about a new sign-in at a time (`_deliver_lock`)
         self.places = True                      # a sign-in made here while linked is the link's (§6.5; placing_link)
-        self.engine.accounts.gone = lambda fp: self.store.ghost_of(CODEX, fp) is not None
+        self.engine.accounts.gone = self._gone
         self.engine.accounts.link = service     # a Codex sign-in left in a folder is the link's to place (§6.5)
 
     # ---- small things ----
@@ -1169,9 +1169,14 @@ class Moves:
 
     def _save_codex(self, key):
         """What Codex has in auth.json is the one in use, and it is about to be deleted there: so it is what is saved,
-        also when the saved one looks newer. Returns its fingerprint."""
+        also when the saved one looks newer. Not a login that this Mac put away or gave away (`AccountService.left`):
+        Codex keeps one after a take that replaced a stored one refused (§0A A39) or dead (A14), until R7's switch
+        (`_codex_back_in`). That one is only cleared in Codex, and the record is what leaves (REVIEW-RECHECK-END N1).
+        Returns the fingerprint of Codex's login."""
         adapter = self.engine.providers[CODEX]
         login = adapter.current()
+        if self.engine.accounts.left(login, self.rows.account(key)):
+            return codex.fingerprint(login)
         self.engine.accounts.capture(CODEX)
         stored = self.vault.get(key)
         if codex.fingerprint(stored) != codex.fingerprint(login):
@@ -1904,6 +1909,11 @@ class Moves:
                 self._put_away(move["id"], provider, identity, record)
                 outcome = "put_away"
             else:                               # a dead one is replaced by any other (§0A A14)
+                stored = self._record(key)
+                if not here and stored is not None and self._live_fp(CODEX) == _fingerprint(CODEX, stored):
+                    # Codex here has it: put away, it is never saved again, and R7's switch takes Codex off it once
+                    # no Codex runs (`_codex_back_in`, §0A A39 point 4)
+                    self._put_away(move["id"], provider, identity, stored)
                 self.engine.accounts.save(CODEX, record, {**codex.Codex.identity(record), "email": row["email"]},
                                           source="login", owner="v2")
             if not works and _fingerprint(provider, self._record(key)) != incoming["fingerprint"]:
@@ -2034,6 +2044,23 @@ class Moves:
                 self._go_in(row, "link")
             if self.engine.active_identity.get(provider) is not None:     # that switch, or any other login
                 self.store.set_account(provider, link["identity"], resume=False)
+
+    def _codex_back_in(self):
+        """§0A A39 point 4 (changed 22:30): Codex here is signed in to an account with a login that this Mac put away,
+        while that account's row is usable with another record: a take put the sign-in that came into the row, in
+        place of a stored one that was refused (A39) or dead (A14). As soon as no Codex runs here, Codex gets the row's
+        sign-in by R7's switch, at each pass until it has; while a Codex runs, nothing changes in Codex. Read from what
+        is there, so a crash in between changes nothing. The login Codex had is `gone` (`_gone`): it is never saved
+        again, also not as the switch's outgoing one."""
+        identity = self.engine.active_identity.get(CODEX)
+        if identity is None or not self.engine.identity_known.get(CODEX):
+            return
+        row, live = self.rows.find(CODEX, identity), self._live_fp(CODEX)
+        if row is None or is_frozen(row) or live is None or self.store.open_move(CODEX, identity) is not None:
+            return
+        away = {_fingerprint(CODEX, one["record"]) for _name, one in self._put_aways().get((CODEX, identity), ())}
+        if live in away and _fingerprint(CODEX, self._record(row["id"])) not in (None, live):
+            self._go_in(row, "link")
 
     def _go_in(self, row, kind):
         """Submits the switch to this account. False when it has to be tried again: something else runs."""
@@ -2797,6 +2824,7 @@ class Moves:
             self._try(self._resume)
             if ending:
                 self._try(self._unlinking)
+        self._try(self._codex_back_in)
         self._try(self._drop_keys)
 
     def _try(self, work, *args):
@@ -3865,6 +3893,16 @@ class Moves:
                                            **NEW_HOLDING)
             diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(row["id"]), role="linked")
             self._changed()
+
+    def _gone(self, fp):
+        """`AccountService.gone`: a Codex login that this Mac gave away, used up or put away is nobody's here, and it is
+        never saved again (§6.1), also not by a switch away from it (§0A A39 point 4). A put-away one counts while this
+        Mac is linked: on a Mac without a link, what stays put away is left alone (§0A A40 point 3)."""
+        if self.store.ghost_of(CODEX, fp) is not None:
+            return True
+        return self.store.role() != "standalone" and any(
+            _fingerprint(CODEX, one["record"]) == fp for (provider, _identity), kept in self._put_aways().items()
+            if provider == CODEX for _name, one in kept)
 
     def _gave_away(self, provider, fp):
         """This Mac gave the login away, used it up or put it away: a ghost, not a sign-in made by hand (§6.1 rule 3)."""
