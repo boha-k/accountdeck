@@ -1873,6 +1873,46 @@ class ClaimTests(RigTestCase):
         rig.live(120)
         self.assertEqual((self.notices(main), self.told(main, first)), ([], (said[0], [])))     # it doesn't come back
 
+    def test_a_claim_that_put_nothing_away_has_a_notice_of_its_own(self):
+        """§0A A38 points 1 and 4: the moves write `info.claimed` for every claim, also where this Mac had no sign-in of
+        its own to put away. The moves say which claims put one away (`back_from`, here P3's `_back_from`); the others
+        have a notice of their own, `away` false, with its own Needs-you item and alert: "Main has no record of
+        lending it to Laptop." Where the moves can't say, every claim keeps the put-away words, as before. The moves
+        don't write such a claim yet (P3's part of A38), so it is written here. Then the Main Mac restarts, while the
+        Laptop is quiet: a fresh ctl that no longer names an account would end its claim (`Moves._holders`)."""
+        rig, main, laptop, work = self.claimed()
+        laptop.stop()
+        spare = main.add("claude_cli", "spare@example.test")
+        work_label, spare_label = main.account(work)["label"], main.account(spare)["label"]
+        claimed = main.link.store.peer(laptop.id)["info"]["claimed"]
+        main.link.store.note_peer(laptop.id, claimed={**claimed, protocol.account_ref(*spare.account): None})
+        main.restart()
+        main.engine.update_settings({"quiet_hours": None})     # a start forgets that they are off (engine.py, 2.2.0 on)
+        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label, spare_label]})])
+        unlent = "Main has no record of lending it to Laptop. If Laptop shouldn’t have it, remove Laptop in Settings › Macs."
+        with mock.patch.object(main.link.moves, "back_from", main.link.moves._back_from, create=True):
+            main.engine.bump()
+            self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label]}),
+                                                  ("claimed", {"mac": "Laptop", "labels": [spare_label], "away": False})])
+            rig.live(alerts.HOLD + 30)
+            state = main.engine.snapshot()
+        texts = [one["text"] for one in state["link"]["notice"] if one["kind"] == "claimed"]
+        self.assertEqual(texts[1], f"Laptop says it has {spare_label}. {unlent}")
+        ref = protocol.short_ref("mac", laptop.id)
+        self.assertEqual([(item["key"], item["args"].get("away")) for item in state["needs"]["items"]
+                          if item["kind"] == "claimed"], [(f"claimed:{ref}", None), (f"claimed:unlent:{ref}", False)])
+        self.assertEqual([alert["message"] for alert in main.engine.store.alerts(include_dismissed=True, limit=1000)
+                          if alert["window"] == "claimed" and spare_label in alert["title"]], [unlent])
+        unlent_notice = next(one for one in state["link"]["notice"] if one["args"].get("away") is False)
+        flagged, twice = copy.deepcopy(state), copy.deepcopy(state)     # `away` is a flag; one of each kind for each Mac
+        flagged["link"]["notice"] = [{**unlent_notice, "args": {**unlent_notice["args"], "away": "no"}}]
+        twice["link"]["notice"].append(unlent_notice)
+        self.assertEqual([bool(contract.validate_state(one)) for one in (state, flagged, twice)], [False, True, True])
+        self.assertEqual((alerts._claimed("Main", "Laptop", ["A", "B"], away=False),
+                          alerts._claimed("Main", "Laptop", ["A"], away=False, left=True)), (
+            "Main has no record of lending them to Laptop. If Laptop shouldn’t have them, remove Laptop in Settings › "
+            "Macs.", "Main has no record of lending it to Laptop."))
+
     def goodbye(self):
         """(rig, Main, Laptop, Air, Work): the Laptop's last word keeps Work at an epoch that no give explains, so it
         is a claim made in a goodbye (§0A A34 point 3), played as P3's GoodbyeTests.last_word does. The Laptop has gone

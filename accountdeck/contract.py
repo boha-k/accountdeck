@@ -1017,17 +1017,20 @@ def _check_link_notices(block, role, connection, r):
             r.add(f"{path}.account", "names the account to give back")
         elif kind == "restored" and args["labels"] == [] and args["signin"] == []:      # §0A A31 point 2
             r.add(f"{path}.args", "names at least one account, put away or asking for a new sign-in")
-        elif kind == "claimed" and "left" in args:     # made in a goodbye: no Mac to remove (§0A A36 point 2)
-            r.flag(args["left"], f"{path}.args.left")
-            buttons = ("dismiss",) if args["left"] is True else buttons
+        elif kind == "claimed" and ("left" in args or "away" in args):     # §0A A36 point 2, A38 point 4
+            for flag in ("left", "away"):
+                if flag in args:
+                    r.flag(args[flag], f"{path}.args.{flag}")
+            buttons = ("dismiss",) if args.get("left") is True else buttons     # made in a goodbye: no Mac to remove
         if r.enum(notice["level"], allowed, f"{path}.level"):
             levels.append(notice["level"])
         if r.seq(notice["actions"], f"{path}.actions"):
             for position, action in enumerate(notice["actions"]):
                 r.enum(action, buttons, f"{path}.actions[{position}]")
         kinds.add(kind)
-        # One for each Mac it is about: on the Main Mac several can claim accounts, or find its sign-ins unusable.
-        mac = {"claimed": args["mac"] if kind == "claimed" else None,
+        # One for each Mac it is about: on the Main Mac several can claim accounts, or find its sign-ins unusable. Of
+        # `claimed` one of each kind: what put a sign-in here away, and what put nothing away (§0A A38 point 4).
+        mac = {"claimed": (args["mac"], args.get("away") is not False) if kind == "claimed" else None,
                "unusable": (args["from"], args["to"]) if kind == "unusable" else None}.get(kind)
         seen.append((kind, notice["provider"], notice["account"], mac))
     if len(set(map(repr, seen))) != len(seen):

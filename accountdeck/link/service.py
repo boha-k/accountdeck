@@ -520,6 +520,17 @@ class LinkService:
         block["notice"] = _one_each(self._notices(block, role, now))
         return block
 
+    def _put_away_for(self, mac, refs):
+        """[(away, refs)] of Mac `mac`'s standing claims `refs`, each group only when it has one: first those for which
+        this Mac put a sign-in of its own away, then those for which it put nothing away (§0A A38 points 1 and 4). The
+        moves say which (`back_from`, the `link-retired` records put away on that Mac's word); where they can't, every
+        claim put one away, as before A38."""
+        back = self.moves_say("back_from", None, mac) if refs else None
+        put = None if back is None else {protocol.account_ref(*who) for who, _move, _record in back}
+        groups = ((True, [ref for ref in refs if put is None or ref in put]),
+                  (False, [ref for ref in refs if put is not None and ref not in put]))
+        return [(away, group) for away, group in groups if group]
+
     def _put_away(self):
         """How many sign-ins put away when this Mac was linked come back at Unlink (U4, §6.8; `link.setup.put_away`), as
         Moves.coming_back() counts them; None until it does."""
@@ -840,14 +851,16 @@ class LinkService:
         if role == "main":
             labels = {protocol.account_ref(row["provider"], row["identity"]): row["label"]
                       for row in self.engine.store.accounts() if row["provider"] in protocol.LINK_PROVIDERS}
-            # A removed Mac's claim that has no time yet was made in its goodbye, and stands (§0A A36 point 1).
+            # A removed Mac's claim that has no time yet was made in its goodbye, and stands (§0A A36 point 1). The
+            # claims for which this Mac put nothing of its own away have a notice of their own (A38 point 4).
             for peer in self.store.peers(removed=True):
                 left = peer["removed"] is not None
-                claimed = [labels[ref] for ref, gone in (peer["info"].get("claimed") or {}).items()
-                           if gone is None and ref in labels]
-                if claimed:
+                standing = [ref for ref, gone in (peer["info"].get("claimed") or {}).items()
+                            if gone is None and ref in labels]
+                for away, refs in self._put_away_for(peer["mac"], standing):
                     found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
-                                              labels=claimed, **({"left": True} if left else {})))
+                                              labels=[labels[ref] for ref in refs],
+                                              **({"left": True} if left else {}), **({} if away else {"away": False})))
                 if left:
                     continue                            # `unusable` is a member's only
                 for app in protocol.LINK_PROVIDERS:     # sign-ins of an app from here didn't work there (§7.2)
@@ -3077,13 +3090,14 @@ CARRIER_KINDS = ("relay", "folder")
 
 
 def _one_each(notices):
-    """`link.notice` with at most one of a kind for each app and account, and of `unusable` and `claimed` one for each
-    Mac they are about (§8.1): the first of each stays, in the order given."""
+    """`link.notice` with at most one of a kind for each app and account, and of `unusable` one for each Mac they are
+    about and of `claimed` one for each Mac and kind, put away or not (§8.1, §0A A38): the first of each stays, in the
+    order given."""
     kept, seen = [], set()
     for notice in notices:
         args = notice["args"]
-        about = (args.get("from"), args.get("to")) if notice["kind"] == "unusable" else args.get("mac") if (
-            notice["kind"] == "claimed") else None
+        about = (args.get("from"), args.get("to")) if notice["kind"] == "unusable" else (
+            args.get("mac"), args.get("away") is not False) if notice["kind"] == "claimed" else None
         key = (notice["kind"], notice["provider"], notice["account"], about)
         if key not in seen:
             seen.add(key)

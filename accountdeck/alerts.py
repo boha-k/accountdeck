@@ -877,12 +877,15 @@ def _restored(labels, other, signin=(), **_):
     return _said(away, asks)
 
 
-def _claimed(main, mac, labels, left=False, **_):
-    """`left`: the claim was made in that Mac's goodbye, so there is no Mac to remove (SPEC §0A A36 point 2)."""
-    own = "sign-ins for them" if len(labels) > 1 else "sign-in for it"
+def _claimed(main, mac, labels, left=False, away=True, **_):
+    """`left`: the claim was made in that Mac's goodbye, so there is no Mac to remove (SPEC §0A A36 point 2). `away`
+    false: this Mac had no sign-in of its own to put away for it (§0A A38 point 4)."""
+    them, own = ("them", "sign-ins for them") if len(labels) > 1 else ("it", "sign-in for it")
+    if away is False:
+        unlent = f"{main} has no record of lending {them} to {mac}."
+        return unlent if left is True else f"{unlent} If {mac} shouldn’t have {them}, remove {mac} in Settings › Macs."
     if left is True:
-        return (f"{main} put its own {own} away when {mac} was unlinked. "
-                f"To use {'them' if len(labels) > 1 else 'it'} on {main}, sign in again.")
+        return f"{main} put its own {own} away when {mac} was unlinked. To use {them} on {main}, sign in again."
     return f"{main} put its own {own} away. If that’s wrong, remove {mac} in Settings › Macs."
 
 
