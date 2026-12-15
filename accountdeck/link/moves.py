@@ -1435,6 +1435,8 @@ class Moves:
                     if not removed:
                         self._changed()
                 return
+            if self._took_again(peer, offer):
+                return
             if reason is None:
                 try:
                     self._may_move(provider, identity, peer=peer, move=name)
@@ -1464,6 +1466,26 @@ class Moves:
             self.engine.bump()
         if (move["state"], move["giver"]) == ("taking", peer):
             self._take(move)
+
+    def _took_again(self, peer, offer):
+        """§0A A43 point 2: an offer of a move that the ledger item's `held` names, from the Mac that gave it. This Mac
+        took it, and the answer was lost before its folder was put back from before the take: it is answered "took"
+        again, before the epoch compare, placing nothing. "stale_epoch" would make the giver put its copy back beside
+        the one here. Where the folder has no move or no link row of it, `_from_item` writes them. Only while this Mac
+        still has the account: a usable row of it, or the app here signed in to it. Where the folder and the app have
+        both lost it, R1 answers as before, and the giver keeps its copy, which "took" would delete (reports/P3.md)."""
+        provider, identity = offer["provider"], offer["identity"]
+        ledger = self.service.keyring.load_ledger()
+        mark = ledger and ledger.held.get(protocol.account_ref(provider, identity))
+        if mark is None or mark.move != offer["id"] or mark.origin != peer:
+            return False
+        row = self.rows.find(provider, identity)
+        if (row is None or is_frozen(row) or not self.vault.path(row["id"]).exists()) and (
+                self.engine.active_identity.get(provider) != identity):
+            diagnostics.log("link.took_but_gone", lvl="warning", move=protocol.short_ref("mv", offer["id"]))
+            return False
+        self._from_item(provider, identity, mark, row=row, offer=offer)
+        return True
 
     def _too_many(self, peer):
         """§0A A34 point 4 (REVIEW-SECURITY-2 V4): more than CLOSED_A_DAY moves of Mac `peer` ended here without a take in
@@ -3874,14 +3896,21 @@ class Moves:
         after, because the item has to name it (§3.4). So none is missed: one made by hand, one whose step was cut short,
         one that `_readopt` brought back, one added under 2.3 (§0A A15). Then the merge's two rules decide. While the
         merge plan waits for the owner such a one joins the plan instead (link/merge.py), and one whose account has a
-        move open waits for its end."""
+        move open waits for its end.
+
+        Not one that the ledger item names `held` here by a move of another Mac while the folder doesn't know that take
+        (`taken_here`): for it the pass writes what step 4 of §6.11 writes, also while the plan waits (§0A A43)."""
         merge, me = self.store.meta("merge"), self.store.meta("mac")
-        if isinstance(merge, dict) and merge.get("state") in ("waiting", "ready"):
-            return
+        waits, taken = isinstance(merge, dict) and merge.get("state") in ("waiting", "ready"), self.taken_here()
         for row in self.rows.accounts():
             provider, identity = row["provider"], row["identity"]
-            if provider not in protocol.LINK_PROVIDERS or is_frozen(row) or self.store.account(
-                    provider, identity) is not None or self.store.open_move(provider, identity) is not None:
+            if provider not in protocol.LINK_PROVIDERS or is_frozen(row) or self.store.open_move(
+                    provider, identity) is not None:
+                continue
+            if (provider, identity) in taken:
+                self._from_item(provider, identity, taken[provider, identity], row=row)
+                continue
+            if waits or self.store.account(provider, identity) is not None:
                 continue
             epoch = self.store.next_epoch()
             with self._account(row["id"]):
@@ -3893,6 +3922,68 @@ class Moves:
                                            **NEW_HOLDING)
             diagnostics.log("link.adopted", provider=provider, acct=diagnostics.account_ref(row["id"]), role="linked")
             self._changed()
+
+    def taken_here(self) -> dict:
+        """{(provider, identity): the ledger item's `held` mark} of each usable row here whose account the item names
+        `held` here by a move of another Mac, while the folder doesn't know that take: no link row, or one at a lower
+        epoch. A folder put back from before the take (§0A A43): such a row is not this Mac's own, and neither the pass
+        (`_adopt_rows`) nor the merge plan (`merge._plan`) makes it `adopted` (points 1 and 4); the pass writes what the
+        item says (`_from_item`)."""
+        ledger = self.service.keyring.load_ledger()
+        if ledger is None:
+            return {}
+        me, links = self.store.meta("mac"), {(one["provider"], one["identity"]): one for one in self.store.accounts()}
+        found = {}
+        for row in self.rows.accounts():
+            who = row["provider"], row["identity"]
+            if who[0] not in protocol.LINK_PROVIDERS or is_frozen(row):
+                continue
+            mark = ledger.held.get(protocol.account_ref(*who))
+            if mark is not None and mark.move is not None and mark.origin not in (None, me) and (
+                    who not in links or links[who]["epoch"] < mark.epoch):
+                found[who] = mark
+        return found
+
+    def _from_item(self, provider, identity, mark, *, row=None, offer=None):
+        """What step 4 of §6.11 writes for an account whose record was in the folder (`Restore._link_rows`, `_took`),
+        for one that the ledger item names `held` here by move `mark.move` of another Mac while the folder doesn't know
+        that take (§0A A43): the move, closed `took`, where it is missing; for a usable row with its record, whose link
+        row is missing or lower, the epoch beside its sign-in first, then the link row as the mark has it (this Mac,
+        the mark's status and epoch). The mark stays as it is. `offer`: the giver's offer of that move, which says what
+        the move was (point 2); else it was a lend (point 1 is a Linked Mac's). Nothing while another move of the
+        account is open: it ends first."""
+        me, main = self.store.meta("mac"), self.store.role() == "main"
+        key = row["id"] if row is not None else None
+        with self._account(key) if key else nullcontext():
+            if self.store.open_move(provider, identity) is not None:
+                return
+            link = self.store.account(provider, identity)
+            if key is not None:
+                row = self.rows.account(key)
+                if row is None or is_frozen(row) or not self.vault.path(key).exists() or (
+                        link is not None and link["epoch"] >= mark.epoch):
+                    key = None                  # the move alone: no usable row, or the folder knows the take
+            missing, said = self.store.move(mark.move) is None, offer or {}
+            if not missing and key is None:
+                return
+            if key is not None:
+                self.set_epoch(row, mark.epoch)
+            with self._step():
+                if missing:
+                    self.store.add_move(mark.move, kind=said.get("kind", "lend"), provider=provider, identity=identity,
+                                        giver=mark.origin, receiver=me, epoch=mark.epoch, side="receiver",
+                                        state="taking", main_id=said.get("main_id") or (link or {}).get("main_id"),
+                                        fingerprint=said.get("fingerprint"), otk=said.get("otk"),
+                                        swap_for=said.get("swap_for"))
+                    self.store.set_move(mark.move, "took")
+                if key is not None:
+                    self.store.set_account(provider, identity, holder=me, epoch=mark.epoch,
+                                           status=mark.status if mark.status in protocol.ACCOUNT_STATUSES else "held",
+                                           main_id=(link or {}).get("main_id") or said.get("main_id") or (
+                                               key if main else None), **NEW_HOLDING)
+        diagnostics.log("link.took_from_item", provider=provider, move=protocol.short_ref("mv", mark.move),
+                        acct=key and diagnostics.account_ref(key), offer=offer is not None)
+        self._changed()
 
     def _gone(self, fp):
         """`AccountService.gone`: a Codex login that this Mac gave away, used up or put away is nobody's here, and it is

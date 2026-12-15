@@ -114,16 +114,18 @@ def _plan(service, merge):
     None for one made here by hand before the first confirm that has no link row yet. One the owner confirmed stays the
     plan's while a move of it is open, whatever its link row says meanwhile: a restore writes that row from the ledger
     item, naming the receiver of a give it offers again (§6.11 step 4), and the plan waits for the answer (REVIEW-CODE-2
-    R2-3). Empty once the plan is done."""
+    R2-3). Empty once the plan is done. Never one that the ledger item names `held` here by a move of another Mac while
+    the folder doesn't know that take (`Moves.taken_here`): the item decides it, not the plan (§0A A43 point 4)."""
     store = service.store
     if not isinstance(merge, dict) or merge.get("state") == "done":
         return []
     me, outcomes, asked = store.meta("mac"), merge.get("outcomes") or {}, _asked(merge)
-    links = {(one["provider"], one["identity"]): one for one in store.accounts()}
+    links, taken = {(one["provider"], one["identity"]): one for one in store.accounts()}, service.moves_say(
+        "taken_here", {})
     found = []
     for row in service.engine.store.accounts():
         who = row["provider"], row["identity"]
-        if row["provider"] not in protocol.LINK_PROVIDERS or came_along(row):
+        if row["provider"] not in protocol.LINK_PROVIDERS or came_along(row) or who in taken:
             continue
         link = links.get(who)
         if link is None:

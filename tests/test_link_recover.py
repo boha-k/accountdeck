@@ -1079,5 +1079,124 @@ class OwnRestoreTests(RestoreTestCase):
                     settle(rig)
 
 
+
+class TookFromTheItemTests(RestoreTestCase):
+    """§0A A43: a Mac that took a sign-in has its whole data folder put back from before the take, while its app is
+    still signed in to that account, and the giver's answer was lost. The folder names nothing of the take; the ledger
+    item names it `held` here by that move. The item wins: the row is not this Mac's own (`adopted`), and the giver's
+    offer, made again, is answered "took" again. Before, the giver heard `stale_epoch` and put its copy back: two Macs
+    had the Codex sign-in, and the Main Mac's Claude Code login was used up (reports/P3.md 61)."""
+
+    def taken(self, provider):
+        """The walk up to the put-backs: (rig, Main, Laptop, Work, the lend, its epoch on the Laptop)."""
+        rig, main, laptop, work = self.two_macs(provider)
+        before = laptop.copy()
+        move = rig.lend(work, laptop)["move"]
+        mid = main.copy()
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live(provider), work.identity)
+        epoch = laptop.link.store.account(provider, work.identity)["epoch"]
+        self.put_back(laptop, before)
+        self.put_back(main, mid)
+        return rig, main, laptop, work, move, epoch
+
+    def holds(self, laptop, work, move, epoch):
+        link = laptop.link.store.account(work.provider, work.identity)
+        self.assertEqual(((link or {}).get("status"), (link or {}).get("holder") == laptop.id,
+                          (link or {}).get("epoch"), laptop.link.store.move(move)["state"]),
+                         ("held", True, epoch, "took"))
+
+    def test_a_lend_whose_answer_was_lost(self):
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move, epoch = self.taken(provider)
+                rig.live(protocol.HEARTBEAT + 60, step=60)
+                self.holds(laptop, work, move, epoch)
+                self.assertEqual((main.link.store.move(move)["state"], rig.where(work)["on"]), ("took", ["Laptop"]))
+                rig.check()
+                rig.nothing_lost()
+
+    def test_the_pass_writes_what_the_item_says(self):
+        """Point 1, before the Main Mac offers it again, and while a merge plan waits (point 4): the plan doesn't list
+        the row that the app's login was saved into, also before the pass has seen it, and the pass writes the link row
+        and the move as the item has them; the mark stays."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move, epoch = self.taken(provider)
+                main.stop()
+                laptop.link.store.set_meta(merge={"state": "waiting"})
+                with mock.patch.object(Moves, "_adopt_rows", lambda moves: None):
+                    laptop.tick()
+                    self.assertEqual((laptop.account(work, provider)["owner"], laptop.link.store.account(
+                        provider, work.identity), merge._plan(laptop.link, laptop.link.store.meta("merge"))),
+                                     ("v2", None, []))
+                laptop.tick()
+                self.assertNotIn(work.identity, [one["identity"] for one in laptop.link.store.accounts()
+                                                 if one["status"] == "adopted"])
+                self.holds(laptop, work, move, epoch)
+                mark = laptop.link.keyring.load_ledger().held[protocol.account_ref(provider, work.identity)]
+                self.assertEqual((mark.move, mark.origin, mark.epoch), (move, main.id, epoch))
+                laptop.link.store.set_meta(merge=None)
+                main.start()
+                rig.live(protocol.HEARTBEAT + 60, step=60)
+                self.assertEqual(main.link.store.move(move)["state"], "took")
+                rig.nothing_lost()
+
+    def test_answered_from_the_item_before_the_pass(self):
+        """Point 2: the offer comes again before this Mac's pass has seen the row: R1 answers "took" from the item, and
+        writes the move; the pass then writes the link row."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move, epoch = self.taken(provider)
+                with mock.patch.object(Moves, "_adopt_rows", lambda moves: None):
+                    rig.live(protocol.HEARTBEAT + 60, step=60)
+                    self.assertEqual((laptop.link.store.move(move)["state"], main.link.store.move(move)["state"]),
+                                     ("took", "took"))
+                laptop.tick()
+                self.holds(laptop, work, move, epoch)
+                rig.check()
+                rig.nothing_lost()
+
+    def test_a_return_whose_answer_was_lost(self):
+        """Point 3, the Main Mac as the one that took: it takes a return, and its terminals switch to the account; its
+        whole data folder is put back from before the take, and the Laptop from before it heard the answer, so it offers
+        the return again. The Main Mac answers "took": by the restore's step 4, which brings the move back from the item
+        where the folder has the account's row, else by R1 (point 2). Its login comes back into the row from the
+        terminals (`mirror`). (Codex: reports/P3.md, A43.)"""
+        rig, main, laptop, work = self.two_macs("claude_cli")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        move = rig.give_back(work)["move"]
+        mid, before = laptop.copy(), main.copy()
+        rig.run()
+        main.use(work, "claude_cli")
+        self.put_back(main, before)
+        self.put_back(laptop, mid, "whole")
+        rig.live(protocol.HEARTBEAT + 60, step=60)
+        self.assertEqual((laptop.link.store.move(move)["state"], main.link.store.move(move)["state"],
+                          rig.where(work)["on"]), ("took", "took", ["Main"]))
+        rig.check()
+        rig.nothing_lost()
+
+    def test_not_where_the_sign_in_is_gone_here_too(self):
+        """Where the app here is on another account by then, the folder put back lost the sign-in here: the offer is
+        not answered "took", which would delete the Main Mac's copy in its `link-out`, the only one left. It comes back
+        there instead. Codex: a Claude Code `link-out` is in the keychain, so the Main Mac's folder put back from before
+        the answer doesn't bring it back, and nothing is left to keep."""
+        rig, main, laptop, work = self.two_macs("codex")
+        before = laptop.copy()
+        move = rig.lend(work, laptop)["move"]
+        mid = main.copy()
+        rig.run()
+        laptop.type_login("codex", OTHER)
+        self.put_back(laptop, before)
+        self.put_back(main, mid)
+        rig.live(protocol.HEARTBEAT + 60, step=60)
+        self.assertEqual(main.link.store.move(move)["state"], "returned")
+        rig.nothing_lost()
+
+
 if __name__ == "__main__":
     unittest.main()
