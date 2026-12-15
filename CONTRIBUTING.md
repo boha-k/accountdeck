@@ -48,9 +48,9 @@ reports that part as skipped (CI runs both). It also checks that older releases 
 used (see below) when their builds are at hand; 2.0.0 and 2.1.0 were released before this repository's history
 begins, so in a clone of it check.sh checks the available public releases and skips those two old builds.
 Without arguments check.sh runs each test file in a process of its own, as many at once as the Mac has cores (at
-most 6), so the tests take about as long as the slowest file (`test_link_moves`, 10 to 15 minutes), and a test
-must use no fixed port and no fixed path outside its own `TMPDIR`. Extra arguments go to `unittest`, which then
-runs the tests in one process, for example `bash tools/check.sh -k test_vault`.
+most 6), so the tests take about as long as the slowest file (`test_link_scenarios`; 6 to 10 minutes, longer while
+the Mac is busy), and a test must use no fixed port and no fixed path outside its own `TMPDIR`. Extra arguments
+go to `unittest`, which then runs the tests in one process, for example `bash tools/check.sh -k test_vault`.
 
 Before a release, and after a change in `accountdeck/link/moves.py`, also run
 `ACCOUNTDECK_RIG_EVERY=1 ACCOUNTDECK_RIG_WALKS=50 bash tools/check.sh`. By default the tests that crash a Mac at

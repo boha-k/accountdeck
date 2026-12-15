@@ -55,23 +55,23 @@ you can afford to sign in to again.
 - **Keychain:** note the access-dialog wording for `AccountDeck2 vault`, `Claude Safe Storage`,
   `Claude Code-credentials` and `gemini` (`agy`'s item) (metadata only; never copy values).
 - **Claude Desktop:** switch while idle and with disposable work: SIGTERM quit, relaunch, two-way account
-  verification, shared settings/MCP definitions intact. Cancel while waiting. In the dashboard's
-  **Claude Desktop accounts**: **Save Current Account** saves the signed-in account; **Add Desktop Account**
-  through to the end (Claude reopens on its sign-in screen, sign in with another account, **Save Account**)
-  and once with **Cancel Sign-In** (the previous sign-in comes back); switch both ways between two saved
-  accounts with **Switch**; **Sign In Again** on an account whose sign-in Claude no longer accepts.
+  verification, shared settings/MCP definitions intact. Cancel while waiting. In the dashboard, with Claude
+  Desktop picked: **Save** keeps the account it is signed in to; **Add an Account…** through to the end (Claude
+  reopens on its sign-in screen, sign in with another account, **Save Account**) and once with **Stop…** (the
+  previous sign-in comes back); switch both ways between two saved accounts with **Switch**; **Sign In Again…**
+  on an account whose sign-in Claude no longer accepts.
 - **Claude Code terminals:** enroll an account (saved only after its terminal closes); switch with a
   terminal open and check `/status` after its next message; VS Code extension follows; MCP OAuth and
   plugin logins survive both directions. Lower the threshold temporarily to watch an automatic switch,
   its reason and the 10-minute Undo.
-- **Codex:** consumer detection (terminal, ChatGPT.app), file-backed store check, two-way switch, **Add
-  Codex Account** in the isolated folder. An account whose refresh token was refused shows **Sign In Again**;
-  re-add it with **Add Codex Account**.
+- **Codex:** consumer detection (terminal, ChatGPT.app), file-backed store check, two-way switch, **Add an
+  Account…** in the isolated folder. An account whose refresh token was refused shows **Signed out** and **Sign In
+  Again…**: use that, and once sign in there as another account, which the sheet then says.
 - **Antigravity** (personal Google accounts you can sign in to again):
   `security find-generic-password -s gemini -a antigravity` (never with `-w` or `-g`) shows the item
   without asking, and its modification date moves about hourly while `agy` runs. Read the note about
-  Google's terms, then **Save Current Account**; **Add Antigravity Account** through to the end (the
-  Terminal window shows `agy`'s Google sign-in) and once with **Cancel** while the sign-in window is open:
+  Google's terms, then **Save**; **Add an Account…** through to the end (the Terminal window shows `agy`'s
+  Google sign-in) and once with **Stop…** while the sign-in window is open:
   the earlier sign-in comes back only after the window is closed and no `agy` runs. **Switch** both ways. Most
   important: after a switch, `agy` starts as the target account with no Keychain prompt, so the item
   AccountDeck rewrote stays readable by `agy`. Then `agy` keeps saving its renewals into that item (the
@@ -80,8 +80,8 @@ you can afford to sign in to again.
   later. A switch started with `agy` running waits and leaves it running, and finishes after you quit
   `agy`. **Refresh Usage** matches `/usage` in `agy`, with no self-update during the read;
   `logs/agy-usage.log` is readable only by you; a read that hangs is asked to end after 60 seconds and stopped 5 seconds later; an account whose
-  sign-in Google refused shows **Sign-in needed**. Opening AccountDeck or acting on Antigravity checks
-  the installed `agy` version; **Health** shows the remembered version after its next report, or says
+  sign-in Google refused shows **Signed out**. Opening AccountDeck or acting on Antigravity checks
+  the installed `agy` version; **More › Diagnostics** shows the remembered version after its next report, or says
   it is not checked yet. An `agy` started through a link counts as running too (T3 Code's agent,
   `agy_acp_server.par`, does not).
   The only file stores looked for are `~/.gemini/antigravity-cli/antigravity-oauth-token` and
@@ -89,7 +89,7 @@ you can afford to sign in to again.
   a switch changes its account too (Google describes a shared sign-in; AccountDeck's plan says "may").
 - **Limit resets** (an account that holds one, and that you mean to use it on): the count and the use-by
   date match Codex's `/usage` or claude.ai → Settings → Usage for the same account. For Claude, read what
-  Anthropic answers to AccountDeck: **Health** names how many accounts answered that they are eligible and
+  Anthropic answers to AccountDeck: **More › Diagnostics** names how many accounts answered that they are eligible and
   the reasons the others gave; an account answered "claude.ai only" offers no use. Open the sheet and choose
   **Keep It**: nothing is sent (no `resets.use` line in the log). Then one real use on an account that
   needs it, through to the report: the count goes down and the next reading shows the limits refilled. A
@@ -104,23 +104,23 @@ you can afford to sign in to again.
   saved account still there, and `update-backups/` holds a snapshot readable only by you (folder 0700).
   `get.sh --check` exits 0 afterwards.
 - **Update prompt** (once a release newer than the installed one is published): within 5 minutes, or at once
-  when you open the menu bar menu or the dashboard (or choose **Check Now** in Settings → About), the dashboard
+  when you open the menu bar menu or the dashboard (or choose **Check Now** in Settings › About), the dashboard
   shows "AccountDeck X is available. You have Y.", the menu bar menu shows **Update to X…**, and one
   notification arrives (it waits for the end of quiet hours). **What's New** opens that release's page in the
   browser; **Skip This Version** hides it until a later version or **Check Now**. **Update…** with no switch
   running: the confirmation, then a Terminal window running `get.sh --version X` that ends with "All N saved
   accounts are still here" (or "The saved account is still here"; on a linked Mac whose sign-in went to another
   Mac meanwhile, followed by "(1 more, whose sign-in is on another Mac, is no longer listed here)"), and the new
-  version in the dashboard footer once you open it again. With **Check for updates automatically** off, the log
+  version in Settings › About once you open it again. With **Check for updates automatically** off, the log
   gets no `update.checked` or `update.check_failed` line. While nothing changes, a running copy adds no
   `update.` line to the log.
-- **After an update:** `run.py --doctor` exits 0 and the dashboard footer names the installed build; every
+- **After an update:** `run.py --doctor` exits 0 and Settings › About names the installed build; every
   terminal account reads **Ultra**, **Max** or **Pro** as on claude.ai; an Ultra account without a 5-hour
   limit shows none; nothing shows a codename such as "Iguana necktie".
 - **Limit errors:** with a disposable account near its limit, let a terminal session hit it: the terminals
   move within seconds, the switch alert says how fast, and the stopped session is listed until you type
   "continue" in it.
-- **Sign-ins due:** a login ending within a week is listed with **Sign In Again**; signing in on the
+- **Sign-ins that end:** a login ending within a week is in **Needs you** with **Renew…**; signing in on the
   account the terminals use reaches them within seconds (check `/status` after the next message).
 
 ## Live checks with two Macs
