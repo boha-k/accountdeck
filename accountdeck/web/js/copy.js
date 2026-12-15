@@ -316,6 +316,9 @@
       togetherOnly: 'Together',
       totalHelp: 'The totals count the {n} accounts auto-switch may use.',
       noSwitching: '{main} can’t be reached, so nothing can move here until it’s back.',
+      noSwitchingOld: '{main} can’t be reached, so nothing can move here until it’s back. Its numbers are {age} old.',
+      copiedOff: 'The sign-ins copied from {mac} are off here.',
+      copiedOffSome: 'The copied sign-ins are off here.',
       waitsSwitch: 'Switching waits for the {app} switch to finish.',
       waitsAction: 'Switching waits for the current action to finish.',
       updateFirst: 'Update AccountDeck on {mac} first. Until then nothing can move here.',
@@ -954,6 +957,8 @@
       waitsAction: 'Switching waits for the current action to finish',
       updateFirst: 'Update AccountDeck on {mac} first',
       updateFirstLong: 'Update AccountDeck on {mac} first. Until then nothing can move here.',
+      // A reason that covers the list, once in the header (DESIGN §0 point 28): the window's list.copiedOff.
+      copiedOff: 'The sign-ins copied from {mac} are off here', copiedOffSome: 'The copied sign-ins are off here',
       addedOn: 'added on {mac}', addedOnSome: 'added on another Mac',
       onHold: 'on hold', notSaved: 'not saved',
       // E4: the menu's words besides the mock's (P9 contract §9, DESIGN §6.3).

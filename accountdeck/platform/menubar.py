@@ -129,6 +129,8 @@ WORDS = {
     "bar.waitsAction": "Switching waits for the current action to finish",
     "bar.updateFirst": "Update AccountDeck on {mac} first",
     "bar.updateFirstLong": "Update AccountDeck on {mac} first. Until then nothing can move here.",
+    "bar.copiedOff": "The sign-ins copied from {mac} are off here",
+    "bar.copiedOffSome": "The copied sign-ins are off here",
     "bar.addedOn": "added on {mac}",
     "bar.addedOnSome": "added on another Mac",
     "bar.onHold": "on hold",
@@ -973,6 +975,27 @@ def _why_off(account, state, borrowing):
     return None
 
 
+def _covering(state, provider, rows, borrowing):
+    """A reason that covers the list: said once, in the header, and on no line (DESIGN §0 point 28), found as the
+    window's `covering` (accounts.js) finds it. On a Linked Mac's own list of an app the Main Mac lends, the Main Mac's
+    stop for the app (`link.lend[app].why`, with no pick) when every account it blocks has it; on any other, the copy
+    that accounts came with. Only where it covers a line besides the one in use: (header, covers(account)), or None."""
+    if borrowing:
+        lend = (_link(state).get("lend") or {}).get(provider) or {}
+        why, blocked = lend.get("why"), [a for a in rows if a.get("lend_block")]
+        if lend.get("pick") or not why or not blocked or any(a["lend_block"] != why for a in blocked):
+            return None
+        found = _plain(why), lambda account: account.get("lend_block") == why
+    else:
+        notice = _link(state).get("notice") or ()
+        copied = next((n for n in (notice if isinstance(notice, list) else [notice])
+                       if isinstance(n, dict) and n.get("kind") == "copied"), None)
+        mac = ((copied or {}).get("args") or {}).get("mac")
+        found = (t("bar.copiedOff", mac=mac) if mac else WORDS["bar.copiedOffSome"],
+                 lambda account: bool(account.get("place_text")) and not account.get("place"))
+    return found if any(not a.get("active") and found[1](a) for a in rows) else None
+
+
 def _entries(section, state, provider, rows, active, now, targets) -> list:
     """The app's submenu: its header, every account with the one in use checked, and on a Linked Mac's own section
     Give Back and Keep It Here for the one in use there. The menu follows the window (DESIGN §0 point 24): a line is
@@ -992,6 +1015,7 @@ def _entries(section, state, provider, rows, active, now, targets) -> list:
         whole = (None if borrowing else busy) or (
             t("bar.updateFirst", mac=behind) if behind and (borrowing or not remote_ok) else None) or (
             None if remote_ok else _plain(connection.get("text")) or None)
+        covers = None if whole else _covering(state, provider, rows, borrowing)
         next_up = _next_up(view)
         lines = []
         for account in rows:
@@ -1009,13 +1033,14 @@ def _entries(section, state, provider, rows, active, now, targets) -> list:
                                       else None, name=section.name if section.linked else None)
             else:
                 command = 0
-            lines.append((account, command, None if command or whole else _why_off(account, state, borrowing)))
+            lines.append((account, command, None if command or whole or (covers and covers[1](account))
+                          else _why_off(account, state, borrowing)))
         off = [why for account, command, why in lines if not account.get("active") and not command]
         others = [one for one in lines if not one[0].get("active")]
         # A Linked Mac's own lines that are all off for the same reason of the Main Mac's: said once.
-        if not whole and borrowing and others and len(off) == len(others) and off[0] and len(set(off)) == 1:
+        if not whole and not covers and borrowing and others and len(off) == len(others) and off[0] and len(set(off)) == 1:
             whole, lines = off[0], [(account, command, None) for account, command, _ in lines]
-        header = whole or (t("bar.switchToOn", mac=section.name, what=_what(provider)) if section.linked else
+        header = whole or (covers and covers[0]) or (t("bar.switchToOn", mac=section.name, what=_what(provider)) if section.linked else
                            t("bar.switchTo", what=_what(provider)))
         entries = [MenuItem(header, header=True, enabled=False)]
         for account, command, why in lines:

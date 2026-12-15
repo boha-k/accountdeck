@@ -211,6 +211,23 @@ class WhatTheMenuSays(unittest.TestCase):
         _menu, _engine, _bar, items, _targets = bar_on("link-added")
         self.assertIn("Lambda · added on MacBook Pro", [text for text, _ in lines(items)])
 
+    def test_a_reason_that_covers_the_list_is_said_once(self):
+        # As the window says it over the list (DESIGN §0 point 28): in the header and on no line, which keeps only what
+        # sets it apart. A copy that only the account in use came with covers nothing.
+        def submenu(scenario, line):
+            _menu, _engine, _bar, items, _targets = bar_on(scenario)
+            return [item.text for item in next(item for text, item in lines(items) if text.startswith(line)).submenu]
+
+        said = submenu("link-restored", "Claude Code: Gamma")             # This Mac's; the Main Mac's has Alpha in use
+        self.assertEqual(said[0], "Claude Code sign-ins from Mac Studio didn’t work on this Mac")
+        self.assertEqual([text for text in said[1:] if "didn’t work" in text], [])
+        self.assertIn("Alpha · in use on Mac Studio", said)
+        self.assertIn("Zeta · signed out", said)
+        said = submenu("link-copied", "Claude Code:")
+        self.assertEqual(said[0], "The sign-ins copied from MacBook Pro are off here")
+        self.assertEqual([text for text in said[1:] if "copied" in text], [])
+        self.assertEqual(submenu("link-copied", "Codex:")[0], "Switch Codex To")
+
     def test_a_mac_that_cant_be_reached_is_not_counted(self):
         """The dot and the tooltip count as the window does (DESIGN §0 point 26): a Mac that can't be reached has no number
         there, in the picker or in the line under its name, so neither what it last said nor that it can't be reached is

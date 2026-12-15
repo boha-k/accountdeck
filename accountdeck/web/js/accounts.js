@@ -80,13 +80,37 @@
     const R = AD.copy.row;
     if (toAccept(account, ctx)) return { text: addedOn(account, ctx) };                  // E4 (A18)
     if (account.active || account.saved === false || account.switchable || account.health === 'on_hold' || AD.model.signedOut(account, ctx)) return null;
-    if (borrowed(account, ctx)) return account.lend_block && !ctx.linkDown ? { text: account.lend_block } : null;
-    if (account.place_text && !account.place) return { text: account.place_text };       // it came here with a copied Mac
+    const covers = covering(ctx);
+    if (borrowed(account, ctx)) return account.lend_block && !ctx.linkDown && !(covers && covers.rows(account)) ? { text: account.lend_block } : null;
+    if (account.place_text && !account.place) return covers && covers.rows(account) ? null : { text: account.place_text };       // it came here with a copied Mac
     if (account.owner === 'on_pc') return { text: R.onPC };
     if (LENT.has(account.place)) return null;                         // place_text says it
     if (account.owner === 'moved') return { text: R.moved };
     if (importing(account, ctx)) return { text: R.importing };
     return { text: account.provider === 'antigravity' ? R.missing : R.incomplete, signIn: true };
+  }
+
+  /** The reason that holds for every account of the list it can hold for: said once, over the list, and on no row (DESIGN
+   * §0 point 28). On a Linked Mac's own view, what stops the whole app here: the server's `link.lend[app].why`, which every
+   * account's `lend_block` then repeats (its sign-ins didn't work on this Mac; this Mac's accounts are to be reviewed
+   * first). While the Main Mac can't be reached or a Mac must update, the line over the list says that (rows.js `note`).
+   * On a Mac whose data was copied: the accounts that came with the copy. {text, rows(account): it is that account's
+   * reason}, or null when it covers no row besides the one in use. A row keeps a note only for what sets it apart. The
+   * menu finds it the same way (menubar.py `_covering`). */
+  function covering(ctx) {
+    const all = AD.model.accounts(ctx.app, ctx.state);
+    let found;
+    if (ctx.own && AD.model.SHARED.has(ctx.app)) {
+      const lend = ((ctx.mine.link || {}).lend || {})[ctx.app] || {};
+      const blocked = all.filter((one) => one.lend_block);
+      if (lend.pick || !lend.why || !blocked.length || blocked.some((one) => one.lend_block !== lend.why)) return null;
+      found = { text: lend.why, rows: (account) => account.lend_block === lend.why };
+    } else {
+      const copied = [].concat((ctx.mine.link || {}).notice || []).find((one) => one && one.kind === 'copied');
+      const mac = copied && copied.args && copied.args.mac;
+      found = { text: mac ? t(AD.copy.list.copiedOff, { mac }) : AD.copy.list.copiedOffSome, rows: (account) => !!account.place_text && !account.place };
+    }
+    return all.some((one) => !one.active && found.rows(one)) ? found : null;
   }
 
   // E4: an account another Mac added waits for the owner at the Main Mac (SPEC §0A A18 point 1); the Mac that brought it
@@ -237,5 +261,5 @@
       { kind: 'icon', icon: 'ellipsis', haspopup: 'menu', label: t(AD.copy.row.moreFor, { label: label(account) }) });
   }
 
-  AD.accounts = { label, when, day, timing, spoken, borrowed, onlyThere, obstacle, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
+  AD.accounts = { label, when, day, timing, spoken, borrowed, onlyThere, obstacle, covering, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
 })();

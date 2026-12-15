@@ -82,10 +82,15 @@
     const L = AD.copy.list;
     const label = inUse ? AD.accounts.label(inUse) : '';
     if (!others.length) return inUse && !ctx.readOnly ? { text: t(L.noMoreLead, { label }) } : null;      // read-only adds none
+    // A reason that covers the list stands here once, and on no row (DESIGN §0 point 28).
+    const covers = AD.accounts.covering(ctx);
     if (ctx.own && AD.model.SHARED.has(ctx.app)) {
-      if (!ctx.linkDown) return null;
-      return { text: ctx.behind ? t(L.updateFirst, { mac: ctx.behind.name }) : t(L.noSwitching, { main: ctx.main }), tone: 'warn' };
+      if (!ctx.linkDown) return covers ? { text: covers.text, tone: 'warn' } : null;
+      if (ctx.behind) return { text: t(L.updateFirst, { mac: ctx.behind.name }), tone: 'warn' };
+      const age = mainAge(ctx);                      // all of the Main Mac's readings are old: said here, not on each row
+      return { text: age ? t(L.noSwitchingOld, { main: ctx.main, age }) : t(L.noSwitching, { main: ctx.main }), tone: 'warn' };
     }
+    if (covers) return { text: covers.text, tone: 'warn' };
     if (ctx.running && !ctx.off) return { text: waits(ctx.running) };
     if (ctx.old) return ctx.heard ? { text: t(L.asOf, { clock: AD.clock(ctx.heard) }) } : null;
     if (!pool) return null;
@@ -155,14 +160,27 @@
   }
 
   // How old its reading is: always for Antigravity, which is read only on request; for the others when it is over an hour
-  // old and older than the rest. When all of them are old, the item in Needs you says it once.
+  // old and older than the others that came from the same Mac (DESIGN §0 point 28). In a Linked Mac's own view the Main
+  // Mac's accounts were read there, the one it has here, here. When all of them are old, the item in Needs you says it
+  // once; when all of the Main Mac's are, the line over the list.
   function staleness(account, ctx) {
     const now = ctx.now / 1000;
     const read = account.provider === AGY ? (account.usage || {}).at : account.last_good_at;
     if (!read) return null;
     if (account.provider === AGY) return t(AD.copy.row.read, { age: `${AD.age(now - read)} ago` });
-    const newest = Math.max(...AD.model.accounts(account.provider, ctx.state).map((one) => one.last_good_at || 0));
+    const there = readThere(account, ctx);
+    const newest = Math.max(...AD.model.accounts(account.provider, ctx.state).filter((one) => readThere(one, ctx) === there).map((one) => one.last_good_at || 0));
     return now - read > HOUR && newest - read > HOUR && !AD.model.signedOut(account, ctx) ? t(AD.copy.row.stale, { age: AD.age(now - read) }) : null;
+  }
+
+  const readThere = (account, ctx) => AD.accounts.borrowed(account, ctx) && account.place !== 'here';
+
+  /** How old the newest reading of the Main Mac's accounts of this app is, in words ("2 h"), when it is over an hour;
+   * else null. */
+  function mainAge(ctx) {
+    const now = ctx.now / 1000;
+    const newest = Math.max(0, ...AD.model.accounts(ctx.app, ctx.state).filter((one) => readThere(one, ctx)).map((one) => one.last_good_at || 0));
+    return newest && now - newest > HOUR ? AD.age(now - newest) : null;
   }
 
   function cell(limit, binds, silent, ctx) {
