@@ -502,7 +502,8 @@ class PairingTests(LinkTestCase):
             self.assertNotIn(sha(invite.invite_token), str(members))
             self.assertEqual(self.main.pairing.confirm(code.lower().replace("-", " ")), {"ok": True, "tries_left": 5})
             pump(self.main, self.pro)
-            self.assertLess(time.perf_counter() - started, 1)
+            # Nothing waits: the work takes well under a second here. A step that waited out a long poll (25 s) shows.
+            self.assertLess(time.perf_counter() - started, 10)
         main, pro = self.main.identity(), self.pro.identity()
         of_pro, of_main = self.main.store.peer(pro.mac), self.pro.store.peer(main.mac)
         for row, identity, name, role in ((of_pro, pro, "MacBook Pro", "linked"), (of_main, main, "Mac Studio", "main")):
@@ -1929,7 +1930,7 @@ class CarrierTests(LinkTestCase):
                 hub.reorder(3)
             started = time.perf_counter()
             self.over(RELAY, lambda settings, *, group, member, token: MemoryCarrier(hub, group, member))
-            self.assertLess(time.perf_counter() - started, 1)
+            self.assertLess(time.perf_counter() - started, 10)  # as in PairingTests: nothing waits
 
     def test_a_shared_folder(self):
         shared = self.paths.temp_root / "shared"

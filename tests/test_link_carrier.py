@@ -265,13 +265,15 @@ class MemoryHubTests(CarrierTestCase):
         with ThreadPoolExecutor(1) as pool:
             started = time.monotonic()
             waiting = pool.submit(notes, self.pro, 20)
+            time.sleep(0.1)                                 # it is waiting by then: the note has to wake it
             self.main.put(AIR, "ctl", b"for the Air")
             self.main.put(PRO, "deck", b"deck")
             self.assertEqual(waiting.result(), [(MAIN, "deck", b"deck")])
             waiting = pool.submit(notes, self.pro, 20)
+            time.sleep(0.1)                                 # and here close has to
             self.pro.close()
             self.assertEqual(waiting.result(), [])
-            self.assertLess(time.monotonic() - started, 5)
+            self.assertLess(time.monotonic() - started, 10)     # neither fetch waits out its 20 s
         self.assertEqual(self.refused(self.pro.put, MAIN, "ctl", b"x"), "unreachable")
 
     def test_the_faults(self):

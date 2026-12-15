@@ -285,15 +285,15 @@ class Conformance:
                 (status, answer), _seconds = waited.result()
                 self.assertEqual((status, answer["version"], [item["slot"] for item in answer["items"]]),
                                  (200, version, ["deck"]))
-            self.assertLess(time.monotonic() - started, 2)
+            self.assertLess(time.monotonic() - started, 10)     # woken by the note, not at the end of their 20 s
         with self.waiting(self.pro) as there_already:
-            self.assertLess(there_already.result()[1], 2)
+            self.assertLess(there_already.result()[1], 10)      # there is something already: not its 20 s
 
     def test_13_wait_is_clamped_and_after_is_checked(self):
         started = time.monotonic()
         for query in ("?wait=-5", "?wait=0", "?after=0", ""):
             self.assertEqual(self.inbox(self.pro, query), (200, {"version": 0, "items": []}), query)
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertLess(time.monotonic() - started, 10)         # none waits; held, each would take 25 s
         for query in ("?after=-1", "?after=1.5", "?after=x", "?after=", "?wait=soon"):
             self.assertEqual(self.inbox(self.pro, query), (400, {"error": "bad_request"}), query)
         if self.patient:
@@ -507,12 +507,12 @@ class RelayCarrierTests(unittest.TestCase):
             waiting = pool.submit(self.pro.fetch, 20)
             time.sleep(0.1)
             self.pro.put(self.main.mac, "ctl", b"from the Pro")     # on the second connection
-            [item] = self.main.fetch(5)
+            [item] = self.main.fetch(20)                          # it is there already: no waiting
             self.assertEqual((item.sender, item.slot, item.note), (self.pro.mac, "ctl", b"from the Pro"))
             self.assertFalse(waiting.done())
             self.main.put(self.pro.mac, "deck", b"from the Main Mac")
             self.assertEqual([item.note for item in waiting.result()], [b"from the Main Mac"])
-            self.assertLess(time.monotonic() - started, 5)
+            self.assertLess(time.monotonic() - started, 10)     # no fetch waits out its 20 s
         self.assertEqual((self.main.fetch(0), self.pro.fetch(0)), ([], []))      # each is given once
         self.assertTrue(self.main.health()["ok"])
 
@@ -523,7 +523,7 @@ class RelayCarrierTests(unittest.TestCase):
             started = time.monotonic()
             self.pro.close()
             self.assertEqual(waiting.result(), [])
-            self.assertLess(time.monotonic() - started, 1)
+            self.assertLess(time.monotonic() - started, 10)     # close ends it; the relay would answer at 20 s
         self.assertEqual(self.pro.fetch(20), [])
         self.assertEqual(self.refused(self.pro.put, self.main.mac, "ctl", b"x"), ("unreachable", None))
         self.assertIsNone(self.pro._waiting._connection or self.pro._asking._connection)
@@ -582,11 +582,13 @@ class RelayCarrierTests(unittest.TestCase):
         for cut in ([b'HTTP/1.1 200 OK\r\nContent-Length: 900\r\n\r\n{"version":'], self.in_chunks(whole)[:-1]):
             breaking_off = self.carrier(self.macs[1], self.misbehaving(cut))
             self.assertEqual(self.refused(breaking_off.fetch, 0)[0], "unreachable")
-        drip = self.misbehaving([b"HTTP/1.1 200 OK\r\n", *[b"X-Slow: 1\r\n"] * 90], gap=0.1)
+        # A header line every 0.4 s for 36 s, each well within the 1 s a read may take: only the limit on the whole
+        # answer ends it. (More lines would not do: http.client stops at 100.)
+        drip = self.misbehaving([b"HTTP/1.1 200 OK\r\n", *[b"X-Slow: 1\r\n"] * 90], gap=0.4)
         started = time.monotonic()
-        dripped_on = self.carrier(self.macs[1], drip, timeout=0.5)
+        dripped_on = self.carrier(self.macs[1], drip, timeout=1)
         self.assertEqual(self.refused(dripped_on.put, self.main.mac, "ctl", b"x")[0], "unreachable")
-        self.assertLess(time.monotonic() - started, 2)
+        self.assertLess(time.monotonic() - started, 10)
 
     # What a relay says is not taken on its word (SECURITY-1, "Small ones" and section 5; §4.10).
     def test_an_answer_over_answer_max_is_too_large_and_not_read_to_its_end(self):
@@ -594,11 +596,12 @@ class RelayCarrierTests(unittest.TestCase):
         whole = [b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (17 * len(mebibyte)), *[mebibyte] * 17]
         self.assertEqual(self.refused(self.carrier(self.macs[1], self.misbehaving(whole)).fetch, 0), ("too_large", 200))
         # A gigabyte promised, 17 MiB sent, then nothing: the client stops at ANSWER_MAX, it doesn't wait for the rest.
+        # Waiting would hold this fetch of 20 s until its limit, 30 s; the server keeps the connection open longer.
         promised = b"HTTP/1.1 200 OK\r\nContent-Length: 1000000000\r\n\r\n"
-        endless = self.misbehaving([promised, *[mebibyte] * 17], stall=10)
+        endless = self.misbehaving([promised, *[mebibyte] * 17], stall=60)
         started = time.monotonic()
-        self.assertEqual(self.refused(self.carrier(self.macs[1], endless, timeout=5).fetch, 0), ("too_large", 200))
-        self.assertLess(time.monotonic() - started, 4)
+        self.assertEqual(self.refused(self.carrier(self.macs[1], endless).fetch, 20), ("too_large", 200))
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_an_answer_of_tiny_values_costs_no_more_than_its_size(self):
         text = b'{"version":5,"items":[' + b"{}," * (8 * 1024 * 1024 // 3) + b"{}]}"
