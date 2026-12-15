@@ -5136,6 +5136,114 @@ class RemoveTests(EpochTestCase):
                                             on="Main"), 3)
 
 
+class AllBackTests(EpochTestCase):
+    """U4 (§6.8) as §0A A40 points 2, 4 and 5 have it (REVIEW-END-CODE F2, F4, F6, its walks `AllBackTests` and
+    `RenewedSinceTests`): Unlink brings one put-away sign-in back and deletes none of the others."""
+
+    own = OfferBackTests.own
+
+    def two_put_away(self, provider):
+        """The Laptop's own sign-in of Work (S1) was put away at linking; later the owner signed in to Work by hand on
+        the Laptop (S2), which was put away too, as the Main Mac has a working one. S2 is the newer put-away one."""
+        rig, main, laptop, work, s1 = self.own(provider)
+        rig.live(60)
+        s2 = laptop.type_login(provider, WORK)
+        for _ in range(2):
+            for _ in range(3):
+                laptop.tick()
+                laptop.engine.runner.wait(30)
+                rig.run()
+            rig.live(protocol.OWN_SETTLE + 60)
+        if not is_frozen(laptop.engine.store.find(provider, work.identity)):
+            self.assertIn("move", laptop.link.moves.retire(provider, work.identity))
+            rig.run()
+        self.assertEqual(len(laptop.link.moves._put_aways()[(provider, work.identity)]), 2)
+        return rig, main, laptop, work, s1, s2
+
+    @staticmethod
+    def where(rig, *sign_ins):
+        """Each sign-in: the Macs that can use it, and those where it lies put away."""
+        return [(rig.where(one)["on"], [place.partition(":")[0] for place in rig.where(one)["put away"]])
+                for one in sign_ins]
+
+    def test_the_newest_comes_back_and_the_older_stays_put_away(self):
+        """F2: S2, the newest, died while put away; U4 brings it back all the same, as it can't know. S1, which works,
+        is no longer deleted: it stays put away on the Laptop."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, s1, s2 = self.two_put_away(provider)
+                s2.ended = "by its owner"
+                UnlinkTests.unlink(rig, laptop)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                self.assertEqual(self.where(rig, work, s1), [(["Main"], []), ([], ["Laptop"])])
+                self.assertEqual(laptop.engine.vault.get(laptop.account(s2, provider)["id"]) is not None, True)
+                rig.nothing_lost(s2)
+
+    def test_where_the_main_mac_s_own_is_dead_too_nothing_is_lost(self):
+        """F2's worst case: S1 is the only working sign-in of Work anywhere. It stays put away (§0A A40 point 3: the
+        owner signs in once, nothing is lost for good)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, s1, s2 = self.two_put_away(provider)
+                s2.ended = work.ended = "by its owner"
+                rig.may_lose(work, s2)
+                UnlinkTests.unlink(rig, laptop)
+                self.assertEqual((self.where(rig, s1), rig.where(s1)["lost"]), ([([], ["Laptop"])], False))
+
+    def test_a_session_keeps_the_borrowed_one_and_its_own_stays_put_away(self):
+        """F6: the Laptop's own S1 was put away at linking, and it borrowed the Main Mac's Work since, which a session
+        uses when the owner unlinks. U2 keeps Work, so nothing comes back, and the sheet says so; S1 stays put away."""
+        for provider, kind in (("claude_cli", "terminal"), ("codex", "codex")):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, s1 = self.own(provider)
+                rig.run()
+                rig.lend(work, laptop)
+                for _ in range(3):
+                    rig.run()
+                    laptop.tick()
+                    laptop.engine.runner.wait(30)
+                self.assertEqual((rig.where(work)["on"], laptop.link.moves.coming_back()), (["Laptop"], 1))
+                session = laptop.session(kind)
+                self.assertEqual(laptop.link.moves.coming_back(), 0)
+                UnlinkTests.unlink(rig, laptop)
+                self.assertEqual(self.where(rig, work, s1), [(["Laptop"], []), ([], ["Laptop"])])
+                session.end()
+
+    def test_a_delivery_that_was_forgotten_never_comes_back(self):
+        """F4: T6 sent the Laptop's put-away Work to the Main Mac, which took it and renewed it, and its answer never
+        came; then Unlink Anyway. The put-away one stays, marked with the Mac it went to, and U4 doesn't bring it back:
+        the Laptop doesn't go on with a used-up login."""
+        rig, main, laptop, work, mine = self.own("claude_cli")
+        OfferBackTests.dies(rig, main, work)
+        rig.may_lose(work)
+        main.tick()
+        OfferBackTests.deck_says(laptop, work, dead=True)
+        laptop.tick()
+        for _ in range(8):
+            laptop.turn()
+            main.turn()
+            main.tick()
+            if "took" in [move["state"] for move in main.tables().moves if move["kind"] == "deliver"]:
+                break
+        rig.partition(main, laptop)
+        main_id = main.id
+        laptop.link.moves.unlink()
+        for _ in range(3):
+            rig.live(protocol.UNLINK_WAIT / 2 + 10)
+            laptop.tick()
+            rig.run()
+        laptop.link.moves.unlink(anyway=True)
+        self.assertEqual(laptop.link.moves.coming_back(), 0)
+        for _ in range(4):
+            rig.live(60)
+            laptop.tick()
+            rig.run()
+        rig.check()
+        (kept,) = laptop.link.moves._put_aways()[("claude_cli", mine.identity)]
+        self.assertEqual((laptop.link.store.role(), rig.where(mine)["on"], kept[1].get("sent_to")),
+                         ("standalone", ["Main"], main_id))
+
+
 class StopTests(EpochTestCase):
     """§6.8 Stop Linking on the Main Mac, X1 to X4."""
 

@@ -1239,15 +1239,20 @@ class Moves:
     def _drop_sent(self, move):
         """What a closed give leaves to delete, once the ledger item knows how it ended. After "took" that is also every
         finished switch's record with a login of the account. A delivery that was made of a sign-in put away here takes
-        that `link-retired` with it when it ended so (`_goes_with`). A lend or return that wasn't taken keeps its sign-in
-        (`_keep_out`); one that was forgotten doesn't, as the other Mac may have it (§6.9). The `link-out` goes last:
-        while it is there, a start and each pass do all this again (§0A A19 N59)."""
+        that `link-retired` with it when it ended so (`_goes_with`); a Claude Code one whose delivery was forgotten
+        stays (§0A A16) with the mark `sent_to`, that Mac, as it may have taken and renewed it: it never comes back by
+        itself (U4, §0A A40 point 4). A lend or return that wasn't taken keeps its sign-in (`_keep_out`); one that was
+        forgotten doesn't, as the other Mac may have it (§6.9). The `link-out` goes last: while it is there, a start and
+        each pass do all this again (§0A A19 N59)."""
         if not self._settled():
             return
-        if move["kind"] == "deliver" and self._goes_with(move):
-            retired = (self._record(OUT + move["id"]) or {}).get("retired")
-            if retired:
-                self.vault.remove(RETIRED + retired)
+        retired = (self._record(OUT + move["id"]) or {}).get("retired") if move["kind"] == "deliver" else None
+        if retired and self._goes_with(move):
+            self.vault.remove(RETIRED + retired)
+        elif retired and move["state"] == "forgotten":
+            one = self._record(RETIRED + retired)
+            if one is not None and one.get("sent_to") != move["receiver"]:
+                self.vault.put(RETIRED + retired, {**one, "sent_to": move["receiver"]})
         if move["state"] == "took":
             for name in self._ids("transaction-"):
                 doc = self._record("transaction-" + name)
@@ -4372,31 +4377,29 @@ class Moves:
 
     def _all_back(self):
         """U4's put-back (§6.8): an account without a working sign-in here (its row frozen, or usable with a dead one,
-        which it goes over) gets the newest of its put-away sign-ins back, however old, as M2 brings one back: `adopted`.
-        Not one with the mark of a copied Mac, nor a Codex one that names another account (§0A A28 point 6). The others
-        go, and so do all of an account that has a working sign-in here. An account that only a refused look leaves
-        unsure (§0A A29 point 1), whose usable row has no record that can be read (it is being repaired, REVIEW-CODE-2
-        R2-6), or whose row is gone, keeps them where they lie. True once nothing is left to do."""
+        which it goes over) gets the newest of its put-away sign-ins that fits back, however old, as M2 brings one back:
+        `adopted`. Nothing else is deleted that isn't shown to be spare (§0A A40 point 2): the account's other put-away
+        sign-ins stay where they lie, and so do those of an account that has a working sign-in here, or whose row is
+        gone (A27 point 1 may have kept the last copy there for T6). Only what was never this Mac's to use goes: one
+        with the mark of a copied Mac, and a Codex one that names another account (§0A A28 point 6). Nor does one come
+        back that a forgotten delivery carried (`sent_to`, §0A A40 point 4). An account that only a refused look leaves
+        unsure (§0A A29 point 1), or whose usable row has no record that can be read (it is being repaired,
+        REVIEW-CODE-2 R2-6), keeps them all. True once nothing is left to do."""
         done = True
         for (provider, identity), kept in self._put_aways().items():
             row = self.rows.find(provider, identity)
             if row is None or not is_frozen(row) and (self._refused(row) or self._record(row["id"]) is None):
                 continue
-            names = [name for name, _one in kept]
-            fits = [(name, one) for name, one in kept if not one.get("copied") and (
-                provider == CLAUDE or codex.identity_key(one.get("record")) == identity)]
+            fits = []
+            for name, one in kept:
+                if one.get("copied") or provider == CODEX and codex.identity_key(one.get("record")) != identity:
+                    self.vault.remove(RETIRED + name)
+                    diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))
+                elif not one.get("sent_to"):
+                    fits.append((name, one))
             if fits and (is_frozen(row) or not self._works(row)):
-                name, one = fits[0]
-                back = self._try(self._bring, name, one, row["id"], "adopted")
-                if back is None:                # failed, or the row changed meanwhile: the next pass looks again
-                    done = False
-                    continue
-                if back is False:               # the vault kept the one it has: all stay put away
-                    continue
-                names.remove(name)
-            for name in names:
-                self.vault.remove(RETIRED + name)
-                diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))
+                if self._try(self._bring, *fits[0], row["id"], "adopted") is None:
+                    done = False                # failed, or the row changed meanwhile: the next pass looks again
         return done
 
     def _say_unlinked(self):
@@ -4475,16 +4478,21 @@ class Moves:
 
     def coming_back(self) -> int:
         """`link.setup.put_away` (a Linked Mac): of the accounts that have a sign-in put away here, how many U4 would
-        bring one back to as things are now: frozen here, borrowed (U2 gives it back), or dead here (§6.8)."""
+        bring one back to as things are now: frozen here, dead here, or borrowed where U2 would give it back now: no
+        session uses it and the Main Mac is in reach (§6.8, §0A A40 point 5). Never with one that a forgotten delivery
+        carried (`sent_to`), which U4 leaves where it lies."""
         me, count = self.store.meta("mac"), 0
+        gives = (self.store.meta("left") or {}).get("why") != "removed" and self.service.reachable(
+            within=protocol.REACHABLE_WITHIN)
         for (provider, identity), kept in self._put_aways().items():
             row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
             if row is None or not is_frozen(row) and self._refused(row):
                 continue
-            borrowed = link is not None and (link["holder"], link["status"]) == (me, "held")
+            borrowed = gives and link is not None and (link["holder"], link["status"]) == (me, "held") and not (
+                self._session(provider, identity))
             if (is_frozen(row) or borrowed or not self._works(row)) and any(
-                    not one.get("copied") and (provider == CLAUDE or codex.identity_key(one.get("record")) == identity)
-                    for _name, one in kept):
+                    not one.get("copied") and not one.get("sent_to") and (
+                        provider == CLAUDE or codex.identity_key(one.get("record")) == identity) for _name, one in kept):
                 count += 1
         return count
 
