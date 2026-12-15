@@ -722,9 +722,16 @@ plan.
 
 - **The Main Mac can change nothing on a Linked Mac** but asking for an account back (**Ask for It Back**) and removing
   that Mac. What a Linked Mac holds goes back by itself after the time you set, or with **Give Back** there.
-- **A Codex sign-in that stops working while Codex uses it** is noticed only at the next switch or the next sign-in.
-  Until then that account looks fine, and a copy of it that AccountDeck put away, which would still work, stays put
-  away. Sign in to it again: nothing is lost.
+- **A Codex sign-in that stops working while Codex uses it** is noticed only once Codex is on another account, or at
+  the next sign-in. Until then that account looks fine, and a copy of it that AccountDeck put away, which would still
+  work, stays put away. Sign in to it again: nothing is lost.
+- **A Codex sign-in typed in Terminal (`codex login`) over the account Codex is on** can cost that account a renewal:
+  AccountDeck saves Codex's sign-in when it switches Codex to another account, when it gives the account to another
+  Mac and after a restore, not while Codex runs, as in 2.3. The account then looks fine while Codex is on it, and
+  fails when Codex next renews it. If another Mac has a working copy put away, the account mends itself once Codex is
+  on another account, which can take up to eight days. A whole Mac put back from a backup can show it too (below).
+  Sign in to Codex accounts through AccountDeck (**Add**, **Sign In Again**), and if Codex says an account's sign-in no
+  longer works, choose **Sign In Again** for it: that always works.
 - **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
   worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
   sign-in.
