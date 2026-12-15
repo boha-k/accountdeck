@@ -240,6 +240,23 @@ class PairingTests(LinkCommandCase):
             "Confirmed. What linking does here goes ahead as shown."])
         self.assertEqual(Client.sent, ["link-merge-plan", "link-merge"])
 
+    def test_a_review_that_asks_again_says_what_is_different_first(self):
+        """K4 (two-Macs test F4): the first confirm has done its part by then, so "Nothing has changed yet" is wrong."""
+        plan = {"plan_id": "mp_" + "0" * 32, "rows": [{"text": "Alpha is put away here.", "changed": False},
+                                                      {"text": "Beta goes to Mac Studio.", "changed": True}]}
+        client = mock.Mock(action=lambda name, body=None: {"plan": plan} if name == "link-merge-plan" else {})
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("y\n")), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            run._review(client, {"main": {"name": "Mac Studio"}, "merge": {"deck": {"claude_cli": 9, "codex": 2}}})
+        lead = "Something changed since you confirmed. This is what linking does now:"
+        self.assertEqual(out.getvalue().splitlines(), [
+            lead, "Beta goes to Mac Studio.", "Alpha is put away here.",
+            "Confirmed. What linking does here goes ahead as shown."])
+        self.assertIn("Continue linking to Mac Studio?", err.getvalue())
+        page = (Path(run.__file__).parent / "accountdeck" / "web" / "js" / "copy.js").read_text(encoding="utf-8")
+        for words in (lead, "Nothing has changed yet. This is what linking does:"):     # the window says the same
+            self.assertIn(f"'{words}'", page)
+
     def test_on_a_copied_mac_the_join_says_the_three_sentences_first(self):
         self.serve("link-copied")
         code, out, err = self.cli("--link-join", typed="n\n")

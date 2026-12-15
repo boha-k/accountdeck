@@ -614,12 +614,13 @@ that Mac's name in the Main Mac's history.
 
 The review on the new Mac comes once the Main Mac's deck is there, and says what linking does with that Mac's own
 Claude Code and Codex sign-ins. The deck of the Main Mac replaces its list. A sign-in for an account that both Macs
-have is put away (unlink within 7 days and it comes back); one for an account only that Mac has goes to the Main Mac
-("Lambda is only on this Mac. Its sign-in goes to Mac Studio."); one that works nowhere asks for a sign-in. Claude
+have is put away (unlink within 7 days and it comes back); one that works only there goes to the Main Mac ("Only this
+Mac has a working sign-in for Lambda. It goes to Mac Studio."); one that works nowhere asks for a sign-in. Claude
 Desktop and Antigravity stay as they are. In the first minutes after you confirm, those sign-ins go one at a time,
-each once no session has used it there for 2 minutes, so nothing is interrupted. Linking can't, by itself, cost a Mac
-a sign-in it had: a put-away one stays at least 7 days, and as long as no other Mac is known to have a working one. One
-that went to the Main Mac stays there, though, and a data folder put back from a copy loses the way back too.
+each once no session has used it there for 2 minutes, so nothing is interrupted. If something changes meanwhile, as
+when a sign-in ends, nothing more goes until you confirm again. Linking can't, by itself, cost a Mac a sign-in it had:
+a put-away one stays at least 7 days, and as long as no other Mac is known to have a working one. One that went to the
+Main Mac stays there, though, and a data folder put back from a copy loses the way back too.
 
 From then on you sign in once: a new sign-in or **Sign In Again** on either Mac reaches the Main Mac by itself, and
 every Mac of the link can use it from there.
@@ -821,10 +822,10 @@ plan.
 - **A new sign-in that a Linked Mac sends for a Codex account while OpenAI refuses the Main Mac's look at the one it
   has**, at a moment when the Main Mac can't check the new one with OpenAI, is kept beside the old one, and used only
   once the old one is known to have ended.
-- **A new sign-in that comes from another Mac for the Codex account a Mac is on, after the one there had ended**: a
-  Codex that is still running on that Mac keeps the old one, and AccountDeck gives Codex the new one by itself as soon
-  as the last Codex there is closed, but not if you stop linking before then: switch Codex to another account and
-  back, or choose **Sign In Again** for it. Nothing is lost.
+- **A new sign-in for the Codex account a Mac is on, after the one there had ended** (made on that Mac, or sent from
+  another one): Codex reads its sign-in only when it starts. While a Codex runs there, AccountDeck asks you to quit it
+  once, and gives Codex the new one by itself as soon as the last Codex is closed. If the link ends before that, switch
+  Codex to another account and back. Nothing is lost.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.

@@ -1175,6 +1175,7 @@ class TellingTests(RigTestCase):
                        receiver=laptop.id, epoch=store.next_epoch(), side="receiver", state="taking",
                        main_id=spare["id"], swap_for=main.account(work)["id"])
         store.set_move(take, "took")
+        store.note_peer(main.id, swap=take)                          # auto-switch asked for it (Moves._take)
         self.assertEqual(self.notices(laptop, "swap"), [])           # the old one isn't back yet
         store.add_move(back, kind="return", provider="claude_cli", identity=work.identity, giver=laptop.id,
                        receiver=main.id, epoch=store.next_epoch(), side="giver", state="freezing",
@@ -1187,7 +1188,7 @@ class TellingTests(RigTestCase):
         self.assertEqual(told["title"], f"Swapped {main.account(work)['label']} for {spare['label']}")
         self.assertEqual(self.notices(laptop, "swap"), [("info", "claude_cli", {
             "main": "Main", "old": main.account(work)["label"], "new": spare["label"]}, ["dismiss"])])
-        self.assertEqual(laptop.link._swaps(laptop.engine.clock() + service_module.SWAP_NOTICE + 1), [])
+        self.assertIsNone(laptop.link._swap(laptop.engine.clock() + service_module.SWAP_NOTICE + 1))
         self.assertEqual(laptop.engine.action("link-dismiss", {"kind": "swap"}), {})
         self.assertEqual(self.notices(laptop, "swap"), [])
         self.assertEqual(self.notices(main, "swap"), [])

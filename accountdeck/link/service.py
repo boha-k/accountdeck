@@ -791,31 +791,29 @@ class LinkService:
         entry = next((one for one in deck.get("macs") or () if isinstance(one, dict) and one.get("mac") == me), {})
         return {app for app in entry.get("unusable") or () if app in protocol.LINK_PROVIDERS}
 
-    def _swaps(self, now):
-        """A Linked Mac's swaps whose old account is back on the Main Mac (§6.6 S5), for SWAP_NOTICE: [(when, the take
-        of the new account, the return of the old one)]."""
-        moves, found = self.store.moves(), []
-        for take in moves:
-            if (take["kind"], take["side"], take["state"]) != ("lend", "receiver", "took") or not take["swap_for"]:
-                continue
-            back = next((one for one in reversed(moves) if (one["kind"], one["side"], one["state"]) == (
-                "return", "giver", "took") and one["main_id"] == take["swap_for"] and one["created"] >= take["created"]),
-                None)
-            if back is not None and back["closed"] is not None and 0 <= now - back["closed"] <= SWAP_NOTICE:
-                found.append((back["closed"], take, back))
-        return found
+    def _swap(self, now):
+        """(when, the take of the new account, the return of the old one) of a Linked Mac's newest swap that auto-switch
+        asked for (`info.swap`; one that the owner chose is told as `moved_here`), for SWAP_NOTICE from when the old
+        account is back on the Main Mac (§6.6 S5). Else None."""
+        peer = self.store.peer(self.store.meta("main") or "") or {"info": {}}
+        take = self.store.move(peer["info"].get("swap") or "")
+        back = None if take is None else next((one for one in reversed(self.store.moves()) if (
+            one["kind"], one["side"], one["state"], one["main_id"]) == ("return", "giver", "took", take["swap_for"])
+            and one["created"] >= take["created"]), None)
+        if back is None or back["closed"] is None or not 0 <= now - back["closed"] <= SWAP_NOTICE:
+            return None
+        return back["closed"], take, back
 
     def _tell_swaps(self, now):
         """The alert `swapped` once for each swap whose old account is back (§8.3)."""
-        there = self.store.meta("main") or ""
-        told = (self.store.peer(there) or {"info": {}})["info"].get("swap_told") or 0
-        for when, take, back in sorted(self._swaps(now), key=lambda one: one[0]):
-            if when > told:
-                self.store.note_peer(there, swap_told=when)
-                told = when
-                key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
-                self.alert("swapped", account=key, provider=take["provider"], main=self.main_name() or words.THE_MAIN,
-                           old=self.account_of(back["provider"], back["identity"], back["main_id"])[1], new=new)
+        there, swap = self.store.meta("main") or "", self._swap(now)
+        if swap is None or swap[0] <= ((self.store.peer(there) or {"info": {}})["info"].get("swap_told") or 0):
+            return
+        when, take, back = swap
+        self.store.note_peer(there, swap_told=when)
+        key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
+        self.alert("swapped", account=key, provider=take["provider"], main=self.main_name() or words.THE_MAIN,
+                   old=self.account_of(back["provider"], back["identity"], back["main_id"])[1], new=new)
 
     def account_of(self, provider, identity, main_id=None):
         """(the id of an account in this Mac's own state, or None; its label there)."""
@@ -878,13 +876,13 @@ class LinkService:
                     found.append(self._unusable(role, now, app, (there, main), (me, name)))
                 elif app in mine:
                     found.append(self._unusable(role, now, app, (me, name), (there, main)))
-            seen = (self.store.peer(there) or {"info": {}})["info"].get("swap_seen") or 0
-            for when, take, back in self._swaps(now):    # a swap that is done (§6.6 S5)
-                if when > seen:
-                    key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
-                    found.append(words.notice("swap", role=role, me=name, now=now, provider=take["provider"],
-                                              account=key, main=main, new=new, old=self.account_of(
-                                                  back["provider"], back["identity"], back["main_id"])[1]))
+            seen, swap = (self.store.peer(there) or {"info": {}})["info"].get("swap_seen") or 0, self._swap(now)
+            if swap is not None and swap[0] > seen:     # a swap that is done (§6.6 S5)
+                _when, take, back = swap
+                key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
+                found.append(words.notice("swap", role=role, me=name, now=now, provider=take["provider"], account=key,
+                                          main=main, new=new, old=self.account_of(
+                                              back["provider"], back["identity"], back["main_id"])[1]))
             for link in self.store.accounts():
                 if link["holder"] == me and link["recall"] is not None and link["status"] in ("held", "kept"):
                     key, label = self.account_of(link["provider"], link["identity"])
@@ -1033,9 +1031,10 @@ class LinkService:
             elif known is None or known["status"] not in ("held", "kept") or known["holder"] != me:
                 seat = {"holder": name, "own": True, "in_use": bool(account.get("active"))}
             else:
+                idle = self.moves_say("unused_for", known["idle_s"] or 0.0, known)
                 seat = {"holder": name, "in_use": bool(account.get("active")), "kept": bool(known["keep"]),
-                        "recalled": known["recall"] is not None, "returns_at": None if known["keep"] else round(
-                            now + max(0.0, minutes * 60 - (known["idle_s"] or 0)))}
+                        "recalled": known["recall"] is not None, "returns_at": (
+                            None if known["keep"] or idle < 1 else round(now + max(0.0, minutes * 60 - idle)))}
             fields = deck_module.account_fields(seat, view=name, me=name, main=main, now=now, minutes=minutes,
                                                 reachable=reachable)
             return {**fields, "brought": marks.get(account["id"])}

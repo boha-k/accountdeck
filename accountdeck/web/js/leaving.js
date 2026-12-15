@@ -165,12 +165,13 @@
       const { holds = [] } = ctx.mine.link.macs.find((mac) => mac.this) || {};
       return holds.map((one) => account(one.provider, one.account, ctx.mine)).filter(Boolean);
     };
-    const busy = (one) => one.active && !one.returns_at && !one.kept;
+    // While the Main Mac is away nothing has a time to go back at: then nobody says that a session uses it.
+    const busy = (one, ctx) => !ctx.linkDown && one.active && !one.returns_at && !one.kept;
 
     const asking = (ctx) => {
       const { main } = ctx;
       const rows = held(ctx);
-      const [using, going] = [rows.filter(busy), rows.filter((one) => !busy(one))].map(labels);
+      const [using, going] = [rows.filter((one) => busy(one, ctx)), rows.filter((one) => !busy(one, ctx))].map(labels);
       // How many sign-ins come back is the server's to say (link.setup.put_away, asked for); until it does, "any".
       const { put_away: away } = ctx.mine.link.setup;
       return {
@@ -179,7 +180,7 @@
           line(t(L.unlinkLead, { main })),
           steps([
             ctx.linkDown ? null : { icon: 'back', text: some(going, L.unlinkBack, L.unlinkBackMany, { main }) },
-            { icon: 'key', text: some(ctx.linkDown ? [...using, ...going] : going, L.unlinkKeep, L.unlinkKeepMany, { main }) },
+            { icon: 'key', text: some(going, L.unlinkKeep, L.unlinkKeepMany, { main }) },
             { icon: 'key', text: some(using, L.unlinkInUse, L.unlinkInUseMany, { main }) },
             away === 0 ? null : { icon: 'key', text: away === 1 ? L.unlinkPutAwayOne : away ? t(L.unlinkPutAway, { n: away }) : L.unlinkPutAwaySome },
             { icon: 'check', text: L.unlinkRest },

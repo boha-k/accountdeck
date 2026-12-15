@@ -5350,7 +5350,7 @@ class LinkedAgainTests(EpochTestCase):
                     self.settle(rig, main, laptop)
                 (row,) = laptop.engine.snapshot()["link"]["merge"]["rows"]
                 self.assertEqual((rig.where(work)["on"], rig.where(work)["put away"], row["text"]), (
-                    ["Laptop"], [], f"{row['label']} is only on this Mac. Its sign-in goes to Main when that session ends."))
+                    ["Laptop"], [], f"Only this Mac has a working sign-in for {row['label']}. It goes to Main when that session ends."))
                 session.end()
                 rig.live(protocol.OWN_SETTLE + 60)
                 self.settle(rig, main, laptop)

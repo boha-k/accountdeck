@@ -315,8 +315,8 @@ def merge_row(outcome, label, provider, main, *, waits=None, accept=False, works
     if outcome == "signin":
         return f"No Mac has a working sign-in for {label}. Sign in again."
     if outcome == "coming":
-        then = f"Its sign-in goes to {main}"
-        text = f"{label} is only on this Mac. {then}{' when that session ends' if waits == 'session' else ''}."
+        then = " when that session ends" if waits == "session" else ""
+        text = f"Only this Mac has a working sign-in for {label}. It goes to {main}{then}."
         return f"{text} {main} uses it once you accept it there." if accept else text
     if outcome == "retired" and not works:
         return f"{main} already has {label}. The sign-in here no longer works, so nothing is kept."

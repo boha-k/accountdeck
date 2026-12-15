@@ -286,24 +286,29 @@
     return { view: 'link-review', here: true, waits: true, title: t(words().reviewTitle, { main }), body: waiting(t(words().showWaiting, { main })), actions: [cancel()] };
   }
 
-  /** One line for each thing linking does with the sign-ins of this Mac. */
-  function outcomes(rows, ctx) {
+  const SIGNS = { retired: 'key', coming: 'arrow', signin: 'alert' };
+
+  /** One line for each thing linking does with the sign-ins of this Mac. `again`: the owner confirmed it once. Then what is
+   * different now comes first, one by one, and what is done already isn't said again. */
+  function outcomes(all, ctx, again) {
     const L = words();
     const { link } = ctx.mine;
     const main = mainOf(link);
     const deck = (link.merge || {}).deck;
+    const rows = all.filter((row) => !row.changed);
     const of = (outcome) => rows.filter((row) => row.outcome === outcome);
     const say = (found, one, many, sign) => (found.length ? { icon: sign, text: t(found.length === 1 ? one : many, { label: found[0].label, names: list(found.map((row) => row.label)), n: found.length, main }) } : null);
     const here = (row) => row.waits && (account(row.provider, row.account, ctx.mine) || {}).active;
     return [
-      deck ? { icon: 'desktop', text: t(L.reviewDeck, { main, claude: deck.claude_cli || 0, codex: deck.codex || 0 }) } : null,
-      say(of('retired'), L.reviewMatchOne, L.reviewMatch, 'key'),
-      say(of('coming'), L.reviewMove, L.reviewMoves, 'arrow'),
-      say(of('signin'), L.reviewSignin, L.reviewSignins, 'alert'),
+      ...all.filter((row) => row.changed).map((row) => ({ icon: SIGNS[row.outcome], text: row.text })),
+      deck && !again ? { icon: 'desktop', text: t(L.reviewDeck, { main, claude: deck.claude_cli || 0, codex: deck.codex || 0 }) } : null,
+      say(of('retired'), L.reviewMatchOne, L.reviewMatch, SIGNS.retired),
+      say(of('coming'), L.reviewMove, L.reviewMoves, SIGNS.coming),
+      say(of('signin'), L.reviewSignin, L.reviewSignins, SIGNS.signin),
       // A sign-in that a session uses stays until that session has ended.
       ...rows.filter(here).map((row) => ({ icon: 'terminal', text: t(row.outcome === 'coming' ? L.reviewRunningMove : L.reviewRunning, { label: row.label, main }).replace('Claude Code', AD.copy.app[row.provider]) })),
       ...rows.filter((row) => row.waits && !here(row) && row.text).map((row) => ({ icon: 'clock', text: row.text })),
-      { icon: 'check', text: L.reviewLocal },
+      again ? null : { icon: 'check', text: L.reviewLocal },
     ];
   }
 
@@ -322,10 +327,12 @@
         sheet: (plan, ctx, send) => {
           const L = words();
           const main = mainOf(ctx.mine.link);
+          const rows = plan.rows || [];
+          const again = rows.some((row) => row.changed);          // confirmed before, and not what it was then
           return ctx.mine.link.role === 'linked' && {
-            view: 'merge', size: 'wide', title: t(L.reviewTitle, { main }),
-            body: [el('p', 'sheet__lead', L.reviewLead), steps(outcomes(plan.rows || [], ctx))],
-            actions: [cancel(), { text: t(L.reviewOk, { main }), kind: 'primary', default: true, run: send }],
+            view: 'merge', size: 'wide', title: t(again ? L.reviewAgainTitle : L.reviewTitle, { main }),
+            body: [el('p', 'sheet__lead', again ? L.reviewAgainLead : L.reviewLead), steps(outcomes(rows, ctx, again))],
+            actions: [cancel(), { text: again ? AD.copy.sheet.continue : t(L.reviewOk, { main }), kind: 'primary', default: true, run: send }],
           };
         },
       });

@@ -152,8 +152,20 @@ class S1Tests(ScenarioTestCase):
                 self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Laptop"], work.identity))
                 session = laptop.session("codex" if provider == "codex" else "terminal")
                 self.assertEqual(session.renew(), "saved")
+                theirs, mine = main.account(work)["id"], laptop.account(work)["id"]
+
+                def minutes_left():
+                    """Until it goes back: in the Laptop's own list, in its view of the Main Mac, and on the Main Mac."""
+                    return [None if at is None else round((at - rig.clock()) / 60) for at in (
+                        next(one["returns_at"] for one in state["accounts"] if one["id"] == key) for state, key in (
+                            (laptop.engine.snapshot(), mine), (laptop.engine.snapshot(main=True), theirs),
+                            (main.engine.snapshot(), theirs)))]
+                rig.live(300)
+                self.assertEqual(minutes_left(), [None] * 3)        # a session uses it: nobody knows (two-Macs test F5)
                 session.end()
-                rig.live(IDLE)
+                rig.live(600)
+                self.assertEqual(minutes_left(), [20] * 3)
+                rig.live(IDLE - 600)
                 settle(rig)
                 self.assertEqual(rig.where(work)["on"], ["Main"])
                 rig.nothing_lost()
@@ -240,6 +252,28 @@ class S2Tests(ScenarioTestCase):
         for on in ("Laptop", "Main"):
             with self.subTest(on=on):
                 self.assertGreater(at_every_step(make, act, renew, then, on=on), 30 // EVERY)
+
+    def test_s2_only_auto_switch_says_that_the_old_one_was_out(self):
+        """Two-Macs test F6: the owner's own Switch while an account is borrowed is told as any borrow. `swapped` ("Work
+        was out and went back to Main") and its notice tell of the swap that auto-switch asked for."""
+        for owner, told in ((True, ["moved_here", "moved_here"]), (False, ["moved_here", "swapped"])):
+            with self.subTest(owner=owner):
+                rig, main, laptop, work = self.two_macs()
+                solo = main.add("claude_cli", SOLO)
+                rig.pass_time(protocol.DECK_GAP)
+                settle(rig)
+                borrow(laptop, work)
+                settle(rig)
+                if owner:
+                    borrow(laptop, solo, swap_for=state_id(laptop, work))
+                else:
+                    laptop.link.swap_needed("claude_cli", "out")
+                settle(rig)
+                rig.live(120)
+                self.assertEqual((rig.where(work)["on"], rig.where(solo)["on"]), (["Main"], ["Laptop"]))
+                alerts = laptop.engine.store.alerts(include_dismissed=True, limit=100)
+                self.assertEqual(sorted(one["window"] for one in alerts if one["window"] in ("moved_here", "swapped")), told)
+                self.assertEqual([one["kind"] for one in laptop.engine.snapshot()["link"]["notice"]], [] if owner else ["swap"])
 
     @staticmethod
     def both(rig):
@@ -678,6 +712,63 @@ class S7Tests(ScenarioTestCase):
         rig.live(SETTLE + 60)
         self.assertEqual(rig.where(mine[WORK])["on"], ["Main"])
         rig.nothing_lost(theirs[WORK])
+
+    def test_s7_an_outcome_that_changes_and_changes_back(self):
+        """K4, §0A A54 point 4: the Main Mac's Work dies before its turn, so the plan asks again; then the owner signs in
+        to it there. Each outcome is what they confirmed, so the plan goes on and asks nothing."""
+        rig, main, laptop, theirs, mine = self.joined("codex", (WORK,), main_has=(WORK,))
+        self.confirm(laptop)
+        ended(main, theirs[WORK])
+        rig.live(SETTLE + 60)
+        self.assertEqual((self.plan(laptop)["state"], self.outcomes(laptop)), ("ready", {"work": "coming"}))
+        main.sign_in(WORK, provider="codex")
+        rig.live(SETTLE + 60)
+        self.assertEqual((self.plan(laptop)["state"], rig.where(mine[WORK])["on"]), ("done", []))
+        rig.nothing_lost()
+
+    def test_s7_unlink_while_the_plan_runs(self):
+        """U2, §0A A54 point 1: what hasn't gone yet stays this Mac's own, as Unlink says. The merge went on until the
+        Main Mac had it all."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.joined(provider, (WORK, "team@example.com", SOLO))
+                self.confirm(laptop)
+                rig.live(protocol.OWN_SETTLE - 2, step=5)           # the first one is on its way
+                laptop.engine.action("link-unlink", {})
+                rig.live(120, step=5)
+                self.assertEqual([rig.where(one)["on"] for one in mine.values()], [["Main"], ["Laptop"], ["Laptop"]])
+                self.assertEqual(laptop.link.role, "standalone")
+                rig.nothing_lost()
+
+    def test_s7_unlink_brings_a_dead_one_back_and_it_stays(self):
+        """U4 brings back what was put away, also one the provider has ended since: it asks for a sign-in here. The rules
+        for a sign-in made by hand ended it as a leftover while the last word was on its way (two-Macs test F8)."""
+        rig, main, laptop, theirs, mine = self.joined("codex", (WORK,), main_has=(WORK,))
+        self.confirm(laptop)
+        rig.live(SETTLE + 60)
+        mine[WORK].ended = "the provider ended it"
+        with mock.patch.object(laptop.link.moves, "_say_unlinked", return_value=False):
+            laptop.engine.action("link-unlink", {})
+            rig.live(30, step=5)
+        rig.live(60, step=5)
+        self.assertEqual(laptop.link.role, "standalone")
+        self.assertIsNotNone(laptop.account(WORK))
+        rig.nothing_lost(mine[WORK])
+
+    def test_s7_a_codex_sign_in_made_again_while_the_plan_runs(self):
+        """Two-Macs test F3: Work is dead on both Macs, and the Laptop's Codex is on its ended login. The new sign-in made
+        there reaches the Main Mac, which asks for nothing. The dead login in Codex held it back for good."""
+        rig, main, laptop, theirs, mine = self.joined("codex", (WORK,), main_has=(WORK,), live=WORK)
+        self.confirm(laptop)
+        ended(main, theirs[WORK])
+        mine[WORK].ended = "the provider ended it"
+        rig.live(1200, step=60)
+        new = laptop.sign_in(WORK, provider="codex")
+        if self.plan(laptop)["state"] == "ready":
+            self.confirm(laptop)
+        rig.live(3600, step=60)
+        self.assertEqual(rig.where(new)["on"], ["Main"])
+        rig.nothing_lost()
 
     def test_s7_a_sign_in_by_hand_after_the_confirm(self):
         """§7.4 "Later": the plan is done; a login typed by hand on the Laptop of an account only it has is adopted and
@@ -1993,6 +2084,120 @@ class S37Tests(ScenarioTestCase):
         rig.live(3600, step=300)
         self.assertEqual(laptop.account(work, "codex")["credential_state"], "reauth_required")
         self.assertIn(("codex", work.identity), main.asks())
+
+
+class S39Tests(ScenarioTestCase):
+    """S39 (§0A A53): a Codex account is signed in again on the Mac that has it, while Codex there is on the login that the
+    provider ended. Codex reads its login only when it starts, so the new one waits in the account's row, and what Codex
+    still has is nobody's any more. Before, the dead login was saved over the new one with the next move."""
+
+    def again(self, on="Laptop", *, short=False):
+        """(rig, the Mac, its Codex session, Work's ended sign-in, the new one). `short`: the new one's access token ends
+        sooner than the one Codex has."""
+        rig, main, laptop, work = self.two_macs("codex")
+        mac = rig[on]
+        if mac is main:
+            main.use(work)
+        else:
+            borrow(laptop, work)
+        settle(rig)
+        session = mac.session("codex")
+        work.ended = "the provider ended it"
+        rig.live(900, step=60)                          # a look is refused
+        if short:
+            rig.authority.access["codex"] = 86400
+        return rig, mac, session, work, mac.sign_in(WORK, provider="codex")
+
+    @staticmethod
+    def codex_has(mac):
+        return [one for one, _login in mac.rig.authority.found(mac.live_login("codex"))]
+
+    @staticmethod
+    def told(mac):
+        return [one["message"] for one in mac.engine.notices if one["message"].startswith("Quit Codex")]
+
+    def test_s39_codex_gets_it_once_it_was_closed(self):
+        """On either Mac, also after 12 days with Codex open: meanwhile a notice says what to do, and the new one is
+        renewed as any saved one. One switch, as soon as no Codex runs."""
+        for on, short, days in (("Main", False, 0), ("Main", True, 0), ("Laptop", False, 12), ("Laptop", True, 0)):
+            with self.subTest(on=on, short=short, days=days):
+                rig, mac, session, work, new = self.again(on, short=short)
+                rig.live(60)
+                self.assertEqual((self.codex_has(mac), len(self.told(mac))), ([work], 1))
+                if days:
+                    rig.live(days * 86400, step=7200)
+                    self.assertEqual((self.codex_has(mac), len(self.told(mac))), ([work], 1))
+                session.end()
+                rig.live(30)
+                self.assertEqual((self.codex_has(mac), self.told(mac)), ([new], []))
+                rig.nothing_lost()
+
+    def test_s39_the_new_one_goes_where_the_account_goes(self):
+        """Borrowed by the Laptop, with Codex closed right after: given back, asked back and Unlink each take the new one
+        to the Main Mac, at once or once Codex has it."""
+        def given_back(rig, main, laptop, ids):
+            ask(laptop, "link-give-back", {"account": ids["Laptop"], "anyway": True})
+
+        def asked_back(rig, main, laptop, ids):
+            main.engine.action("link-recall", {"account": ids["Main"], "on": True})
+
+        def unlinked(rig, main, laptop, ids):
+            laptop.engine.action("link-unlink", {})
+        for way in (given_back, asked_back, unlinked):
+            for wait in (0, 60):
+                with self.subTest(way=way.__name__, wait=wait):
+                    rig, laptop, session, work, new = self.again()
+                    session.end()
+                    rig.live(wait)
+                    way(rig, rig["Main"], laptop, {mac.name: mac.account(WORK, "codex")["id"] for mac in rig.macs})
+                    settle(rig)
+                    rig.live(600, step=60)
+                    self.assertEqual(rig.where(new)["on"], ["Main"])
+                    rig.nothing_lost()
+
+    def test_s39_delivered_where_codex_had_renewed_its_login(self):
+        """The Main Mac's Codex renewed Work's login itself since it was saved, so the row's is an older one, and then the
+        provider ends it. The sign-in made on the Laptop takes its place there, and Codex gets it once it was closed."""
+        rig, main, laptop, work = self.two_macs("codex")
+        main.use(work)
+        settle(rig)
+        session = main.session("codex")
+        rig.live(8.5 * 86400, step=7200)
+        self.assertEqual(session.renew(), "saved")
+        work.ended = "the provider ended it"
+        rig.live(1200, step=60)
+        new = laptop.sign_in(WORK, provider="codex")
+        settle(rig)
+        session.end()
+        rig.live(300, step=60)
+        self.assertEqual((rig.where(new)["on"], self.codex_has(main)), (["Main"], [new]))
+        rig.nothing_lost()
+
+    def test_s39_a_crash_at_each_step(self):
+        """AccountDeck ends after any step of the sign-in, and of Codex getting it: the new one is there, or the owner
+        hadn't signed in yet."""
+        def make():
+            rig, main, laptop, work = self.two_macs("codex")
+            main.use(work)
+            settle(rig)
+            work.ended = "the provider ended it"
+            rig.live(900, step=60)
+            return rig
+
+        def act(rig):
+            rig["Main"].sign_in(WORK, provider="codex")
+            rig.live(120)
+
+        def then(rig, last):
+            main = rig["Main"]
+            if main.engine.recovery:                    # a switch that was cut short: Recover, as the page asks
+                main.confirm("recover", provider="codex")
+            rig.live(600, step=60)
+            made = [one for one in rig.authority.sign_ins if one.email == WORK]
+            if len(made) == 2:
+                self.assertEqual((rig.where(made[-1])["on"], self.codex_has(main)), (["Main"], made[-1:]))
+                rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, act, then, on="Main", meanwhile=(False,)), 20)
 
 
 class S30Tests(ScenarioTestCase):

@@ -263,6 +263,15 @@ class WhatTheMenuSays(unittest.TestCase):
         said, _targets = asks("link-main")
         self.assertTrue(said and all(len(one) == 1 and one[0][1] for one in said), said)
 
+    def test_another_macs_app_without_a_saved_account_in_use(self):
+        """An account in use that isn't saved there is not in what that Mac tells, so its line claims no more (F7)."""
+        own, main = states("link-linked")
+        for state in (own, main):
+            for account in state["accounts"]:
+                account["active"] = account["active"] and account["provider"] != "claude"
+        said = [text for text, _item in lines(menubar.menu_model(own, NOW, main=main)[0]) if text.startswith("Claude Desktop:")]
+        self.assertEqual(said, ["Claude Desktop: no saved account in use", "Claude Desktop: no account in use"])
+
     def test_antigravity_says_how_much_is_left(self):
         # Its rows have no `provider` of their own (contract.py): without one the menu read no number and no sign-in.
         _menu, _engine, _bar, items, _targets = bar_on("typical")

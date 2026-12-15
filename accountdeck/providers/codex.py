@@ -441,17 +441,17 @@ class Codex:
             atomic_write(path / "auth.json", json_bytes(value))
 
     def usage(self, profile, *, mode="read_only", owner="v2", persist=None, quarantine=None, account=None,
-              prepare=None):
+              prepare=None, left=None):
         """One probe of a saved auth.json through a private app-server (§5.11). Provider failures
         come back in the Reading; local ones (not installed, a refused refresh, a rotation that
         could not be stored) raise DeckError.
 
         read_only (always for the active account): blank refresh token, account/read{refreshToken:
         false}. refresh (owner "v2" only, through AccountService.renew_codex): the intact profile and
-        {refreshToken: true}, after `_may_renew`; `prepare(work)` records the renewal once nothing else
-        can refuse it, a rotated auth.json goes to `persist` (e.g. Vault.put_guarded), an unreadable or
-        incomplete one to `quarantine` (e.g. Vault.quarantine), and the helper folder is deleted only
-        after that succeeded; a "conflict" answer from `persist` raises DeckError "identity" and keeps
+        {refreshToken: true}, after `_may_renew` (which takes `left`); `prepare(work)` records the renewal
+        once nothing else can refuse it, a rotated auth.json goes to `persist` (e.g. Vault.put_guarded), an
+        unreadable or incomplete one to `quarantine` (e.g. Vault.quarantine), and the helper folder is deleted
+        only after that succeeded; a "conflict" answer from `persist` raises DeckError "identity" and keeps
         the folder. The Reading's meta says `rotated` when a renewed login came back and `unsent` when
         the token was certainly not sent; with neither it may be spent."""
         if mode not in MODES:
@@ -466,7 +466,7 @@ class Codex:
         if refresh and persist is None:
             raise ValueError("refresh mode needs persist")
         if refresh:
-            self._may_renew(profile, identity)
+            self._may_renew(profile, identity, left)
         now = self.clock()
         tokens = token_state(profile, now)
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -499,16 +499,17 @@ class Codex:
                         credential=reading.credential)
         return reading
 
-    def _may_renew(self, profile, identity):
+    def _may_renew(self, profile, identity, left=None):
         """Refuses a renewal before a helper can spend the refresh token. Who Codex holds is read here, at the
         point of consumption, not from a caller's earlier look: a login it holds is its own to renew, and one
-        that cannot be told may be any saved login. An unreachable token endpoint means an offline Mac, which
-        spends nothing and is tried again at the next read."""
+        that cannot be told may be any saved login. One of the same account that `left` names (AccountService.left:
+        this Mac gave it or put it away) is another login than the saved one. An unreachable token endpoint means
+        an offline Mac, which spends nothing and is tried again at the next read."""
         if fingerprint(profile) is None:
             raise DeckError("The saved Codex sign-in has no refresh token. Sign in again.", "login_needed")
         self.command()
         active = self.active_identity()
-        if active.status == "unknown" or active.identity == identity:
+        if active.status == "unknown" or active.identity == identity and not (left is not None and left(self.current())):
             raise DeckError("Codex may be using this login, so AccountDeck will not renew it.", "busy")
         if not self.token_endpoint_answers():
             raise ProviderError("network", detail="offline", meta={"class": "network"})

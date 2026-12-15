@@ -100,6 +100,7 @@ WORDS = {
     "bar.useReset": "Use a Limit Reset…",
     "bar.line": "{app}: {label} · {value}% {unit} ({limit})",
     "bar.none": "{app}: no account in use",
+    "bar.noneThere": "{app}: no saved account in use",
     "bar.noneOn": "{mac}’s terminals: no account in use",
     "bar.lineSignedOut": "{app}: {label} · signed out",
     "bar.waits": "{app}: out until {label} is back at {clock}",
@@ -870,7 +871,7 @@ def _app_line(section, state, provider, now, targets):
         text, ring = t("bar.waits", app=app, label=out_args.get("label") or "", clock=clock(out_args["at"], now)), \
             Ring("alarm", STEPS, False)
     elif active is None:
-        text, ring = t("bar.none", app=app), Ring("muted", 0, False, dashed=True)
+        text, ring = t("bar.noneThere" if section.remote else "bar.none", app=app), Ring("muted", 0, False, dashed=True)
     elif _signed_out(active):
         text, ring = t("bar.lineSignedOut", app=app, label=_label(active)), Ring("muted", 0, False, dashed=True)
     else:

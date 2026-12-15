@@ -727,14 +727,17 @@ def _review(client, link):
     plan = client.action("link-merge-plan")["plan"]
     main = link["main"]["name"]
     deck = (link.get("merge") or {}).get("deck")
-    lines = ["Nothing has changed yet. This is what linking does:"]
-    if deck:
+    changed = [row["text"] for row in plan["rows"] if row.get("changed")]       # confirmed once, and asked again
+    lines = ["Something changed since you confirmed. This is what linking does now:", *changed] if changed else [
+        "Nothing has changed yet. This is what linking does:"]
+    if deck and not changed:
         lines.append(f"{main}’s deck replaces this Mac’s list: {deck.get('claude_cli', 0)} Claude Code and "
                      f"{deck.get('codex', 0)} Codex accounts.")
-    lines += [row["text"] for row in plan["rows"]]
-    lines.append("Claude Desktop and Antigravity on this Mac stay as they are.")
+    lines += [row["text"] for row in plan["rows"] if not row.get("changed")]
+    if not changed:
+        lines.append("Claude Desktop and Antigravity on this Mac stay as they are.")
     print("\n".join(lines), flush=True)
-    if not _yes(f"Link this Mac to {main}?"):
+    if not _yes(f"Continue linking to {main}?" if changed else f"Link this Mac to {main}?"):
         print("Nothing was changed. Review it again with run.py --link-merge, or in AccountDeck’s window.",
               file=sys.stderr)
         return 1

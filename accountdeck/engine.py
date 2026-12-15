@@ -333,11 +333,19 @@ class Engine:
             self._cache = {}
 
     def notice(self, message, level="info", sticky=True):
-        """Posts a notice; a sticky one stays until dismissed, another leaves after two minutes."""
+        """Posts a notice; a sticky one stays until dismissed, another leaves after two minutes. Returns its id."""
         with self.lock:
-            self.notices.append({"id": f"n_{next(self._notice_ids)}", "level": level if level in contract.LEVELS else "info",
+            name = f"n_{next(self._notice_ids)}"
+            self.notices.append({"id": name, "level": level if level in contract.LEVELS else "info",
                                  "message": str(message), "at": self.clock(), "sticky": bool(sticky)})
             del self.notices[:-MAX_NOTICES]
+        self.bump()
+        return name
+
+    def drop_notice(self, name):
+        """Takes a notice away that no longer says what is."""
+        with self.lock:
+            self.notices = [one for one in self.notices if one["id"] != name]
         self.bump()
 
     def submit(self, op):

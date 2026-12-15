@@ -75,23 +75,23 @@ def _ticks(service):
 def rows(service, deck: dict) -> list[dict]:
     """The plan against the newest fresh deck, one row per account not merged yet: {"account", "label", "provider",
     "outcome", "text", "waits", "changed"} (§8.1). Changes nothing, and never raises: the state asks for it all the
-    time. `changed`: the owner confirmed another outcome for it, and confirms again (K4)."""
+    time. `changed`: the owner confirmed the plan with another outcome for it, or without it, and confirms again (K4)."""
     try:
         store = service.store
         merge = store.meta("merge")
         if store.role() != "linked" or not isinstance(merge, dict) or not isinstance(deck, dict):
             return []
-        main, outcomes, ticks = service.main_name() or MAIN, merge.get("outcomes") or {}, _ticks(service)
-        return [_row(service, deck, row, outcomes, main, ticks) for row, _link in _plan(service, merge)]
+        main, ticks = service.main_name() or MAIN, _ticks(service)
+        return [_row(service, deck, row, merge, main, ticks) for row, _link in _plan(service, merge)]
     except Exception as exc:        # noqa: BLE001 - a plan that can't be worked out shows no row, and the state goes on
         diagnostics.log_exception("link.merge_rows_failed", exc)
         return []
 
 
-def _row(service, deck, row, outcomes, main, ticks):
+def _row(service, deck, row, merge, main, ticks):
     provider, identity = row["provider"], row["identity"]
     ref = protocol.account_ref(provider, identity)
-    entry, confirmed = _entry(deck, ref), outcomes.get(ref)
+    entry, confirmed = _entry(deck, ref), (merge.get("outcomes") or {}).get(ref)
     if confirmed is not None and _under_way(service, row):
         outcome, waits = confirmed, None        # its move is on its way
     else:
@@ -106,7 +106,7 @@ def _row(service, deck, row, outcomes, main, ticks):
                            accept=outcome == "coming" and entry is None and deck.get("accept_new") is not False)
     return {"account": (entry or {}).get("id") if is_frozen(row) else row["id"], "label": label,
             "provider": provider, "outcome": outcome, "text": text, "waits": waits is not None,
-            "changed": confirmed not in (None, outcome)}
+            "changed": _asked(merge) and confirmed != outcome}
 
 
 def _plan(service, merge):
@@ -336,12 +336,13 @@ def step(service, now: float, machine=None) -> None:
     becomes `ready` with the first fresh deck. While the plan runs, the first account that may go now goes, and only
     that one: its outcome is worked out again from the current deck. The same as confirmed: it goes as soon as no
     session uses the sign-in here, and none has for OWN_SETTLE. Another one: nothing more goes, and the plan waits for
-    the owner again (`ready`). With no account left: `done`, "Linked.", and the key goes DONE_KEEP later. When no
-    account of the plan went, one that isn't the plan's may (`_later_turn`). `now` is the tick's time, `machine` its
-    observation of the processes (§6.10): without one no time without a session is counted, so nothing goes."""
+    the owner again (`ready`), or until each outcome is the confirmed one again. With no account left: `done`,
+    "Linked.", and the key goes DONE_KEEP later. When no account of the plan went, one that isn't the plan's may
+    (`_later_turn`). `now` is the tick's time, `machine` its observation of the processes (§6.10): without one no time
+    without a session is counted, so nothing goes. Nothing goes either once this Mac leaves its link (`_links`)."""
     try:
         store = service.store
-        if store.role() != "linked":
+        if not _links(store):
             return
         merge = store.meta("merge")
         if not isinstance(merge, dict) or merge.get("state") not in STATES:
@@ -357,6 +358,9 @@ def step(service, now: float, machine=None) -> None:
         if merge is not None and merge["state"] == "waiting" and service.deck is not None and service.fresh(
                 store.meta("main")):
             _write(service, {**merge, "state": "ready"})
+        elif merge is not None and merge["state"] == "ready" and _asked(merge) and isinstance(service.deck, dict) and (
+                not any(row["changed"] for row in rows(service, service.deck))):
+            _write(service, {**merge, "state": "running"})      # nothing is different any more: it goes on as confirmed
         elif working or merge is not None and merge["state"] == "running" or any(
                 _ends(service, row, link) for row, link in later):
             with ticks.lock:
@@ -372,6 +376,12 @@ def step(service, now: float, machine=None) -> None:
     except (DeckError, OSError, sqlite3.Error) as exc:
         diagnostics.log("link.merge_waits", lvl="warning", code=getattr(exc, "code", None),
                         error_type=type(exc).__name__)
+
+
+def _links(store):
+    """This Mac is a Linked one and stays it. Once it leaves (U1), its own sign-ins stay here, also one that U4 has just
+    brought back (§6.8, §0A A54 point 1)."""
+    return store.role() == "linked" and store.meta("status") not in ("unlinking", "leaving")
 
 
 def _open(service):
@@ -445,7 +455,7 @@ def _turn(service, ticks):
     with ticks.lock:
         ticks.queued = False
     store = service.store
-    if store.role() != "linked":
+    if not _links(store):
         return
     merge = store.meta("merge")
     merge = merge if isinstance(merge, dict) and merge.get("state") in STATES else None

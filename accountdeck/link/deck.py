@@ -26,7 +26,8 @@ def account_fields(seat, *, view, me, main, now, minutes, reachable=True, block=
     their names. `seat` says where the sign-in is:
 
     - "holder": the Mac that has it, None for nobody; "in_use": that Mac's terminals, or its Codex, are on it;
-    - "kept", "recalled", and "returns_at", the time it goes back while no session uses it, for one a Linked Mac borrows;
+    - "kept", "recalled", and "returns_at", the time it goes back or None while a session uses it, for one a Linked Mac
+      borrows;
     - "own": a Linked Mac's own sign-in, not merged yet or made there by hand (§7.4): nothing is given back;
     - "move": None, or the open one: {"to", "unknown", "forget"}; "forget" says that it can be forgotten.
 
@@ -236,16 +237,17 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
 
 
 def returns_at(link, provider, identity, holder, me, keep, recall):
-    """When an account a Linked Mac borrows goes back while no session uses it (§6.4), as its newest holdings say."""
+    """When an account a Linked Mac borrows goes back (§6.4), as its newest holdings say. None while a session uses it:
+    then nobody knows."""
     if holder in (None, me) or keep or recall is not None:
         return None
     peer = link.store.peer(holder)
     said = next((one for one in link.said.get(holder, ()) if (one["provider"], one["identity"]) == (provider, identity)),
                 None)
-    if peer is None or peer["heard"] is None or said is None or said.get("keep"):
+    idle = (said or {}).get("idle_s") or 0
+    if peer is None or peer["heard"] is None or said is None or said.get("keep") or idle < 1:
         return None
-    minutes = link.engine.prefs.get("link_return_minutes")
-    return round(peer["heard"] + max(0.0, minutes * 60 - (said.get("idle_s") or 0)))
+    return round(peer["heard"] + max(0.0, link.engine.prefs.get("link_return_minutes") * 60 - idle))
 
 
 def _claimed(link):

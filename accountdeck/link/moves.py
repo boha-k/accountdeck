@@ -58,6 +58,7 @@ REFUSED = {"refused": "unusable", "foreign": "unusable", "unverified": "unverifi
 BEGIN_WITHIN, ANSWER_WITHIN = 2.0, 60.0         # how long a click waits for the move thread, and for its answer
 QUIT_WITHIN = protocol.MOVE_TIMEOUT + 5
 GO_IN_WITHIN = 120.0                            # a sign-in just borrowed goes into its app this long after it came
+BACK_IN_AGAIN = 300.0                           # a switch of `_codex_back_in` that failed is tried again after this
 START_LOCKS = 3.0                               # how long a start waits for Claude Code's locks
 
 STARTING = "AccountDeck on {me} is still starting. Try again in a moment."
@@ -125,6 +126,7 @@ DELIVER_WAITS = ("{label}’s new sign-in is waiting for {main}. It stays sealed
 HOLDER_HAS_IT = "{label} is on {mac}. Ask for it back to use it here."
 HOLDER_SILENT = "{label} is on {mac}, which hasn’t answered yet. The new sign-in waits here, sealed."
 ELSEWHERE = "This account’s sign-in belongs to another computer, so it was not used here."
+QUIT_CODEX = "Quit Codex once. It still has {label}’s old sign-in, and gets the new one when no Codex runs."      # §0A A53
 TYPED_HERE = "{label} was signed in by hand on this Mac, while {mac} is using it. AccountDeck asks for it back."   # §7.4
 WAITS_FOR_OWNER = "Accept {label} on {main} first."
 FORGET_NOT_YET = "Only the Mac that sent a move can forget it, once nobody has confirmed it for 24 hours."    # §6.9
@@ -361,6 +363,8 @@ class Moves:
         self._group_tried = False               # X2 asked the relay to delete the group in this run (§6.8)
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
+        self._quit_codex = None                 # the notice that asks to quit Codex once (`_codex_back_in`)
+        self._back_in = None                    # its last switch: (the sign-in it was for, when)
         self._passing = False                   # a `_pass` is queued
         self._delivering = threading.RLock()    # one decision about a new sign-in at a time (`_deliver_lock`)
         self.places = True                      # a sign-in made here while linked is the link's (§6.5; placing_link)
@@ -1826,7 +1830,10 @@ class Moves:
         self._idle.pop((provider, identity), None)
         self.try_again(move["giver"], provider)                 # what works clears the mark (§7.2)
         if move["kind"] == "lend" and (provider == CODEX or record["health"] == "ok"):
-            who = "swap" if move["swap_for"] else self._asked.pop(provider, "owner")
+            who = self._asked.pop(provider, "owner")
+            if who == "link" and move["swap_for"]:      # auto-switch left an account that ran out: `swapped` tells it
+                who = "swap"
+                self.store.note_peer(move["giver"], swap=move["id"])
             self._to_use[key] = {"until": self._now() + GO_IN_WITHIN, "who": who, "asked": False}
         elif not brings and (self._offers.get(move["id"]) or {}).get("idle"):
             self._alert("went_back", account=key, label=self.rows.account(key)["label"], provider=provider,
@@ -1933,6 +1940,8 @@ class Moves:
             here = provider == CODEX and _fingerprint(provider, self._record(key)) == incoming["fingerprint"]
             refused = provider == CODEX and self._refused(row) and incoming.get("looked") is True
             if refused and works and not here:
+                if codex.fingerprint(self._codexs(identity)) not in (None, _fingerprint(CODEX, self._record(key))):
+                    self._save_codex(key)       # Codex renewed it by itself since it was saved: that one was refused
                 self._put_away(move["id"], provider, identity, self._record(key))
                 self.vault.remove(key)
                 works = False
@@ -2042,8 +2051,8 @@ class Moves:
         """Gives a sign-in that was just borrowed to its app, with the ordinary switch. Asked for once: when that fails,
         the account stays here, and its owner sees why. Where the borrow's own notice tells it (`took_one`,
         `moved_here`), that switch is quiet, so the borrow shows one notice, not two; and the notice comes also where
-        the pass that sees the switch done comes after GO_IN_WITHIN. A swap's switch says itself: `swapped` comes only
-        once the old account is back."""
+        the pass that sees the switch done comes after GO_IN_WITHIN. The switch of auto-switch's swap says itself:
+        `swapped` comes only once the old account is back."""
         for key, wish in list(self._to_use.items()):
             row = self.rows.account(key)
             if row is None or is_frozen(row) or (self._now() > wish["until"] and not (
@@ -2091,21 +2100,38 @@ class Moves:
                 self.store.set_account(provider, link["identity"], resume=False)
 
     def _codex_back_in(self):
-        """§0A A39 point 4 (changed 22:30): Codex here is signed in to an account with a login that this Mac put away,
-        while that account's row is usable with another record: a take put the sign-in that came into the row, in
-        place of a stored one that was refused (A39) or dead (A14). As soon as no Codex runs here, Codex gets the row's
-        sign-in by R7's switch, at each pass until it has; while a Codex runs, nothing changes in Codex. Read from what
-        is there, so a crash in between changes nothing. The login Codex had is `gone` (`_gone`): it is never saved
-        again, also not as the switch's outgoing one."""
+        """§0A A39 point 4 (changed 22:30), A53: as soon as no Codex runs here, one that is `_codex_behind` gets its
+        account's sign-in by R7's switch, at each pass until it has, and BACK_IN_AGAIN after a switch that failed; while
+        a Codex runs, nothing changes in Codex, and a notice says what helps. Read from what is there, so a crash in
+        between changes nothing. The login Codex had is `gone` (`_gone`): it is never saved again, also not as the
+        switch's outgoing one."""
+        row = self._codex_behind()
+        used = row is not None and self._in_use(CODEX)
+        if used and self._quit_codex is None:
+            self._quit_codex = self.engine.notice(QUIT_CODEX.format(label=row["label"]), "warning")
+        elif not used and self._quit_codex is not None:
+            self.engine.drop_notice(self._quit_codex)
+            self._quit_codex = None
+        if row is None or used:
+            self._back_in = None
+            return
+        fp, now = _fingerprint(CODEX, self._record(row["id"])), self._now()
+        if (self._back_in is None or self._back_in[0] != fp or now - self._back_in[1] >= BACK_IN_AGAIN) and (
+                self._go_in(row, "link")):
+            self._back_in = fp, now
+
+    def _codex_behind(self):
+        """The usable row of the account that Codex here is signed in to with a login that this Mac put away, while the
+        row has another: a take put the one that came into the row, in place of a stored one that was refused (A39) or
+        dead (A14), or the owner signed in again on this Mac (A53). Else None."""
         identity = self.engine.active_identity.get(CODEX)
         if identity is None or not self.engine.identity_known.get(CODEX):
-            return
+            return None
         row, live = self.rows.find(CODEX, identity), self._live_fp(CODEX)
         if row is None or is_frozen(row) or live is None or self.store.open_move(CODEX, identity) is not None:
-            return
+            return None
         away = {_fingerprint(CODEX, one["record"]) for _name, one in self._put_aways().get((CODEX, identity), ())}
-        if live in away and _fingerprint(CODEX, self._record(row["id"])) not in (None, live):
-            self._go_in(row, "link")
+        return row if live in away and _fingerprint(CODEX, self._record(row["id"])) not in (None, live) else None
 
     def _go_in(self, row, kind, *, quiet=False):
         """Submits the switch to this account. False when it has to be tried again: something else runs. A `quiet` one
@@ -2160,6 +2186,10 @@ class Moves:
             if abs(idle - (link["idle_s"] or 0.0)) >= protocol.IDLE_SAVE_EVERY or not idle and link["idle_s"]:
                 self.store.set_account(provider, identity, idle_s=idle)
 
+    def unused_for(self, link):
+        """For how many seconds no session has used the account of this link row: 0 while one does."""
+        return self._idle.get((link["provider"], link["identity"]), link["idle_s"] or 0.0)
+
     def _returns(self):
         """A Linked Mac gives back what its owner or a swap asked for, what the Main Mac asked for (§6.7: also when it is
         kept here), and what has been idle long enough."""
@@ -2173,8 +2203,7 @@ class Moves:
             # wish of its that a crash left behind is never a give back of the pass's.
             reason = (link["back"] if link["back"] not in ("own", "retire") else None) or (
                 "recall" if link["recall"] is not None else None) or (
-                "idle" if link["status"] == "held" and not link["keep"]
-                and self._idle.get((provider, identity), link["idle_s"] or 0.0) >= limit else None)
+                "idle" if link["status"] == "held" and not link["keep"] and self.unused_for(link) >= limit else None)
             if reason is None or reason != "manual" and self._rest(provider, identity, _fingerprint(
                     provider, self._record(row["id"]))):
                 continue
@@ -2426,7 +2455,7 @@ class Moves:
             items.append({
                 "provider": provider, "identity": identity, "main_id": link["main_id"], "epoch": link["epoch"],
                 "status": "kept" if unlinked else link["status"], "keep": link["keep"],
-                "idle_s": self._idle.get((provider, identity), link["idle_s"] or 0.0),
+                "idle_s": self.unused_for(link),
                 "login_ends_at": login_ends(row["flags"]) if provider == CLAUDE else None,
                 "health": ("ok" if self.repairing(row) else "needs_signin") if not self._works(row) else (
                     "refused" if self._refused(row) else row["flags"].get("health", "ok")),
@@ -3054,11 +3083,46 @@ class Moves:
             if epoch is not None:
                 record["link_epoch"] = epoch
             return self.cli.save(record, source="delivery" if later else "enrollment")
+        instead_of = None if back else self._codexs_away(record, later=later)
         key = self.engine.accounts.save(CODEX, record, codex.Codex.identity(record), source="login", owner="v2",
-                                        back=back)
+                                        back=back, instead_of=instead_of)
         if epoch is not None:
             self.vault.put(EPOCH + key, {"v": 1, "epoch": epoch})
         return key
+
+    def _codexs(self, identity):
+        """The login of this account that Codex here has; None: another account's, none, or one that can't be read."""
+        try:
+            login = self.engine.providers[CODEX].current()
+        except DeckError:
+            return None
+        return login if codex.identity_key(login) == identity else None
+
+    def _codexs_away(self, record, *, later=False):
+        """Codex here may be signed in to the account of the new sign-in `record` with another login (§0A A53). Nothing
+        else would put the new one into Codex, and whatever takes the account out of use here saves Codex's login over
+        the row's record first, as that is normally the one in use (`_save_codex`): the new one would be lost. So
+        Codex's is put away before the new one is saved, whether it still works or not: it is never saved again
+        (`AccountService.left`), and Codex gets the new one once no Codex runs here (`_codex_back_in`). The row has it
+        until then, also where Codex had renewed it by itself, so a crash in between leaves the account as it was. On a
+        Linked Mac it gets the mark of a copied Mac's: it doesn't come back at Unlink, as it may have been lent. Returns
+        Codex's login, which the new one takes the place of whichever ends later, or None where nothing is done.
+
+        `later`: `record` waited sealed, so Codex's login may be the newer one: one that ends later stays, unless a look
+        at it was refused. Nothing is done either where the row is frozen, or for a `record` that replaces no other
+        (`codex.freshness`)."""
+        identity, ends = codex.identity_key(record), codex.freshness(record)
+        row, login = self.rows.find(CODEX, identity), self._codexs(identity)
+        fp = codex.fingerprint(login)
+        if fp in (None, codex.fingerprint(record)) or is_frozen(row) or ends is None or later and (
+                codex.freshness(login) or 0.0) > ends and not (row and self._refused(row)):
+            return None
+        if all(_fingerprint(CODEX, one["record"]) != fp for _name, one in self._put_aways().get((CODEX, identity), ())):
+            if row is not None:
+                self._save_codex(row["id"])
+            self._put_away(os.urandom(16).hex(), CODEX, identity, login,
+                           copied=True if self.store.role() == "linked" else None)
+        return login
 
     def _begin_delivery(self, provider, identity, record, fp):
         """D1, then D2. A newer sign-in takes the place of a delivery of the account that still waits."""
@@ -3582,19 +3646,21 @@ class Moves:
         case, by the wall clock, so only where its time lies after the link began, and at the second pass that finds
         it that old, 7 days after the first (`aged`): a clock that was far behind when it was put away, or that is far
         ahead for a while, deletes nothing (REVIEW-CODE-2 R2-5). Not one whose own move is open, nor one that a delivery
-        of T6 waiting for its answer carries; a leftover `link-out` doesn't hold it back (§0A A28 point 4). A crash
+        of T6 waiting for its answer carries; a leftover `link-out` doesn't hold it back (§0A A28 point 4). Nor the one
+        that Codex here still has: only this record says that it is nobody's (`_codex_behind`, §0A A53). A crash
         anywhere: the next pass does it."""
         put_aways = self._put_aways()
         if not put_aways:
             return
-        now, began = self.engine.clock(), self.store.meta("created")
+        now, began, in_codex = self.engine.clock(), self.store.meta("created"), self._live_fp(CODEX)
         carried = {(self._record(OUT + move["id"]) or {}).get("retired") for move in self.store.moves(open_only=True)
                    if (move["side"], move["kind"]) == ("giver", "deliver")}
         for (provider, identity), kept in put_aways.items():
             ends, claim = self._working_end(provider, identity), self._claimed_until(provider, identity)
             for name, one in kept:
                 move = self.store.move(name)
-                if name in carried or move is not None and move["closed"] is None:
+                if name in carried or move is not None and move["closed"] is None or provider == CODEX and (
+                        in_codex is not None and _fingerprint(CODEX, one["record"]) == in_codex):
                     continue
                 at, seen, aged = (value if _number(value) else None for value in (
                     one.get("at"), one.get("seen"), one.get("aged")))
@@ -4774,6 +4840,9 @@ class Moves:
         self._newer.clear()
         self._accounts = {}
         self._giving = self._unlinked_at = self._waits_told = None
+        if self._quit_codex is not None:
+            self.engine.drop_notice(self._quit_codex)
+            self._quit_codex = None
         self.service.unlinked = False
         self.started = self.store.role() == "standalone"
 

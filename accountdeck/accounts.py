@@ -144,10 +144,12 @@ class AccountService:
             raise DeckError("Choose Claude or Codex.", "invalid")
         return self.save(provider, profile, info, label=label, source="capture", owner=owner)
 
-    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2", back=False) -> str:
+    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2", back=False,
+             instead_of=None) -> str:
         """Stores a captured profile under its identity (a new account or the saved one). An account whose
         sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event). `back`: a
-        sign-in this Mac put away comes back by the link's own rule (SPEC §6.14, T7), so `left` doesn't hold it."""
+        sign-in this Mac put away comes back by the link's own rule (SPEC §6.14, T7), so `left` doesn't hold it.
+        `instead_of`: the Codex login that this one takes the place of, whichever ends later (§0A A53)."""
         existing = self.store.find(provider, info["identity"])
         if provider == "codex" and not back and self.left(profile, existing):
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason="gone",
@@ -177,7 +179,7 @@ class AccountService:
         else:
             key = existing["id"]
             with self._locked(key):
-                self._save_over(existing, provider, profile, info, source)
+                self._save_over(existing, provider, profile, info, source, instead_of)
         with self._series_lock:
             self._series.pop(key, None)
         if self.unsaved.get(provider) and self.unsaved[provider]["identity"] == info["identity"]:
@@ -216,7 +218,7 @@ class AccountService:
             self.store.observe(key, row["usage"], at=row["last_good_at"])
             self.store.update(key, last_outcome=row["last_outcome"] or "2xx")
 
-    def _save_over(self, existing, provider, profile, info, source):
+    def _save_over(self, existing, provider, profile, info, source, instead_of=None):
         """Replaces a saved account's profile with a newer capture of the same identity (under its lock)."""
         key = existing["id"]
         if is_frozen(self.store.account(key)):
@@ -229,10 +231,12 @@ class AccountService:
         self.store.save_account(provider, info["identity"], existing["label"], email,
                                 info.get("plan", ""), info.get("org", "") or existing["org"] or "")
         if provider == "codex":
-            # A dead one is replaced by any other that can be renewed, whichever access token ends later (SPEC §6.5,
-            # §0A A14); one with no freshness can't be, or says a made-up end (§0A A18 point 3).
-            previous = self._stored(key) if existing["credential_state"] == "reauth_required" and (
-                freshness(profile) is not None) else None
+            # A dead one, or the login that this one is saved `instead_of`, is replaced by any other that can be
+            # renewed, whichever access token ends later (SPEC §6.5, §0A A14); one with no freshness can't be, or says
+            # a made-up end (§0A A18 point 3).
+            over = existing["credential_state"] == "reauth_required" or instead_of is not None and (
+                fingerprint(self._stored(key)) == fingerprint(instead_of))
+            previous = self._stored(key) if over and freshness(profile) is not None else None
             if self.vault.put_guarded(key, profile, "live", identity_key, freshness, previous=previous) == "conflict":
                 raise DeckError("The saved Codex sign-in belongs to another account. Nothing was changed.",
                                 "identity")
@@ -422,15 +426,18 @@ class AccountService:
             read_only = True
         else:
             active = found.identity == account["identity"]
-        mode = "read_only"
         if active:
             try:
                 live = codex.current()
             except DeckError:
                 live = None
             if live is not None and identity_key(live) == account["identity"]:
-                profile = live
-        elif not read_only and renewal is None and not self.held(account["identity"]) and refresh_due(
+                # One this Mac gave or put away (`left`) isn't the account's any more: the saved one is, which Codex
+                # doesn't have yet, so it is read and renewed as any other account's (SPEC §0A A53).
+                active = not self.left(live, account)
+                profile = live if active else profile
+        mode = "read_only"
+        if not active and not read_only and renewal is None and not self.held(account["identity"]) and refresh_due(
                 token_state(profile, now), owner=account["owner"], last_attempt=flags.get("refresh_attempt"),
                 now=now, failures=int(flags.get("refresh_failures") or 0)):
             mode = "refresh"
@@ -506,7 +513,7 @@ class AccountService:
 
             reading = self.providers["codex"].usage(profile, mode="refresh", owner=account["owner"], persist=persist,
                                                     quarantine=lambda raw: self.vault.quarantine(key, raw), account=key,
-                                                    prepare=prepare)
+                                                    prepare=prepare, left=lambda login: self.left(login, account))
             if reading.meta.get("rotated") or reading.meta.get("unsent"):
                 self.vault.remove(name)
                 if reading.meta.get("rotated"):
