@@ -615,8 +615,9 @@ class ActionTests(RigTestCase):
         self.assertEqual(main.link.name(), "studio two 2")
         rig.run()
         self.assertEqual(laptop.link.main_name(), "studio two 2")
-        for name in ("", "   ", "x" * (protocol.NAME_MAX + 1), None):
+        for name in ("", "   ", "x" * (protocol.NAME_MAX + 1), None, "\u3164\u3164", "\u2800"):     # fillers draw nothing
             self.refused(laptop, "link-rename-mac", {"name": name}, "invalid")
+        self.assertEqual(laptop.link.name(), "Studio Two")
 
     def test_try_again_opens_a_new_carrier_at_once(self):
         """§4.10: without waiting out the pause after failures."""
@@ -1621,14 +1622,16 @@ class NoteTests(RigTestCase):
     def test_a_mac_that_renames_itself_from_afar_leaves_a_line(self):
         """REVIEW-SECURITY-2 V5's line, §0A A18 point 6, A34 point 6: "{old name} now calls itself {new name}." in the
         Main Mac's history, with the name the Main Mac shows, also when that one needs a number; a ctl with the same
-        name again leaves none."""
+        name again leaves none, nor one with a name that reads as the one shown (pairing.same_name), which is kept as
+        that Mac spells it."""
         rig, main, laptop = self.linked()
 
         def calls_itself(name):
             self.send(laptop, lambda note: {**note, "name": name})
             self.take(main)
             return main.link.store.peer(laptop.id)["name"]
-        self.assertEqual([calls_itself(name) for name in ("Air", "Main", "Main")], ["Air", "Main 2", "Main 2"])
+        self.assertEqual([calls_itself(name) for name in ("Air", "Main", "Main", "\u041cain")],     # a Cyrillic Em
+                         ["Air", "Main 2", "Main 2", "\u041cain 2"])
         self.assertEqual([event["message"] for event in main.engine.store.events(2)],
                          [words.calls_itself("Air", "Main 2"), words.calls_itself("Laptop", "Air")])
         self.assertEqual(words.calls_itself("Laptop", "Air"), "Laptop now calls itself Air.")

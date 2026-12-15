@@ -36,7 +36,7 @@ from . import crypto, deck as deck_module, keyring as keyring_module, merge as m
 from .carrier import CarrierError, FolderCarrier
 from .keyring import Keyring, NewerItem, NoteCounter, came_along
 from .moves import Moves
-from .pairing import Pairing, numbered
+from .pairing import Pairing, clean_name, numbered, same_name
 from .relay import RelayCarrier
 from .store import LinkStore
 
@@ -1915,11 +1915,12 @@ class LinkService:
     # ---- any Mac ----
     def _link_rename_mac(self, body):
         """This Mac's name, 1 to NAME_MAX characters on one line. The Main Mac keeps the names apart: one that a Linked
-        Mac has gets a number (§4.7, §0A A18). Every note says it from now on."""
+        Mac has gets a number (§4.7, §0A A18). Every note says it from now on. A name that draws nothing is refused as
+        an empty one is: the other Macs would show it as "Another Mac" (pairing.clean_name, §0A A37 point 3)."""
         name = body.get("name")
         name = " ".join("".join(char if char.isprintable() else " " for char in name).split()) if isinstance(
             name, str) else ""
-        if not 1 <= len(name) <= protocol.NAME_MAX:
+        if not 1 <= len(name) <= protocol.NAME_MAX or not clean_name(name, otherwise=""):
             raise DeckError(f"Give this Mac a name of up to {protocol.NAME_MAX} characters.", "invalid")
         if self.role == "main":
             name = numbered(name, [peer["name"] for peer in self.store.peers()])
@@ -2824,8 +2825,8 @@ class LinkService:
                 fields.update(app=note["app"], pv_min=note["pv_range"][0], pv_max=note["pv_range"][1],
                               **({"name": name} if name is not None else {}),
                               **({"info": {**peer["info"], **info}} if info else {}))
-                if name is not None and self.role == "main":
-                    renamed = peer["name"], name
+                if name is not None and self.role == "main" and not same_name(peer["name"], name):
+                    renamed = peer["name"], name        # a new spelling of the same name is no news (§0A A34 point 6)
                 if fresh:
                     store.raise_epoch_floor(note["floor"])
                     fields.update(otk=note["otk"], heard=self.engine.clock())
