@@ -16,7 +16,9 @@ from accountdeck.link.moves import Moves, _Queue
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers import codex
+from accountdeck.providers.base import OAUTH_PROFILE_URL
 from accountdeck.providers.claude_cli import profile
+from accountdeck.providers.errors import ProviderError, classify_http
 from accountdeck.providers.fake import unsigned_jwt
 from accountdeck.switch_cli import CLITransaction
 from tests.test_link_recover import RestoreTestCase
@@ -1116,6 +1118,105 @@ class BesideADeclinedReturnTests(TwoMacsTestCase):
                 marked = laptop.link.store.peer(main.id)["info"].get("unusable") or {}
                 self.assertEqual(provider in marked, provider == "claude_cli")
                 rig.nothing_lost()
+
+
+class UnnamedDeliveryTests(DeliverTestCase):
+    """§0A A34 point 5 (REVIEW-SECURITY-2 V7, its walk `x_delivery_owner.py`): a Claude Code sign-in that Claude hasn't
+    named never replaces one that works on the Main Mac. It goes into a row whose own doesn't work, unnamed, as before;
+    and every delivery from another Mac leaves a line in the Main Mac's history that says what became of it."""
+
+    def forged(self, rig, main, laptop, work, email="evil@example.test", *, answers=False, checked=True):
+        """A Laptop in the wrong hands delivers a login of an account of its own, written as Work's. The Main Mac renews
+        it (it is a real login), and its lookup of whose it is gets no answer, unless `answers`. Its SignIn. Not
+        `checked`: where that login ends up filed under Work by the forgery itself (on the Laptop, which keeps a
+        declined one, or in a row whose own sign-in doesn't work), the rig's check would stop at it."""
+        if not checked:
+            rig.check = lambda *args, **kwargs: None
+        evil, (credentials, account) = rig.authority.sign_in("claude_cli", email)
+        record = profile(credentials, {**account, "accountUuid": work.identity, "emailAddress": WORK}, laptop.clock())
+        if not answers:
+            adapter = main.engine.cli.adapter
+            asks = adapter.http
+
+            def http(method, url, *, token=None, **how):
+                if (method, url) == ("GET", OAUTH_PROFILE_URL) and rig.authority.admit(main.name, token) is evil:
+                    raise ProviderError(classify_http(url, 403), http=403, meta={"status": 403, "class": "4xx"})
+                return asks(method, url, token=token, **how)
+            adapter.http = http
+        rig.may_lose(evil)
+        laptop.link.moves.deliver("claude_cli", record, discard=lambda: None)
+        for _ in range(4):
+            rig.run()
+            laptop.tick()
+            main.tick()
+        rig.run()
+        return evil
+
+    @staticmethod
+    def lines(main):
+        return [event["message"] for event in reversed(main.engine.store.events(50)) if "Laptop sent" in event["message"]]
+
+    def test_one_that_claude_does_not_name_is_put_away(self):
+        """The review's walk. Before, it went into Work's record unconfirmed, and its owner's own login went out of use."""
+        rig, main, laptop, work = self.two_macs()
+        before, label = main.record(work)["fingerprint"], main.account(work)["label"]
+        evil = self.forged(rig, main, laptop, work)
+        (away,) = [main.link.moves._record("link-retired-" + name) for name in main.link.moves._ids("link-retired-")]
+        self.assertEqual((main.record(work)["fingerprint"], away["unnamed"], [(move["kind"], move["state"]) for move in (
+            main.tables().moves)]), (before, True, [("deliver", "took")]))
+        self.assertEqual(self.lines(main), [f"Laptop sent a sign-in for {label} that Claude didn’t confirm as this "
+                                            "account’s. The one on this Mac works, so the one that came was put away."])
+        main.use(WORK)
+        self.assertEqual(main.live(), work.identity)
+        rig.nothing_lost(evil)                          # the forged one lies put away
+
+    def test_the_next_one_is_declined_while_one_lies_put_away(self):
+        """They don't pile up: one put away for each account, and the next is declined `unverified`. Before, three of
+        them pushed Work's own login out of its three generations."""
+        rig, main, laptop, work = self.two_macs()
+        before, label = main.record(work)["fingerprint"], main.account(work)["label"]
+        for number in range(2):
+            self.forged(rig, main, laptop, work, f"evil{number}@example.test", checked=False)
+        self.assertEqual([(move["state"], move["reason"]) for move in main.tables().moves], [
+            ("took", None), ("declined", "unverified")])
+        self.assertEqual((main.record(work)["fingerprint"], len(main.link.moves._ids("link-retired-"))), (before, 1))
+        self.assertEqual(self.lines(main)[1:], [f"Laptop sent a new sign-in for {label}. It wasn’t taken."])
+
+    def test_one_claude_names_as_another_account_s_is_declined(self):
+        """The review's control: with the lookup answering, the sign-in is another account's, and is declined."""
+        rig, main, laptop, work = self.two_macs()
+        before, label = main.record(work)["fingerprint"], main.account(work)["label"]
+        self.forged(rig, main, laptop, work, answers=True, checked=False)
+        self.assertEqual(([(move["state"], move["reason"]) for move in main.tables().moves], main.record(work)[
+            "fingerprint"]), ([("declined", "unusable")], before))
+        self.assertIn("wrong_account", [window for window, _key, _args in main.link.alerts])
+        self.assertEqual(self.lines(main), [f"Laptop sent a new sign-in for {label}. It wasn’t taken."])
+
+    def test_into_one_that_does_not_work_it_goes_unnamed(self):
+        """Work's own sign-in on the Main Mac has ended: the one that came goes into its row, not confirmed, as before."""
+        rig, main, laptop, work = self.two_macs()
+        label = main.account(work)["label"]
+        work.ended = "by its owner"
+        rig.live(9 * 3600, step=3600)                   # Work isn't in use, so its renewal is tried, and refused
+        self.assertIn(("claude_cli", work.identity), main.asks())
+        evil = self.forged(rig, main, laptop, work, checked=False)
+        record = main.record(work)
+        self.assertEqual((rig.where(evil)["on"], record.get("verified") == record["fingerprint"]), (["Main"], False))
+        self.assertEqual(self.lines(main), [f"Laptop sent a new sign-in for {label}. This Mac uses it now."])
+
+    def test_a_codex_one_beside_one_that_works_is_put_away_with_a_line(self):
+        """Codex as before (§0A A18 point 3 c), now with its line."""
+        rig, main, laptop, work = self.two_macs("codex")
+        label = main.account(work, "codex")["label"]
+        again = self.signed_in(laptop, WORK, "codex")
+        rig.run()
+        laptop.tick()
+        rig.run()
+        self.assertEqual((rig.where(work)["on"], [place.partition(":")[0] for place in rig.where(again)["put away"]]),
+                         (["Main"], ["Main"]))
+        self.assertEqual(self.lines(main), [f"Laptop sent a new sign-in for {label}. The one on this Mac works, so the "
+                                            "new one was put away."])
+        rig.nothing_lost()
 
 
 class DeliverMoreTests(DeliverTestCase):

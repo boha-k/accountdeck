@@ -96,6 +96,16 @@ FAILED = "This sign-in could not be moved, so it stays where it was."
 WAY = "Cancelled: your terminals get another account now."
 CLAIM = "{mac} says it has {label}. This Mac put its own sign-in for it away."      # the history line (§4.9)
 NEWER_BACK = "{label} came back from {mac}. It is newer than the sign-in here, which was put away."     # §4.9, §6.4
+# What became of a delivery from another Mac: one line each in the Main Mac's history (§0A A34 point 5). A new account
+# has its own ("{mac} added {e-mail}.", LinkService.added).
+DELIVERED = {"taken": "{mac} sent a new sign-in for {label}. This Mac uses it now.",
+             "kept": "{mac} sent a sign-in for {label}. The one on this Mac is newer, so it stays.",
+             "put_away": "{mac} sent a new sign-in for {label}. The one on this Mac works, so the new one was put away.",
+             "unnamed": "{mac} sent a sign-in for {label} that Claude didn’t confirm as this account’s. The one on this "
+                        "Mac works, so the one that came was put away.",
+             "same": "{mac} sent {label}’s sign-in, which this Mac already has.",
+             "declined": "{mac} sent a new sign-in for {label}. It wasn’t taken."}
+DELIVERED_UNKNOWN = "{mac} sent a sign-in of an account this Mac doesn’t have. It wasn’t taken."
 # What the other Mac's answer means for the one who asked for a lend.
 DECLINED = {"capacity": FULL, "unusable": "This sign-in didn’t work on {mac}.",
             "unverified": "{mac} could not check this sign-in with Claude just now.",
@@ -1349,6 +1359,7 @@ class Moves:
                     if reason == "stale_epoch":     # the giver goes again above it: this note's floor tells it (§6.2)
                         self.store.raise_epoch_floor(self._known_epoch(provider, identity))
                 diagnostics.log("link.declined", kind=offer["kind"], move=protocol.short_ref("mv", name), reason=reason)
+                self._delivery_line({**fields, "id": name}, "same" if reason == "taken" else "declined")
                 self._changed()
                 return
             self.store.add_move(name, state="taking", **fields)
@@ -1648,6 +1659,8 @@ class Moves:
                 self.service.added(key)             # the history line: "{mac} added {e-mail}."
             except Exception as exc:            # noqa: BLE001 - a history line never breaks a move
                 diagnostics.log("link.history_failed", error=type(exc).__name__)
+        elif delivery:
+            self._delivery_line(move, "taken", key)
         self._drop_taken(move)
         self._idle.pop((provider, identity), None)
         self.try_again(move["giver"], provider)                 # what works clears the mark (§7.2)
@@ -1735,25 +1748,42 @@ class Moves:
         """R5 on the Main Mac for an account whose row is usable here (§6.5): saved as a sign-in made on another Mac,
         which may be the older one, so a stored one that is newer and works stays (`older`). A Codex one never replaces
         a stored one that works (§0A A18 point 3 c): it is put away, and T7 brings it back once the stored one is dead;
-        so too a Codex return above the row's epoch (§6.4), whose epoch the stored one gets. "took" is said only when
-        the vault has the one that came, or the stored one works."""
+        so too a Codex return above the row's epoch (§6.4), whose epoch the stored one gets. Nor does a Claude Code one
+        that Claude hasn't named (no `verified`: the lookup of R4b gave no answer, or R4b none at all): it is put away
+        too, one per account, and the next is declined `unverified` (§0A A34 point 5). Into a stored one that doesn't
+        work it goes unnamed, as before, and shows as not confirmed. "took" is said only when the vault has the one
+        that came, or the stored one works."""
         provider, identity, key, me = move["provider"], move["identity"], row["id"], self.store.meta("mac")
         record = dict(incoming["record"])
         with self._account(key), self._record_lock(provider, key):
             row = self.rows.account(key)
             if row is None or is_frozen(row):
                 raise _Wait(CHANGED)
-            works = provider == CLAUDE or row["credential_state"] != "reauth_required" and self._record(key) is not None
             if provider == CLAUDE:
+                works, named = self._works(row) and self._record(key) is not None, record.get("verified") == record.get(
+                    "fingerprint")
+            else:
+                works, named = row["credential_state"] != "reauth_required" and self._record(key) is not None, True
+            outcome = None
+            if provider == CLAUDE and works and not named:
+                if self._unnamed_away(identity):
+                    self._decline(move, "unverified")       # one lies put away already: they don't pile up
+                    return
+                self._put_away(move["id"], provider, identity, record, unnamed=True)
+                outcome = "unnamed"
+            elif provider == CLAUDE:
                 self.cli.save(_named(record, row["email"]), source="delivery")
             elif works:
                 self._put_away(move["id"], provider, identity, record)
+                outcome = "put_away"
             else:                               # a dead one is replaced by any other (§0A A14)
                 self.engine.accounts.save(CODEX, record, {**codex.Codex.identity(record), "email": row["email"]},
                                           source="login", owner="v2")
             if not works and _fingerprint(provider, self._record(key)) != incoming["fingerprint"]:
                 self._decline(move, "busy")     # nothing would work then: the other Mac keeps it
                 return
+            if outcome is None:                 # `older` keeps a stored one that is newer (§0A A24 point 3)
+                outcome = "taken" if _fingerprint(provider, self._record(key)) == incoming["fingerprint"] else "kept"
             epoch = max(move["epoch"], self.store.next_epoch()) if move["kind"] == "deliver" else move["epoch"]
             self.set_epoch(self.rows.account(key), epoch)
             follows = self._brought_by_another(row, move["giver"])
@@ -1766,15 +1796,32 @@ class Moves:
                 self.store.set_move(move["id"], "took")
         diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
                         acct=diagnostics.account_ref(key))
+        self._delivery_line(move, outcome, key)
         self._drop_taken(move)
         self.try_again(move["giver"], provider)
         self._changed()
 
-    def _put_away(self, name, provider, identity, record, *, copied=None, seen=None):
+    def _unnamed_away(self, identity):
+        """A Claude Code sign-in of this account that Claude hasn't named lies put away here already (§0A A34 point 5)."""
+        return any(one.get("unnamed") for _name, one in self._put_aways().get((CLAUDE, identity), ()))
+
+    def _delivery_line(self, move, outcome, key=None):
+        """The Main Mac's history line for a delivery from another Mac: what became of it (§0A A34 point 5)."""
+        if move["kind"] != "deliver" or move["giver"] == self.store.meta("mac"):
+            return
+        row = self.rows.account(key) if key is not None else self.rows.find(move["provider"], move["identity"])
+        text = DELIVERED[outcome] if row is not None else DELIVERED_UNKNOWN
+        try:
+            self.engine.store.event("link", text.format(mac=self._name(move["giver"]), label=row and row["label"]))
+        except Exception as exc:                # noqa: BLE001 - a history line never breaks a move
+            diagnostics.log("link.history_failed", error=type(exc).__name__)
+
+    def _put_away(self, name, provider, identity, record, *, copied=None, seen=None, unnamed=False):
         """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
-        about it from here. `copied`: the mark of a copied Mac."""
+        about it from here. `copied`: the mark of a copied Mac. `unnamed`: a delivery that Claude didn't name."""
         self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
-                                        "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied})
+                                        "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied,
+                                        **({"unnamed": True} if unnamed else {})})
         diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
     def _drop_taken(self, move):
@@ -1791,6 +1838,7 @@ class Moves:
         with self._step():
             self.store.set_move(move["id"], "declined", reason=reason)
         diagnostics.log("link.declined", kind=move["kind"], move=protocol.short_ref("mv", move["id"]), reason=reason)
+        self._delivery_line(move, "declined")
         self._drop_taken(move)
         self._changed()
 
