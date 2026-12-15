@@ -504,7 +504,9 @@ _ACCOUNT_COLUMNS = (
 _SELECT_ACCOUNTS = "SELECT " + ", ".join(_ACCOUNT_COLUMNS) + " FROM accounts"
 _UPDATABLE = frozenset(_ACCOUNT_COLUMNS) - {"id", "provider", "identity", "created", "updated"}
 _JSON_COLUMNS = ("last_good_usage", "flags")
-_ALERT_ID = re.compile(r"al_([1-9][0-9]*)")       # one spelling per alert: ASCII digits, no leading zero (§0A A34)
+# One spelling per alert: ASCII digits, no leading zero (§0A A34), and at most 18 of them, which sqlite's integer holds
+# all of: a longer one names no alert, where it would fail inside (§0A A38 point 6, REVIEW-SECURITY-3 C5).
+_ALERT_ID = re.compile(r"al_([1-9][0-9]{0,17})")
 
 
 def _statements(script):

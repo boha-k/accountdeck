@@ -375,6 +375,31 @@ class RequestTests(RigTestCase):
                     self.assertEqual((alert["dismissed"], alert["snoozed_until"]), (False, None))
         self.assertEqual([main.engine.store.update_alert(spelling, dismissed=True)          # also in the store itself
                           for spelling in ("al_0" + number, "al_" + arabic)], [False, False])
+        # REVIEW-SECURITY-3 C5, §0A A38 point 6: an id of more than 18 digits names no alert, where sqlite's integer
+        # would fail inside. From afar it is answered as any other id that names none.
+        long, store = "al_" + "9" * 19, main.engine.store        # above sqlite's largest integer
+        with store.lock:                                            # an alert whose id has 18 digits is still one
+            store.db.execute("INSERT INTO alerts(id, kind, level, title, at) VALUES(?, 'low', 'warning', 'Big', ?)",
+                             (10 ** 17, main.engine.clock()))
+            store.db.commit()
+        self.assertEqual((store.update_alert(long, dismissed=True), service_module._alert_number(long),
+                          store.update_alert("al_" + "9" * 18, dismissed=True),
+                          store.update_alert(f"al_{10 ** 17}", dismissed=True)), (False, None, False, True))
+        self.assertEqual(self.ask(rig, laptop, lambda: laptop.engine.action("dismiss-alert", {"alert": long,
+                                                                                             "mac": there})), ({}, None))
+
+    def test_a_cancel_from_afar_stops_only_the_job_it_names(self):
+        """REVIEW-SECURITY-3 C1, §0A A38 point 6: here a `cancel` without its `op` stops whatever job runs. From afar
+        one without it, or with an `op` that is no text, is refused (`invalid`) and stops nothing; one that names its
+        job runs as before."""
+        rig, main, laptop, _key = self.linked()
+        with mock.patch.object(main.engine.runner, "cancel", return_value=True) as cancel:
+            for body in ({}, {"op": None}, {"op": 7}):
+                with self.subTest(body=body), self.assertRaises(DeckError) as refused:
+                    main.link.serve("cancel", body, laptop.id)
+                self.assertEqual(refused.exception.code, "invalid")
+            main.link.serve("cancel", {"op": "op_1"}, laptop.id)
+        self.assertEqual(cancel.call_args_list, [mock.call("op_1")])
 
     def test_one_mac_s_requests_cannot_push_the_other_lines_out_of_the_history(self):
         """REVIEW-SECURITY-2 V2, §0A A34 point 2, the review's steps: the Laptop removes an account from afar, then sends
@@ -496,7 +521,8 @@ class RequestTests(RigTestCase):
 
     def test_only_what_may_be_asked_from_afar_runs(self):
         """§5.3: each name of contract.ACTIONS on protocol.REMOTE_ACTIONS reaches the code path of a click, with `via`;
-        every other one is refused, also one that contract.ACTIONS gains later. A borrow goes to the moves instead."""
+        every other one is refused, also one that contract.ACTIONS gains later. A borrow goes to the moves instead. A
+        `cancel` names its job (C1)."""
         rig, main, laptop, _key = self.linked()
         ran = []
         with mock.patch.object(main.engine, "action", side_effect=lambda name, body: ran.append((name, body)) or {}), \
@@ -504,7 +530,8 @@ class RequestTests(RigTestCase):
                 mock.patch.object(main.engine, "update_settings", return_value={}):
             for name in contract.ACTIONS:
                 if name in protocol.REMOTE_ACTIONS and name != "link-borrow":
-                    main.link.serve(name, {"patch": {}} if name == "settings" else {}, laptop.id)
+                    main.link.serve(name, {"patch": {}} if name == "settings" else {"op": "op_1"} if name == "cancel" else {},
+                                    laptop.id)
                 else:
                     with self.assertRaises(DeckError) as refused:
                         main.link.serve(name, {}, laptop.id)

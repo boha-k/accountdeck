@@ -1327,8 +1327,9 @@ class LinkService:
     def serve(self, name, body, via):
         """On the Main Mac: runs what the Linked Mac `via` asked for (`remote` there), as a click here would. What isn't in
         protocol.REMOTE_ACTIONS is refused, and so is a setting every Mac keeps for itself, and the dismissal or snooze
-        of an alert about what another Mac did (§5.3, §0A A18). `refresh` and `verify` of one account run at most every
-        READ_GAP for each Mac; one that comes sooner runs nothing and answers as if it had."""
+        of an alert about what another Mac did (§5.3, §0A A18), and a `cancel` that doesn't name its job (`op`, §0A A38
+        point 6). `refresh` and `verify` of one account run at most every READ_GAP for each Mac; one that comes sooner
+        runs nothing and answers as if it had."""
         if name not in protocol.REMOTE_ACTIONS or name == "link-borrow":     # a borrow goes to the moves (`_serve_one`)
             raise DeckError(words.do_this_on(self.name()), "unsupported")
         if name == "history":
@@ -1341,6 +1342,8 @@ class LinkService:
             return self.engine.update_settings(patch)
         if name in ("dismiss-alert", "snooze-alert") and self._about_a_mac(body.get("alert")):
             raise DeckError(words.do_this_on(self.name()), "unsupported")
+        if name == "cancel" and not isinstance(body.get("op"), str):     # here it would stop whatever job runs (C1)
+            raise DeckError("Choose the job to stop.", "invalid")
         if name in ("refresh", "verify"):
             target = body.get("id") if isinstance(body.get("id"), str) else None
             key, now = (via, name, target), self._uptime()
