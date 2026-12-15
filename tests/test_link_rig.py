@@ -691,6 +691,39 @@ class MacTests(RigTestCase):
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].add("claude_cli", HOME), back, power=True,
                                             meanwhile=(False,), between=Mac.damage_database), 2)
 
+    def test_a_sweep_crashes_at_one_moment_in_four_and_at_each_of_a_short_scene(self):
+        """`crash_everywhere` crashes the Mac at a scene's first moment and from there at one in 4, unless
+        ACCOUNTDECK_RIG_EVERY gives another number (1: every one), and answers as many moments as when it crashes it at
+        every one. A scene that leaves it three crashes or fewer so has every moment played. A failure names the
+        switch."""
+        def make():
+            rig = self.rig()
+            rig.mac("Main").add("claude_cli", WORK)
+            return rig
+
+        def sweep(every, act, then=lambda rig, last: crashed.append(last)):
+            crashed.clear()
+            with mock.patch("tests.link_rig.RIG_EVERY", every):
+                return crash_everywhere(make, act, then, meanwhile=(False,)), list(crashed)
+
+        def add(*names):                                            # five moments an account
+            return lambda rig: [rig["Main"].add("claude_cli", name) for name in names]
+
+        def second(rig, last):
+            crashed.append(last)
+            self.assertEqual(len(crashed), 1)
+        crashed, four = [], add(HOME, "a@example.test", "b@example.test", "c@example.test")
+        (moments, every_one), (strided, some) = sweep("1", four), sweep(None, four)
+        self.assertEqual((strided, some), (moments, every_one[::4]))
+        self.assertGreater(moments, 12)
+        (moments, every_one), (strided, some) = sweep("1", add(HOME)), sweep(None, add(HOME))   # 1 and 5, then the rest
+        self.assertEqual((strided, sorted(some)), (moments, sorted(every_one)))
+        self.assertEqual(len(some), moments)
+        with self.assertRaises(AssertionError) as caught:
+            sweep(None, four, second)
+        self.assertRegex(" ".join(caught.exception.__notes__),
+                         r"after the step .* It was moment 5: .* ACCOUNTDECK_RIG_EVERY=1 crashes it at every one")
+
     def test_steps_that_fail(self):
         key, item = self.main.account(self.home)["id"], self.main.item()
         self.main.fail("vault:" + key)

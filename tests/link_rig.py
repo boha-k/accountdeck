@@ -98,6 +98,17 @@ COPIED_SWITCHES = ("transaction-copy-out-claude", "transaction-copy-out-codex")
 # rolls it back, so it is gone within one in the ordinary way; one that stays (its roll back fails at every pass) leaves
 # the copied login in the app for good (REVIEW-CODE-2 R2-2).
 COPY_OUT_TICKS = 3
+# A sweep plays one scene again and again, each time with something at another of its moments: at its first, and from
+# there at one in so many, a number of its own (`crash_everywhere` 4, the scenarios 3) unless ACCOUNTDECK_RIG_EVERY
+# gives one for all of them. ACCOUNTDECK_RIG_EVERY=1 plays every moment, much longer: so it runs before a release, and
+# after a change in moves.py (CONTRIBUTING).
+RIG_EVERY = os.environ.get("ACCOUNTDECK_RIG_EVERY")
+
+
+def sweep_stride(default):
+    """One moment in how many a sweep plays: ACCOUNTDECK_RIG_EVERY when it is set (1: every one), else the sweep's own
+    `default`."""
+    return max(1, int(RIG_EVERY)) if RIG_EVERY else default
 
 
 def _stamp(path):
@@ -1039,7 +1050,7 @@ class Mac:
         """Claude Code's `credentials` as Claude Code keeps a login it got itself: it stamps each end the answer just
         gave (`fresh`: the access token's and, at a sign-in, the sign-in's) from this Mac's clock and the answer's
         `expires_in`, as AccountDeck's renewals do, so a clock a day ahead writes ends a day late (SPEC §0A A44 point
-        1). The made-up provider's own ends are by the true clock. Anything else, Codex's auth.json say, is as it was."""
+        1). The made-up provider's own ends are by the true clock. Anything else (Codex's auth.json) is as it was."""
         fields = credentials.get("claudeAiOauth") if isinstance(credentials, dict) else None
         if not isinstance(fields, dict) or not self.skew:
             return credentials
@@ -2194,10 +2205,12 @@ class Rig:
 
 
 def crash_everywhere(make, act, then, *, on="Main", meanwhile=(False, True), power=False, between=None):
-    """Plays one scene over and over, each time with a crash of Mac `on` at another moment of `act`, until every moment
-    has had its turn: after each step, and before each step that finds the disk changed without one (a plain unlink).
-    Each crash is played twice: the Mac starts again at once, and only after the others went on without it
-    (`meanwhile`), as a new note of its own replaces one they have not read.
+    """Plays one scene over and over, each time with a crash of Mac `on` at another moment of `act`: after a step, or
+    before a step that finds the disk changed without one (a plain unlink). It crashes it at the first moment, and from
+    there at one in 4 (`sweep_stride`; ACCOUNTDECK_RIG_EVERY=1: at every one) until the scene has no moment left; where
+    that leaves three crashes or fewer (12 moments at most), at every moment of so short a scene. Each crash is played
+    twice: the Mac starts again at once, and only after the others went on without it (`meanwhile`), as a new note of
+    its own replaces one they have not read.
 
         make()            a Rig in which everything is set up
         act(rig)          what is cut short: a move, a tick, or the start of a Mac whose folder was put back
@@ -2207,35 +2220,55 @@ def crash_everywhere(make, act, then, *, on="Main", meanwhile=(False, True), pow
                           AccountDeck puts back a backup of its own, or a `put_back` of the database or the folder
 
     With `power` the power goes each time, and takes along what nothing had flushed to the disk (`Mac.crash`). The check
-    runs all along. A failure says where the crash was. Answers how many there were."""
-    crashes = 0
-    for done, others in itertools.product((True,) if power else (True, False), meanwhile):
-        for nth in itertools.count(1):
-            rig = make()
+    runs all along. A failure says where the crash was, and how to have it crashed at every moment. Answers how many
+    moments there were, played or not, once for each way they were played (after a step or before one, `meanwhile`)."""
+    stride = sweep_stride(4)
+
+    def crash_at(nth, done, others, said=""):
+        """The scene with the crash at its `nth` moment. Answers None when it came there, else how many it had."""
+        rig = make()
+        try:
+            mac = rig[on]
+            where = {} if done else {"before": "*", "when": mac.changed_silently()}
+            with mac.crash(nth=nth, must=False, power=power, **where) as crash:
+                act(rig)
+            if not crash.fired:
+                return crash.seen
+            last = mac.last
             try:
-                mac = rig[on]
-                where = {} if done else {"before": "*", "when": mac.changed_silently()}
-                with mac.crash(nth=nth, must=False, power=power, **where) as crash:
-                    act(rig)
-                if not crash.fired:
-                    break
-                crashes, last = crashes + 1, mac.last
-                try:
-                    if between is not None:
-                        between(mac)
-                    if others:
-                        rig.run()
-                    mac.start()
+                if between is not None:
+                    between(mac)
+                if others:
                     rig.run()
-                    then(rig, last)
-                    rig.check()
-                except Exception as error:
-                    error.add_note(f"{on} crashed {'after' if done else 'before'} the step {crash.fired!r} and started "
-                                   f"again {'when the others had gone on' if others else 'at once'}.")
-                    raise
-            finally:
-                rig.close()
-    return crashes
+                mac.start()
+                rig.run()
+                then(rig, last)
+                rig.check()
+            except Exception as error:
+                error.add_note(f"{on} crashed {'after' if done else 'before'} the step {crash.fired!r} and started "
+                               f"again {'when the others had gone on' if others else 'at once'}.{said}")
+                raise
+            return None
+        finally:
+            rig.close()
+
+    moments = 0
+    for done, others in itertools.product((True,) if power else (True, False), meanwhile):
+        crashes = 0
+        for nth in itertools.count(1, stride):
+            said = (f" It was moment {nth}: the sweep crashed it at the first and at one in {stride} from there, and "
+                    f"ACCOUNTDECK_RIG_EVERY=1 crashes it at every one.") if stride > 1 else ""
+            seen = crash_at(nth, done, others, said)
+            if seen is not None:
+                break
+            crashes += 1
+        seen = max(seen, 1 + (crashes - 1) * stride if crashes else 0)
+        if crashes <= 3:                # so short a scene costs little: every moment of it
+            for nth in range(1, seen + 1):
+                if (nth - 1) % stride and crash_at(nth, done, others) is not None:
+                    break
+        moments += seen
+    return moments
 
 
 class RigTestCase(unittest.TestCase):

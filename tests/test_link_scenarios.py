@@ -2,7 +2,7 @@
 tests/link_rig.py. The rig's check runs after every note and every tick, and each scenario ends with it holding and no
 fault of the TokenAuthority: no sign-in usable on two Macs, none used once a newer one exists, and none lost that §6.13
 doesn't allow."""
-from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import RigTestCase, crash_everywhere, sweep_stride    # first: it turns safe mode on
 from tests.link_rig import VAULT_SUFFIX, cli_profile
 
 import itertools
@@ -24,8 +24,8 @@ HOME, WORK, SOLO = "home@example.test", "work@example.test", "solo@example.test"
 APPS = ("claude_cli", "codex")
 SETTLE = protocol.OWN_SETTLE + 60     # long enough for a step of the merge plan that waits for no session (§7.4)
 IDLE = 1900                 # 30 idle minutes, and a little for the notes (a tick counts 10 s of idle at most)
-# A sweep plays each so many steps: ACCOUNTDECK_RIG_EVERY=1 plays every one (much longer).
-EVERY = int(os.environ.get("ACCOUNTDECK_RIG_EVERY") or 3)
+# A sweep here plays one step in 3; ACCOUNTDECK_RIG_EVERY=1 plays every one, much longer (link_rig.RIG_EVERY).
+EVERY = sweep_stride(3)
 
 
 class ScenarioTestCase(RigTestCase):
@@ -2196,8 +2196,8 @@ class S17Tests(ScenarioTestCase):
 TEAM = "team@example.com"
 WALKS = os.environ.get("ACCOUNTDECK_RIG_WALKS")      # "50": the seeds 0 to 49; "20-29": those
 DEFAULT_WALKS = (2, 3)                                # Claude Code on two Macs, Codex on three
-END_WALKS = os.environ.get("ACCOUNTDECK_RIG_END_WALKS")  # the same for `EndingWalk`
-RELINK_WALKS = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALKS")  # and for `RelinkingWalk`
+END_WALKS = os.environ.get("ACCOUNTDECK_RIG_END_WALKS") or WALKS          # the same for `EndingWalk`
+RELINK_WALKS = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALKS") or WALKS    # and for `RelinkingWalk`
 FAILING_WALKS = {                                     # each with the shortest run that fails, an expected failure
     19: (22, 53, 55, 90, 95),                                                                           # P8-11
     47: (4, 9, 15, 22, 32, 34, 43, 49),                                                                 # P8-8
@@ -2548,10 +2548,12 @@ class RelinkingWalk(EndingWalk):
 
 class S19Tests(ScenarioTestCase):
     """S19: seeded walks of 100 steps. By default the seeds in DEFAULT_WALKS; ACCOUNTDECK_RIG_WALKS=50 plays the seeds 0
-    to 49 as well (or "20-29": those). A seed that fails in the full run goes into the default set: its shortest failing
-    run, as an expected failure with its finding's number (FAILING_WALKS), which the full run then passes over. A walk
-    that fails is told with its seed and its shortest failing run; ACCOUNTDECK_RIG_WALK=seed:i,j,... plays just those
-    steps of that walk again, in place of the default walks."""
+    to 49 as well (or "20-29": those), and so do the walks that end their link and those that link again, unless
+    ACCOUNTDECK_RIG_END_WALKS or ACCOUNTDECK_RIG_RELINK_WALKS names other seeds for its kind. A seed that fails in the
+    full run goes into the default set: its shortest failing run, as an expected failure with its finding's number
+    (FAILING_WALKS), which the full run then passes over. A walk that fails is told with its seed and its shortest
+    failing run; ACCOUNTDECK_RIG_WALK=seed:i,j,... plays just those steps of that walk again, in place of the default
+    walks."""
 
     def test_s19_the_default_walks(self):
         only = os.environ.get("ACCOUNTDECK_RIG_WALK")
@@ -2660,9 +2662,10 @@ class S19Tests(ScenarioTestCase):
 
     @unittest.skipUnless(DEFAULT_WALKS, "no default walks")
     def test_s19_the_default_walks_end_their_link(self):
-        """The default walks once more, each ending its link at the end (`EndingWalk`); ACCOUNTDECK_RIG_END_WALKS=50
-        plays the seeds 0 to 49 so (or "20-29": those), but for the shortest failing runs' seeds, and
-        ACCOUNTDECK_RIG_END_WALK=seed:i,j,... plays just those steps of that walk again."""
+        """The default walks once more, each ending its link at the end (`EndingWalk`); ACCOUNTDECK_RIG_END_WALKS=50,
+        or ACCOUNTDECK_RIG_WALKS=50 where that isn't set, plays the seeds 0 to 49 so (or "20-29": those), but for the
+        shortest failing runs' seeds, and ACCOUNTDECK_RIG_END_WALK=seed:i,j,... plays just those steps of that walk
+        again."""
         only = os.environ.get("ACCOUNTDECK_RIG_END_WALK")
         if only:
             seed, _, steps = only.partition(":")
@@ -2678,8 +2681,9 @@ class S19Tests(ScenarioTestCase):
     @unittest.skipUnless(DEFAULT_WALKS, "no default walks")
     def test_s19_the_default_walks_link_again_after_their_end(self):
         """The default walks once more, each linking its Macs again once its link has ended (`RelinkingWalk`);
-        ACCOUNTDECK_RIG_RELINK_WALKS=50 plays the seeds 0 to 49 so (or "20-29": those), but for the shortest failing
-        runs' seeds, and ACCOUNTDECK_RIG_RELINK_WALK=seed:i,j,... plays just those steps of that walk again."""
+        ACCOUNTDECK_RIG_RELINK_WALKS=50, or ACCOUNTDECK_RIG_WALKS=50 where that isn't set, plays the seeds 0 to 49 so
+        (or "20-29": those), but for the shortest failing runs' seeds, and ACCOUNTDECK_RIG_RELINK_WALK=seed:i,j,...
+        plays just those steps of that walk again."""
         only = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALK")
         if only:
             seed, _, steps = only.partition(":")
