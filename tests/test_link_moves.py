@@ -2623,6 +2623,65 @@ class UnexplainedHoldingTests(EpochTestCase):
                 rig.nothing_lost()
 
 
+class RepairedRecordTests(EpochTestCase):
+    def test_a_record_being_repaired_is_not_said_to_be_dead(self):
+        """REVIEW-CODE-2 R2-6 (§0A A29 point 1): on the Laptop, Work's record is gone while its app is signed in to
+        Work, so the row asks for a sign-in until the live login is saved again. That is no word of the provider's: its
+        holding isn't `needs_signin`, and T7 on the Main Mac has no reason to bring a copy back. With the app on
+        another account it is, as before. Nothing is lost: the live login has it."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                before = laptop.account(work, provider)
+                key, record = before["id"], laptop.engine.vault.get(before["id"])
+                laptop.engine.vault.remove(key)
+                laptop.engine._follow_record(laptop.account(work, provider))
+                self.assertEqual(laptop.account(work, provider)["credential_state"], "reauth_required")
+                (one,) = laptop.link.moves.holdings()
+                self.assertEqual(one["health"], "ok")
+                with mock.patch.dict(laptop.engine.active_identity, {provider: "another"}):
+                    (one,) = laptop.link.moves.holdings()
+                self.assertEqual(one["health"], "needs_signin")
+                if provider == "claude_cli":
+                    laptop.tick()                       # the live login is saved again
+                    self.assertIsNotNone(laptop.record(work, provider))
+                else:                                   # as Codex's is saved when Codex is switched away
+                    laptop.engine.vault.put(key, record)
+                    laptop.engine.store.update(key, **{part: before[part] for part in (
+                        "flags", "credential_state", "error", "error_code")})
+                rig.nothing_lost()
+
+
+class RepairedRecordServiceTests(EpochTestCase):
+    """R2-6 with the real LinkService, whose ctl sends what `LinkService._holdings` says."""
+    service = LinkService
+
+    def test_the_main_mac_hears_it_from_the_real_service_too(self):
+        """§0A A40 point 1's one exception (the lead's ruling on P3.md 65): the Laptop's app is signed in to Work, and
+        Work's record there is gone. What the Laptop sends says that its sign-in works, as `Moves.holdings` does: the
+        Main Mac doesn't take Work for dead, and Work stays the Laptop's. Before, the Main Mac made Work nobody's while
+        the Laptop's sign-in worked."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                before = laptop.account(work, provider)
+                key, record = before["id"], laptop.engine.vault.get(before["id"])
+                laptop.engine.vault.remove(key)
+                laptop.engine._follow_record(laptop.account(work, provider))
+                who = (provider, work.identity)
+                for _ in range(3):                      # notes and the Main Mac's passes; the record is still gone
+                    laptop.link.send_soon()
+                    rig.run()
+                    main.tick()
+                self.assertFalse(main.link.dead(protocol.account_ref(*who)))
+                link = main.link.store.account(*who)
+                self.assertEqual((link["status"], link["holder"]), ("lent", laptop.id))
+                laptop.engine.vault.put(key, record)    # the live login saved again
+                laptop.engine.store.update(key, **{part: before[part] for part in (
+                    "flags", "credential_state", "error", "error_code")})
+                rig.nothing_lost()
+
+
 class BringBackTests(EpochTestCase):
     """T7 of §6.14, on the Main Mac: put away is not final while nobody has a working sign-in of the account. Its newest
     put-away one without the mark of a copied Mac comes back on `signin` or `dead`; Codex only on `dead`, and only one

@@ -2276,7 +2276,8 @@ class Moves:
         """A Linked Mac: what it holds, as ctl.holdings items (protocol.HOLDING), by its rows. An account whose move is
         still `freezing` is one of them, since nothing was sent. From U5 of Unlink on (LinkService.unlinked), the last
         word of this Mac: each account it had borrowed and keeps, with status `kept`, and not its own (`adopted`), which
-        the Main Mac would take for an account it has just lent here (§6.8, §0A A14)."""
+        the Main Mac would take for an account it has just lent here (§6.8, §0A A14). A sign-in whose record is being
+        repaired is not said to be dead (`repairing`)."""
         items, me, unlinked = [], self.store.meta("mac"), getattr(self.service, "unlinked", False)
         for link in self.store.accounts():
             provider, identity = link["provider"], link["identity"]
@@ -2290,10 +2291,19 @@ class Moves:
                 "status": "kept" if unlinked else link["status"], "keep": link["keep"],
                 "idle_s": self._idle.get((provider, identity), link["idle_s"] or 0.0),
                 "login_ends_at": login_ends(row["flags"]) if provider == CLAUDE else None,
-                "health": "needs_signin" if not self._works(row) else "refused" if self._refused(row) else (
-                    row["flags"].get("health", "ok")),
+                "health": ("ok" if self.repairing(row) else "needs_signin") if not self._works(row) else (
+                    "refused" if self._refused(row) else row["flags"].get("health", "ok")),
                 **({"label": row["label"] or APPS[provider], **about} if about else {})})
         return items
+
+    def repairing(self, row):
+        """The row says that its sign-in doesn't work only as its record is gone or can't be read, while the app here is
+        signed in to that account: the live login puts the record right (engine._follow_record, then the next save),
+        and none of that is the provider's word, which alone makes a sign-in dead (REVIEW-CODE-2 R2-6, §0A A29 point
+        1). Else T7 on the Main Mac could bring back a put-away copy that is the very login this app uses. The one
+        exception to "a row with no record is never said to work" (§0A A40 point 1), for the deck, `dead` and the
+        holdings alike (`LinkService.recordless`)."""
+        return self.engine.active_identity.get(row["provider"]) == row["identity"] and self._record(row["id"]) is None
 
     def accounts_for(self, peer):
         """The Main Mac: who has each account with a link row, as ctl.accounts items (protocol.ACCOUNT_STATE). Nobody is
