@@ -1948,6 +1948,32 @@ class CopiedMacTests(test_link_copied.CopiedTestCase):
         rig.live(60)
         self.assertEqual((mini.link.carrier, self.said(rig, mini)), (None, []))
 
+    def test_an_account_this_mac_only_shows_is_the_main_macs_also_on_a_copy_of_it(self):
+        """§5.2, §5.3: a row of the deck is where the deck says, the Main Mac has its history, and what is asked here
+        without naming that Mac is refused. A copy of the Main Mac that joined has the same ids: its own rows, put away
+        when it joined, say nothing."""
+        rig, main, laptop, home, work, codex = self.main_lent()
+        air = rig.mac("Air", copy_of=main.copy())
+        air.tick()
+        rig.link(main, air)
+        rig.live(120)
+        key, label = main.account(home)["id"], main.account(home)["label"]
+        self.assertEqual(air.account(home)["id"], key)
+        for mac in (laptop, air):
+            with self.subTest(mac=mac.name):
+                state = mac.engine.snapshot()
+                self.assertEqual(contract.validate_state(state), [])
+                shown, = (one for one in state["accounts"] if one["id"] == key)
+                self.assertEqual((shown["place"], shown["remote"], shown["in_use_on"]), ("main", True, "Main"))
+                for action in ("rename", "remove-plan", "switch-plan", "refresh"):
+                    with self.assertRaises(DeckError) as refused:
+                        mac.engine.action(action, {"id": key, "label": "Mine"})
+                    self.assertEqual((refused.exception.code, str(refused.exception)),
+                                     ("unsupported", f"Choose Main at the top right to change {label}."))
+                with mock.patch.object(mac.link, "remote", return_value={}) as asked:
+                    mac.engine.history(key)
+                self.assertEqual(asked.call_args.args[0], "history")
+
     def test_the_notice_says_which_app_is_still_signed_in_with_what_came_along(self):
         """An API key in Codex's auth.json and a Claude Code login that can't be read stay where they are (§6.11)."""
         rig, main, laptop = self.linked()

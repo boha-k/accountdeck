@@ -292,14 +292,13 @@ def merge_deck(raw: dict, deck: dict | None, link, *, now=None) -> dict:
         row = rows.get(account["id"])
         if row is not None and account["provider"] in protocol.LINK_PROVIDERS and not is_frozen(row):
             mine[protocol.account_ref(row["provider"], row["identity"])] = account
-    merged, used = [], set()
+    merged = []
     for theirs in deck.get("accounts") or ():
         ref = (theirs.get("link") or {}).get("ref")
         if theirs["provider"] not in protocol.LINK_PROVIDERS or ref is None:
             continue                            # Claude Desktop and Antigravity stay on each Mac
         account = mine.get(ref)
         if account is not None:                 # its readings here are fresher
-            used.add(account["id"])
             merged.append({**account, "label": theirs["label"], "sort_order": theirs.get("sort_order",
                                                                                          account["sort_order"])})
             continue
@@ -308,7 +307,8 @@ def merge_deck(raw: dict, deck: dict | None, link, *, now=None) -> dict:
         if account["credential"].get("state") == "live":
             account["credential"]["state"] = "fresh"
         merged.append(account)
-    return {**raw, "accounts": merged + [account for account in raw["accounts"] if account["id"] not in used]}
+    listed = {account["id"] for account in merged}      # a copied Main Mac's own frozen rows have the deck's ids
+    return {**raw, "accounts": merged + [account for account in raw["accounts"] if account["id"] not in listed]}
 
 
 def state_ids(engine, deck):

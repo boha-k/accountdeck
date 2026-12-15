@@ -1020,7 +1020,8 @@ class LinkService:
         row, me, name = self.engine.store.account(account["id"]), self.store.meta("mac"), self.name()
         main = names.get(self.store.meta("main"), words.THE_MAIN)
         reachable, update = reach
-        if row is not None:
+        # A frozen row with an id of the deck's is a copied Main Mac's own (§6.11): the list shows the deck's account.
+        if row is not None and (theirs is None or not is_frozen(row)):
             who = row["provider"], row["identity"]
             known, move = self.store.account(*who), self.store.open_move(*who)
             if _between_macs(move) and is_frozen(row):    # a usable row here is here, whatever is under way
@@ -1248,9 +1249,13 @@ class LinkService:
         if self.role != "linked":
             return None
         ids = body.get("ids") if isinstance(body.get("ids"), list) else [body.get("id")]
+        shown = {one["id"]: one["label"] for one in (self.deck or {}).get("accounts") or ()
+                 if one["provider"] in protocol.LINK_PROVIDERS}
         for key in (one for one in ids if isinstance(one, str)):
-            row = self.engine.store.account(key) if held else None
-            if row is not None and self._the_main_macs(row):
+            row = self.engine.store.account(key)
+            if key in shown and (row is None or is_frozen(row)):
+                return shown[key]
+            if held and row is not None and self._the_main_macs(row):
                 return row["label"]
         return None
 
