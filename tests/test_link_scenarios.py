@@ -2132,6 +2132,47 @@ class S39Tests(ScenarioTestCase):
                 self.assertEqual((self.codex_has(mac), self.told(mac)), ([new], []))
                 rig.nothing_lost()
 
+    def test_s39_the_new_one_ends_too(self):
+        """Codex is still open on the first login when the new sign-in ends as well (REVIEW-SIGNED-IN-AGAIN F2, F3). The
+        account asks for a sign-in, and nothing else happens: no notice promises Codex the new one, no switch is tried
+        at each pass once Codex is closed, and the login that was put away is saved nowhere again: T7 doesn't bring it
+        back on the Main Mac, where the account has a link row, and T6 doesn't send it from the Laptop. The next
+        sign-in is kept on the Main Mac, as any is: Codex there has it at once, as no Codex runs, and the Laptop, whose
+        borrowed one had ended, has the account no longer."""
+        for on in ("Main", "Laptop"):
+            with self.subTest(on=on):
+                rig, main, laptop, work = self.two_macs("codex")
+                borrow(laptop, work)
+                settle(rig)
+                mac = rig[on]
+                if mac is main:
+                    rig.live(IDLE)                      # lent once and back: the Main Mac has a link row of it
+                    settle(rig)
+                    main.use(work)
+                    settle(rig)
+                session = mac.session("codex")
+                work.ended = "the provider ended it"
+                rig.live(900, step=60)
+                new = mac.sign_in(WORK, provider="codex")
+                rig.live(60)
+                new.ended = "the provider ended it too"
+                rig.excused.add(work)                   # it stays in Codex, where it works for nobody
+                moves = mac.link.moves
+                sent = [move["id"] for move in mac.tables().moves if move["kind"] == "deliver"]
+                with mock.patch.object(moves, "_go_in", wraps=moves._go_in) as tried:
+                    rig.live(1800, step=10)
+                    self.assertEqual((self.told(mac), mac.asks()), ([], {work.account}))
+                    session.end()
+                    rig.live(1800, step=10)
+                self.assertEqual((tried.call_count, self.codex_has(mac), mac.asks()), (0, [work], {work.account}))
+                self.assertEqual([move["id"] for move in mac.tables().moves if move["kind"] == "deliver"], sent)
+                third = mac.sign_in(WORK, provider="codex")
+                rig.live(120, step=10)
+                settle(rig)
+                self.assertEqual((self.codex_has(mac), self.told(mac), rig.where(third)["on"]),
+                                 ([third] if mac is main else [], [], ["Main"]))
+                rig.nothing_lost()
+
     def test_s39_the_new_one_goes_where_the_account_goes(self):
         """Borrowed by the Laptop, with Codex closed right after: given back, asked back and Unlink each take the new one
         to the Main Mac, at once or once Codex has it."""

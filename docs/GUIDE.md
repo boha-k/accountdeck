@@ -825,7 +825,8 @@ plan.
 - **A new sign-in for the Codex account a Mac is on, after the one there had ended** (made on that Mac, or sent from
   another one): Codex reads its sign-in only when it starts. While a Codex runs there, AccountDeck asks you to quit it
   once, and gives Codex the new one by itself as soon as the last Codex is closed. If the link ends before that, switch
-  Codex to another account and back. Nothing is lost.
+  Codex to another account and back; should the account ask for a sign-in after that, sign in once more. The sign-in
+  that the new one replaced is not used again, also where it still worked.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.

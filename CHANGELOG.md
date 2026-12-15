@@ -26,6 +26,8 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
     Code that starts without an account takes the one with the most room.
   - An account added on a Linked Mac waits at the Main Mac until you accept it there, with **Use It Here** or
     `run.py --link-accept`. It is named by the e-mail its provider gave.
+  - A new sign-in for the Codex account a Mac is on waits until Codex is closed: Codex reads its sign-in only when
+    it starts. AccountDeck asks you to quit Codex once and gives it the new sign-in as soon as no Codex runs.
   - **Unlink…** on a Linked Mac gives back what no session uses and keeps the rest as that Mac's own; a sign-in put
     away when it linked comes back where the account has no working one, and nothing else is deleted. **Remove…** on
     the Main Mac takes another Mac out of the link: what it held asks for a new sign-in on the Main Mac, and what it

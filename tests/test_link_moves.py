@@ -3219,6 +3219,31 @@ class OfferBackTests(EpochTestCase):
                          (["Laptop"], [], set(), set()))
         rig.nothing_lost()
 
+    def test_never_one_that_would_stay_or_that_was_replaced(self):
+        """One that a new sign-in replaced is never sent (§0A A53), whoever has the account. Nor one with the mark of a
+        copied Mac while this Mac has the account with a dead sign-in: its delivery would stay where it lay
+        (`_keep_delivery`), and T6 made one at each pass (REVIEW-SIGNED-IN-AGAIN F3, the lead's probe)."""
+        rig, main, laptop, work, mine = self.own("codex")
+        moves = laptop.link.moves
+        (name,) = moves._ids("link-retired-")
+        record = moves._record("link-retired-" + name)["record"]
+        moves._put_away(name, "codex", mine.identity, record, copied="copy", replaced=True)
+        self.deck_says(laptop, work, holder=None, status="signin", dead=True)
+        laptop.tick()
+        self.assertEqual((self.offers(laptop), moves._ids("link-retired-")), ([], [name]))
+        moves._put_away(name, "codex", mine.identity, record, copied="copy")
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live("codex"), work.identity)
+        laptop.add("codex", "solo@example.test", live=True)
+        work.ended = "by its owner"
+        rig.live(9 * 3600, step=3600)           # Work isn't in use here, so its renewal is tried, and refused
+        self.settle(rig, main, laptop)
+        self.assertEqual((self.offers(laptop), moves._ids("link-retired-"), laptop.asks()),
+                         ([], [name], {work.account}))
+
     def test_nothing_while_the_plan_waits_or_the_deck_is_old(self):
         """T6 runs on a Linked Mac whose merge plan is confirmed, by the current deck (`deck_is_current`)."""
         for why in ("plan", "deck"):

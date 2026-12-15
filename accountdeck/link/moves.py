@@ -2013,12 +2013,14 @@ class Moves:
         except Exception as exc:                # noqa: BLE001 - a history line never breaks a move
             diagnostics.log("link.history_failed", error=type(exc).__name__)
 
-    def _put_away(self, name, provider, identity, record, *, copied=None, seen=None, unnamed=False):
+    def _put_away(self, name, provider, identity, record, *, copied=None, seen=None, unnamed=False, replaced=False):
         """A sign-in put away (§6.14) as `link-retired-<name>`: nobody can use it where it lies, and T5 to T7 decide
-        about it from here. `copied`: the mark of a copied Mac. `unnamed`: a delivery that Claude didn't name."""
+        about it from here. `copied`: the mark of a copied Mac. `unnamed`: a delivery that Claude didn't name.
+        `replaced`: a sign-in made again took its place (§0A A53, A56), so nothing sends it either (T6)."""
         self.vault.put(RETIRED + name, {"v": 1, "move": name, "provider": provider, "identity": identity,
                                         "record": record, "at": self.engine.clock(), "seen": seen, "copied": copied,
-                                        **({"unnamed": True} if unnamed else {})})
+                                        **({"unnamed": True} if unnamed else {}),
+                                        **({"replaced": True} if replaced else {})})
         diagnostics.log("link.put_away", provider=provider, move=protocol.short_ref("mv", name))
 
     def _drop_taken(self, move):
@@ -2122,13 +2124,14 @@ class Moves:
 
     def _codex_behind(self):
         """The usable row of the account that Codex here is signed in to with a login that this Mac put away, while the
-        row has another: a take put the one that came into the row, in place of a stored one that was refused (A39) or
-        dead (A14), or the owner signed in again on this Mac (A53). Else None."""
+        row has another that works: a take put the one that came into the row, in place of a stored one that was
+        refused (A39) or dead (A14), or the owner signed in again on this Mac (A53). Else None: also once the row's own
+        has ended too (A56), where a switch would be refused at each pass and the account asks for a sign-in instead."""
         identity = self.engine.active_identity.get(CODEX)
         if identity is None or not self.engine.identity_known.get(CODEX):
             return None
         row, live = self.rows.find(CODEX, identity), self._live_fp(CODEX)
-        if row is None or is_frozen(row) or live is None or self.store.open_move(CODEX, identity) is not None:
+        if not self._works(row) or live is None or self.store.open_move(CODEX, identity) is not None:
             return None
         away = {_fingerprint(CODEX, one["record"]) for _name, one in self._put_aways().get((CODEX, identity), ())}
         return row if live in away and _fingerprint(CODEX, self._record(row["id"])) not in (None, live) else None
@@ -3104,9 +3107,11 @@ class Moves:
         the row's record first, as that is normally the one in use (`_save_codex`): the new one would be lost. So
         Codex's is put away before the new one is saved, whether it still works or not: it is never saved again
         (`AccountService.left`), and Codex gets the new one once no Codex runs here (`_codex_back_in`). The row has it
-        until then, also where Codex had renewed it by itself, so a crash in between leaves the account as it was. On a
-        Linked Mac it gets the mark of a copied Mac's: it doesn't come back at Unlink, as it may have been lent. Returns
-        Codex's login, which the new one takes the place of whichever ends later, or None where nothing is done.
+        until then, also where Codex had renewed it by itself, so a crash in between leaves the account as it was. It
+        gets the mark of a copied Mac's, so nothing brings it back (T7, Unlink, Stop Linking), and `replaced`, so
+        nothing sends it (T6; §0A A56): the provider has mostly ended it, or Codex renews it and it is a used-up one.
+        Returns Codex's login, which the new one takes the place of whichever ends later, or None where nothing is
+        done.
 
         `later`: `record` waited sealed, so Codex's login may be the newer one: one that ends later stays, unless a look
         at it was refused. Nothing is done either where the row is frozen, or for a `record` that replaces no other
@@ -3120,8 +3125,7 @@ class Moves:
         if all(_fingerprint(CODEX, one["record"]) != fp for _name, one in self._put_aways().get((CODEX, identity), ())):
             if row is not None:
                 self._save_codex(row["id"])
-            self._put_away(os.urandom(16).hex(), CODEX, identity, login,
-                           copied=True if self.store.role() == "linked" else None)
+            self._put_away(os.urandom(16).hex(), CODEX, identity, login, copied=True, replaced=True)
         return login
 
     def _begin_delivery(self, provider, identity, record, fp):
@@ -3728,17 +3732,19 @@ class Moves:
         one without it, on `kept` none. It goes as a delivery (§6.5) whose `link-out` names it (`retired`; N63, N65), and
         stays put away until the answer (`_goes_with`). Not while a move of the account is open or a leftover `link-out`
         holds it, nor on a refused look, which is nobody's word on the sign-in (§0A A29 point 1). A Codex one of another
-        account is never sent (§0A A28 point 6): the Main Mac would decline it each time. After a try that came to
-        nothing it waits 10 minutes, doubling to 60 (§6.2). A Claude Code one also waits while nothing of Claude Code
-        starts by itself here (`silent`, §6.1)."""
+        account is never sent (§0A A28 point 6): the Main Mac would decline it each time. Nor one that a new sign-in
+        replaced (§0A A56), nor one with the mark while this Mac has the account, where it would stay as it lay
+        (`_keep_delivery`) and be offered again at each pass. After a try that came to nothing it waits 10 minutes,
+        doubling to 60 (§6.2). A Claude Code one also waits while nothing of Claude Code starts by itself here
+        (`silent`, §6.1)."""
         merge = self.store.meta("merge")
         current = getattr(self.service, "deck_is_current", None)
         if self.store.role() != "linked" or isinstance(merge, dict) and merge.get("state") in ("waiting", "ready") or (
                 current is None or not current()):
             return
         for (provider, identity), kept in self._put_aways().items():
-            if self.silent(provider) or self._works(self.rows.find(provider, identity)) or self._left_out(
-                    provider, identity) or any(
+            row = self.rows.find(provider, identity)
+            if self.silent(provider) or self._works(row) or self._left_out(provider, identity) or any(
                     (move["provider"], move["identity"]) == (provider, identity)
                     for move in self.store.moves(open_only=True)):
                 continue
@@ -3746,8 +3752,9 @@ class Moves:
             dead, status = bool(link.get("dead")), link.get("status")
             if link.get("refused") or not dead and status not in ("conflict", "signin"):
                 continue
+            held = self._holds(row)
             for name, one in kept:
-                if one.get("copied") and not dead or provider == CODEX and (
+                if one.get("replaced") or one.get("copied") and (not dead or held) or provider == CODEX and (
                         status == "signin" and not dead or codex.identity_key(one.get("record")) != identity):
                     continue
                 self._send_back(name, one)
