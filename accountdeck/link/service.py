@@ -762,7 +762,7 @@ class LinkService:
                 continue
             since = move["updated"] or move["created"] or now
             unknown, to = now - since >= protocol.UNKNOWN_AFTER, names.get(receiver) or refs[receiver]["name"]
-            key, label = self._account_of(move["provider"], move["identity"], move["main_id"])
+            key, label = self.account_of(move["provider"], move["identity"], move["main_id"])
             rows.append({"ref": protocol.short_ref("mv", move["id"]), "kind": move["kind"], "account": key,
                          "label": label, "provider": move["provider"], "from": giver, "to": receiver,
                          "state": "unknown" if unknown else "moving", "since": since,
@@ -779,7 +779,7 @@ class LinkService:
         for move in reversed(self.store.moves(peer=taker[0] if giver[0] == me else giver[0])):
             if (move["giver"], move["receiver"], move["provider"], move["reason"]) == (giver[0], taker[0], app,
                                                                                        "unusable"):
-                label = self._account_of(app, move["identity"], move["main_id"])[1]
+                label = self.account_of(app, move["identity"], move["main_id"])[1]
                 break
         return words.notice("unusable", role=role, me=self.name(), now=now, provider=app,
                             **{"from": giver[1], "to": taker[1], "label": label})
@@ -813,11 +813,11 @@ class LinkService:
             if when > told:
                 self.store.note_peer(there, swap_told=when)
                 told = when
-                key, new = self._account_of(take["provider"], take["identity"], take["main_id"])
+                key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
                 self.alert("swapped", account=key, provider=take["provider"], main=self.main_name() or words.THE_MAIN,
-                           old=self._account_of(back["provider"], back["identity"], back["main_id"])[1], new=new)
+                           old=self.account_of(back["provider"], back["identity"], back["main_id"])[1], new=new)
 
-    def _account_of(self, provider, identity, main_id=None):
+    def account_of(self, provider, identity, main_id=None):
         """(the id of an account in this Mac's own state, or None; its label there)."""
         row = self.engine.store.find(provider, identity)
         deck = {one["id"]: one for one in (self.deck or {}).get("accounts") or ()} if self.role == "linked" else {}
@@ -881,13 +881,13 @@ class LinkService:
             seen = (self.store.peer(there) or {"info": {}})["info"].get("swap_seen") or 0
             for when, take, back in self._swaps(now):    # a swap that is done (§6.6 S5)
                 if when > seen:
-                    key, new = self._account_of(take["provider"], take["identity"], take["main_id"])
+                    key, new = self.account_of(take["provider"], take["identity"], take["main_id"])
                     found.append(words.notice("swap", role=role, me=name, now=now, provider=take["provider"],
-                                              account=key, main=main, new=new, old=self._account_of(
+                                              account=key, main=main, new=new, old=self.account_of(
                                                   back["provider"], back["identity"], back["main_id"])[1]))
             for link in self.store.accounts():
                 if link["holder"] == me and link["recall"] is not None and link["status"] in ("held", "kept"):
-                    key, label = self._account_of(link["provider"], link["identity"])
+                    key, label = self.account_of(link["provider"], link["identity"])
                     if key is not None:
                         found.append(words.notice("recall", role=role, me=name, now=now, provider=link["provider"],
                                                   account=key, main=main, label=label))
@@ -901,7 +901,7 @@ class LinkService:
             for move in self.store.moves(open_only=True):   # a new sign-in that waits for the Main Mac (§6.5)
                 since = move["created"] or now
                 if move["kind"] == "deliver" and move["giver"] == me and now - since > DELIVER_NOTICE:
-                    key, label = self._account_of(move["provider"], move["identity"], move["main_id"])
+                    key, label = self.account_of(move["provider"], move["identity"], move["main_id"])
                     found.append(words.notice("deliver", role=role, me=name, now=now, provider=move["provider"],
                                               account=key, main=main, label=label))
             for one in merge_module.by_hand(self, self.deck):     # a sign-in of this Mac's own waits (§7.4)
@@ -938,7 +938,7 @@ class LinkService:
         for move in self.store.moves(open_only=True):
             since = move["updated"] or move["created"] or now
             if move["giver"] == me and _between_macs(move) and now - since >= protocol.UNKNOWN_AFTER:
-                label = self._account_of(move["provider"], move["identity"], move["main_id"])[1]
+                label = self.account_of(move["provider"], move["identity"], move["main_id"])[1]
                 found.append(_banner("link_unknown", *words.unconfirmed(label, names.get(move["receiver"],
                                                                                          words.THE_MAIN))))
         return found
@@ -1050,28 +1050,32 @@ class LinkService:
 
     def _deck_seat(self, theirs, names, now, links):
         """Where the deck says an account of the Main Mac's list is (account_fields' `seat`). Where it names this Mac,
-        this Mac's own rows say more: without a usable row here the sign-in is on its way, to here or back (§5.2).
-        `links`: this Mac's link rows by their account's ref."""
+        and while a move is under way, this Mac's own rows say more (§5.2, §0A A52): a deck may be from before a lend
+        came or a return began, and without a usable row here the sign-in is on its way, to here or back. `links`: this
+        Mac's link rows by their account's ref."""
         link = (theirs or {}).get("link") or {}
-        holder, status, me = link.get("holder"), link.get("status"), self.store.meta("mac")
+        holder, me, under_way = link.get("holder"), self.store.meta("mac"), link.get("status") in ("moving", "unknown")
+        mine = links.get(link.get("ref"))
+        row = self.engine.store.find(mine["provider"], mine["identity"]) if mine is not None else None
+        has = row is not None and not is_frozen(row)
+        if has and mine["holder"] == me and mine["epoch"] + under_way > link.get("epoch", 0):
+            holder, under_way = me, False
         deck_names = {one["mac"]: one["name"] for one in (self.deck or {}).get("macs") or ()}
-        name = deck_names.get(holder) or names.get(holder) if holder else None
         main = names.get(self.store.meta("main"), words.THE_MAIN)
-        if status in ("moving", "unknown"):
-            return {"holder": name, "move": {"to": main, "unknown": status == "unknown", "forget": False}}
+        name, to = (deck_names.get(mac) or names.get(mac) if mac else None for mac in (holder, link.get("to")))
+        if under_way or holder == me and not has:
+            move, unknown = self.store.open_move(mine["provider"], mine["identity"]) if mine is not None else None, False
+            if move is not None:
+                to = names.get(move["receiver"])
+                unknown = now - (move["updated"] or move["created"] or now) >= protocol.UNKNOWN_AFTER
+            elif under_way:
+                unknown = link["status"] == "unknown"
+            elif mine is None or mine["holder"] == me:
+                to = self.name()
+            return {"holder": name, "move": {"to": to or main, "unknown": unknown, "forget": False}}
         if name is None:
             return {"holder": None}
         if holder == me:
-            mine = links.get(link.get("ref"))
-            row = self.engine.store.find(mine["provider"], mine["identity"]) if mine is not None else None
-            if row is None or is_frozen(row):
-                move = self.store.open_move(mine["provider"], mine["identity"]) if mine is not None else None
-                if move is not None:
-                    since = move["updated"] or move["created"] or now
-                    to, unknown = names.get(move["receiver"], main), now - since >= protocol.UNKNOWN_AFTER
-                else:
-                    to, unknown = main if mine is not None and mine["holder"] != me else self.name(), False
-                return {"holder": name, "move": {"to": to, "unknown": unknown, "forget": False}}
             in_use = self.engine.active_identity.get(row["provider"]) == row["identity"]
         else:
             using = {held["account"] for one in (self.deck or {}).get("macs") or () for held in one.get("holds") or ()
@@ -2407,7 +2411,7 @@ class LinkService:
         if self.role == "main":
             for link in self.store.accounts():
                 if link["holder"] is not None:
-                    holds.setdefault(link["holder"], []).append(self._account_of(link["provider"], link["identity"])[1])
+                    holds.setdefault(link["holder"], []).append(self.account_of(link["provider"], link["identity"])[1])
         for peer in self.store.peers():
             if self.role == "linked" and peer["mac"] != main:
                 continue

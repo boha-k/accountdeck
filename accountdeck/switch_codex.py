@@ -334,11 +334,15 @@ def dispatch(engine, name, body, *, quiet=False):
             if flow is None:
                 raise DeckError("No Codex sign-in is waiting.", "invalid")
             said = flow.save() if name == "finish-login" else None
+            if flow.saved is not None:          # whose it was, for the page that asked for one account's
+                key, label = engine.link.account_of("codex", flow.saved)
+                op.account, op.label = key, label if key else None
             flow.close()
             engine.login = None
             return said or ("Codex account saved." if name == "finish-login" else "Sign-in cancelled.")
-        return submit(ctx, claimed, QuickOp(name, login_action, provider="codex", message="Updating the Codex sign-in…",
-                                           step=("login", "Codex sign-in")))
+        op = QuickOp(name, login_action, provider="codex", message="Updating the Codex sign-in…",
+                     step=("login", "Codex sign-in"))
+        return submit(ctx, claimed, op)
     if name in ("switch", "capture"):
         claimed = claim(ctx, name, body, account=account if name == "switch" else None,
                         provider="codex", build=build_plan, families=ctx.paths.codex_families)

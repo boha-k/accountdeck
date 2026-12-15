@@ -221,13 +221,14 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
         holder, status, epoch = known["holder"], known["status"], known["epoch"]
         keep, recall = bool(known["keep"]), known["recall"]
         status = status if status in protocol.DECK_STATUSES else "held" if holder else "signin"
-    move = link.store.open_move(provider, identity)
+    move, to_mac = link.store.open_move(provider, identity), None
     if move is not None and move["kind"] != "retire":
         status = "unknown" if now - (move["updated"] or move["created"] or now) >= protocol.UNKNOWN_AFTER else "moving"
+        to_mac = move["receiver"]
     waits = isinstance(brought, dict) and not brought.get("accepted")
     block = "unusable" if provider in marked else "accept" if waits and brought.get("mac") != to else (
         cli_policy.lend_block(account, now, held=held))
-    return {"ref": ref, "holder": holder, "status": status, "epoch": epoch,
+    return {"ref": ref, "holder": holder, "to": to_mac, "status": status, "epoch": epoch,
             "sure": None if move is not None else link.sure(holder, mac), "dead": link.dead(ref), "keep": keep,
             "recall": recall, "returns_at": returns_at(link, provider, identity, holder, me, keep, recall),
             "lend_block": block, "brought": brought, "claimed": claimed.get(ref),

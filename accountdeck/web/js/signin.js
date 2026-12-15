@@ -53,6 +53,11 @@
 
   const isOpen = (flow) => standing(flow.provider, AD.app.context.mine).open;
 
+  /** The account `item` of a queue as the Mac you sit at lists it, or null. On the Main Mac's page one that this Mac has
+   * carries another id than here: there its email and name tell. */
+  const asHere = ({ provider }, item, mine) => account(provider, item.id, mine)
+    || AD.model.accounts(provider, mine).find((one) => same(one.email, item.email) && one.label === item.label) || null;
+
   // ---- One after the other --------------------------------------------------------------------------
 
   /* What the open sheet knows:
@@ -130,22 +135,22 @@
     return false;
   }
 
-  /** A sign-in is saved: the one of `email`; without one `right` says whether it is the account that was asked for. `text`
-   * says it for a new account. */
-  function arrived(flow, { email = null, right = true, text }) {
+  /** A sign-in is saved: the one of `email`. `right` says whether it is the account that was asked for, where that is
+   * known; else the email does. `text` says it for a new account. */
+  function arrived(flow, { email = null, right = null, text }) {
     const item = current(flow);
     flow.begun = false;
     if (!item) {
       flow.end = [{ good: true, text, email }];
       aloud(mask(text));
-    } else if (email && item.email ? same(email, item.email) : right) {
+    } else if (right === null ? !email || !item.email || same(email, item.email) : right) {
       flow.results[item.id] = 'renewed';
       aloud(mask(t(W().renewed, { label: item.label })));
       advance(flow);
     } else {
-      const other = flow.queue.find((one) => same(email, one.email));
+      const other = flow.queue.find((one) => one !== item && same(email, one.email));
       if (other) flow.results[other.id] = 'renewed';                // somebody else of the queue: that one is done as well
-      flow.note = t(email ? W().wrong : W().wrongSome, { got: email, who: item.who, label: item.label });
+      flow.note = t(email && !same(email, item.email) ? W().wrong : W().wrongSome, { got: email, who: item.who, label: item.label });
     }
   }
 
@@ -240,7 +245,7 @@
     const { how, warn, wait, hint, code, actions = [] } = APPS[provider](flow, ctx, now, item);
     // On a Linked Mac a new sign-in goes to the Main Mac, but for an account this Mac holds, whose record it replaces here
     // (SPEC §6.5).
-    const here = !!item && (AD.model.accounts(provider, ctx.mine).find((one) => one.id === item.id) || {}).place === 'here';
+    const here = !!item && (asHere(flow, item, ctx.mine) || {}).place === 'here';
     const where = AD.model.SHARED.has(provider) && ctx.me.role === 'linked' && !here ? t(S().renewWhere, { me: ctx.me.name, main: ctx.main }) : null;
     const text = [how, where].filter(Boolean).join(' ');
     const rest = queue.slice(flow.at + 1).filter(({ id }) => !flow.results[id]);
@@ -311,17 +316,19 @@
     await finished(await act('add', { provider: 'codex', plan_id: id, consent: 'now', method: 'browser' }));
   }
 
-  // Whose sign-in it was, only the list of accounts can say: a new one is in it, or the one asked for isn't signed out now.
+  // Whose sign-in it was, the report says: the account's id on the Mac you sit at, null for one that its list doesn't have
+  // yet. The list alone can't tell: the Main Mac's still says "signed out" until the new sign-in has got there.
   async function saveCodex(flow) {
     const { plan_id: id } = await plan({ provider: 'codex', purpose: 'finish-login' });
     const report = await finished(await act('finish-login', { provider: 'codex', plan_id: id, consent: 'now' }));
     const ctx = AD.app.context;
     const rows = AD.model.accounts('codex', ctx.state);
     const added = rows.find((one) => !flow.known.some((old) => old.id === one.id));
-    const asked = current(flow) && rows.find((one) => one.id === current(flow).id);
+    const whose = (report && account('codex', report.account, ctx.mine)) || added;
+    const asked = current(flow) && asHere(flow, current(flow), ctx.mine);
     const theirs = report && placed(report.summary, ctx.mine) ? report.summary : null;
     flow.known = rows;
-    arrived(flow, { email: added && added.email, right: !added && !(asked && AD.model.signedOut(asked, ctx)), text: theirs || (added ? t(W().saved, { email: added.email || added.label }) : W().savedSome) });
+    arrived(flow, { email: whose && whose.email, right: report && !!asked && report.account === asked.id, text: theirs || (added ? t(W().saved, { email: added.email || added.label }) : W().savedSome) });
     if (flow.end || flow.note) return;
     flow.work = 'starting';
     redraw(flow);

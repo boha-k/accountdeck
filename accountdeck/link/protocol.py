@@ -323,8 +323,10 @@ CTL = {**BASE, "pv_range": "range", "hello": "hex32", "hello_echo": "hex32?", "f
 # `dead`: the Mac that has the account says its sign-in no longer works. `there` (a Mac): whether it can be reached,
 # null while the Main Mac can't tell yet. Where either is missing nothing is known, and no sign-in is thrown away or
 # sent because of it (§6.14).
-ACCOUNT_LINK = {"ref": "hex16", "holder": "hex32?", "status": DECK_STATUSES, "epoch": "int", "sure": "bool?",
-                "dead?": "bool", "keep": "bool", "recall": "num?", "returns_at": "num?", "lend_block": "str?"}
+# `to`: the Mac that a move under way brings the sign-in to, null while there is none.
+ACCOUNT_LINK = {"ref": "hex16", "holder": "hex32?", "to?": "hex32?", "status": DECK_STATUSES, "epoch": "int",
+                "sure": "bool?", "dead?": "bool", "keep": "bool", "recall": "num?", "returns_at": "num?",
+                "lend_block": "str?"}
 # `link` is there exactly for the apps whose sign-ins move (`check` sees to it). Antigravity's accounts are inside its
 # provider block.
 DECK_ACCOUNT = {"id": "id", "provider": ("claude", *LINK_PROVIDERS), "label": "str", "claude_ref?": "hex16",

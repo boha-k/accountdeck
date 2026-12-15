@@ -158,6 +158,45 @@ class S1Tests(ScenarioTestCase):
                 self.assertEqual(rig.where(work)["on"], ["Main"])
                 rig.nothing_lost()
 
+    def test_s1_what_the_lists_say_on_the_way(self):
+        """§5.2, §0A A52: a deck from the middle of a lend says "moving", and every Linked Mac read that as "Coming back
+        to Main…". On the Laptop, which had the account by then, the Main Mac's view also contradicted the Laptop's own
+        `holds`, so the contract refused it. What a Mac has itself, and its own open move, say more than such a deck; to
+        the others the deck names the Mac the sign-in goes to."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                air = rig.mac("Air")
+                rig.link(main, air)
+                settle(rig)
+                theirs = main.account(work)["id"]
+
+                def says(mac):
+                    """Where Work is in the Mac's own list, and in its view of the Main Mac (safe mode holds both
+                    against the contract)."""
+                    return [next((one["place"], one["place_text"]) for one in state["accounts"] if one["id"] == key)
+                            for state, key in ((mac.engine.snapshot(), state_id(mac, work)),
+                                               (mac.engine.snapshot(main=True), theirs))]
+                borrow(laptop, work)
+                laptop.turn()
+                for text in (("moving", "Moving to Laptop…"), ("unknown", "Waiting to hear from Laptop")):
+                    main.turn()                                     # the lend goes out; the Laptop hasn't looked yet
+                    rig.pass_time(protocol.DECK_GAP if text[0] == "moving" else protocol.UNKNOWN_AFTER)
+                    main.tick()
+                    main.turn()
+                    air.turn()
+                    self.assertEqual(says(air), [text, text])
+                laptop.turn()                                       # it takes the sign-in, and that deck
+                self.assertEqual(says(laptop), [("here", None), ("other", "In use on Laptop")])
+                rig.run()                                           # "took" is heard, and no new deck comes yet
+                ask(laptop, "link-give-back", {"account": laptop.account(work)["id"], "anyway": True})
+                self.assertEqual(laptop.link.deck["accounts"][1]["link"]["status"], "unknown")
+                self.assertEqual(says(laptop), [("moving", "Coming back to Main…")] * 2)
+                settle(rig)
+                rig.pass_time(protocol.DECK_GAP)
+                settle(rig)
+                self.assertEqual((says(laptop), says(air)), ([("main", None), ("here", None)],) * 2)
+                rig.nothing_lost()
 
 
 class S2Tests(ScenarioTestCase):
@@ -388,6 +427,33 @@ class S4Tests(ScenarioTestCase):
                 self.assertEqual(rig.where(new)["on"], ["Main"])
                 self.assertEqual([move["state"] for move in main.tables().moves if move["kind"] == "deliver"], ["took"])
                 rig.nothing_lost()
+
+    def test_s4_a_saved_codex_sign_in_says_whose_it_is(self):
+        """Save Sign-In's report names the account by its id in this Mac's own state, at once (two-Macs test F2). The page
+        went by the Main Mac's deck, which still said "signed out" then, and told the owner that it was another account's.
+        Where the Laptop has the account, the Main Mac's view has another id for it: its e-mail and name are the same."""
+        rig, main, laptop, work = self.two_macs("codex")
+
+        def named(mac, email):
+            mac.sign_in(email, provider="codex")
+            report = mac.engine.snapshot()["report"]
+            self.assertEqual((report["kind"], report["outcome"]), ("finish-login", "success"))
+            return report["account"]
+
+        def row(key, **view):
+            return next((one["email"], one["label"]) for one in laptop.engine.snapshot(**view)["accounts"] if one["id"] == key)
+        theirs = main.account(work)["id"]
+        ended(main, work)
+        settle(rig)
+        self.assertEqual((named(laptop, WORK), state_id(laptop, work)), (theirs, theirs))       # it goes to the Main Mac
+        self.assertIsNone(named(laptop, SOLO))                                                  # in nobody's list yet
+        settle(rig)
+        self.assertEqual(named(main, WORK), theirs)
+        borrow(laptop, work)
+        settle(rig)
+        mine = laptop.account(work)["id"]
+        self.assertEqual((named(laptop, WORK), state_id(laptop, work)), (mine, mine))           # it stays on the Laptop
+        self.assertEqual(row(mine), row(theirs, main=True))
 
     def beside_a_return(self, provider, *, then=None):
         """§0A A10: the Laptop has Work and gives it back while the Main Mac is off; meanwhile Work is signed in again
