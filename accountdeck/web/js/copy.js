@@ -763,6 +763,8 @@
       unlinkOk: 'Unlink',
       removeTitle: 'Remove {mac}?',
       removeLead: '{mac} will no longer show or change this deck.',
+      // After the lead, on a link over a shared folder only: no app can take a shared folder away (SPEC §0A A41 point 4).
+      removeFolder: 'Also stop sharing the link’s folder with {mac}.',
       removeHeld: '{label} is on {mac} now and can’t come back by itself. Here it will show Sign In Again.',
       setupTitle: 'Set up linking',
       setupLead: 'Choose how your Macs reach each other. What they send is locked, so nothing in between can read or change it.',
@@ -777,8 +779,10 @@
       folderPath: 'Folder',
       folderPathHint: 'Its full path on this Mac. To copy it, select the folder in Finder and press ⌥⌘C.',
       stopTitle: 'Stop linking?',
-      stopLead: 'No Linked Mac is left. {main} works on its own again, and the link is deleted from {carrier}. Every account stays here.',
-      stopRelay: 'the relay', stopFolder: 'the shared folder',
+      stopLead: 'No Linked Mac is left. {main} works on its own again. Every account stays here.',
+      // Then what becomes of the link at its carrier, no more than the app can know (SPEC §0A A41 point 4).
+      stopRelay: 'The link is deleted from the relay if it can be reached.',
+      stopFolder: 'The link’s files stay in the shared folder. You can delete them.',
       stopOk: 'Stop Linking',
       forgetTitle: 'Forget {label}’s move?',
       forgetLead: '{mac} hasn’t confirmed taking {label} since {when}.',
@@ -824,8 +828,10 @@
       // After Claude's sentence, which says "If {mac} is lost" for both.
       lostCodexToo: 'ChatGPT can’t end just {label}’s sign-in: logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
       lostCodexTooMany: 'ChatGPT can’t end just the sign-ins of {names}: logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
-      removeBackOne: '{label} comes back to this Mac: {mac} only said it had it.',
-      removeBack: '{names} come back to this Mac: {mac} only said it had them.',
+      // A Claude Code sign-in that comes back because this Mac has no lend of it on record: that Mac may still have it, as
+      // after this Mac was put back from a backup while a lend was out (SPEC §0A A41 point 2).
+      removeBackOne: '{label} comes back to this Mac. This Mac has no record of lending it to {mac}; if {mac} has it, it keeps working there.',
+      removeBack: '{names} come back to this Mac. This Mac has no record of lending them to {mac}; if {mac} has them, they keep working there.',
       forgetEffectHere: '{label} shows Sign In Again on this Mac. If {mac} has it, it keeps working there.',
       stopGone: 'The relay has deleted this link. {main} works on its own again, and every account it has stays here.',
       stopHeldOne: '{label} is on {mac} and can’t come back by itself. Here it will show Sign In Again.',

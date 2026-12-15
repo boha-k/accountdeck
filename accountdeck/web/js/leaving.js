@@ -105,18 +105,24 @@
         const about = { mac: one.name };
         const { holds = [], lately = [], back = [], brought = [] } = plan;
         const going = open(plan.moves, ctx).filter((move) => move.kind === 'lend' && !holds.some((held) => held.account === move.account));
-        const fate = gone(labels(holds), labels(going), about);
-        // What to do at the provider stands once, after the last sentence that names an account it is about.
-        const advice = ifLost([...holds, ...going, ...lately], about).join(' ');
         const said = (...parts) => parts.filter(Boolean).join(' ');
+        // What can't come back, what that Mac had lately, and what comes back here that it may still have (SPEC §0A A41
+        // point 2). What to do at the provider names them all, once, after the last of these sentences.
+        const told = [gone(labels(holds), labels(going), about),
+          lately.length ? t(L.removeLately, { ...about, names: list(labels(lately)) }) : null,
+          some(labels(back), L.removeBackOne, L.removeBack, about)];
+        const last = told[2] ? 2 : told[1] ? 1 : 0;
+        const advice = ifLost([...holds, ...going, ...lately, ...back], about).join(' ');
+        const [fate, had, returns] = told.map((text, at) => (text && at === last ? said(text, advice) : text));
+        // No app can take a shared folder away from a Mac (A41 point 4).
+        const folder = ctx.mine.link.setup.carrier === 'folder' && t(L.removeFolder, about);
         return {
           view: 'remove-mac', title: t(L.removeTitle, about),
           body: [
-            line(t(L.removeLead, about)),
-            fate ? callout(said(fate, !lately.length && advice), 'bad', 'alert') : null,
-            lately.length ? line(said(t(L.removeLately, { ...about, names: list(labels(lately)) }), advice)) : null,
-            fate || lately.length ? null : line(advice),
-            line(some(labels(back), L.removeBackOne, L.removeBack, about)),
+            line(said(t(L.removeLead, about), folder)),
+            fate ? callout(fate, 'bad', 'alert') : null,
+            line(had),
+            line(returns),
             ...added(brought, about, ctx),
           ],
           actions: [safe(), risky(t(L.removeOk, about), send)],
@@ -202,6 +208,13 @@
 
   // ---- Stop Linking --------------------------------------------------------------------------------------------
 
+  /** Once no Linked Mac is left: the Main Mac goes on alone, and what becomes of the link at its carrier is said no further
+   * than the app can know it. The relay may not be reached, and a shared folder's files stay (SPEC §0A A41 point 4). */
+  function ended(ctx) {
+    const L = words();
+    return `${t(L.stopLead, { main: ctx.me.name })} ${ctx.mine.link.setup.carrier === 'folder' ? L.stopFolder : L.stopRelay}`;
+  }
+
   /** The end of a link, on the Main Mac: once no Linked Mac is left, or when the relay has deleted it under them. A plan
    * says what that costs, and which accounts another Mac added go on waiting here (SPEC §0A A21 point 3). */
   function stopLinking() {
@@ -209,10 +222,9 @@
     if (mine.link.macs.some((mac) => !mac.this) || (mine.accounts || []).some(AD.model.waits)) return stopUnder();
     return AD.sheet.open((ctx) => {
       const L = words();
-      const { role, setup } = ctx.mine.link;
-      return role !== 'main' ? null : {
+      return ctx.mine.link.role !== 'main' ? null : {
         view: 'link-stop', here: true, size: 'alert', title: L.stopTitle,
-        body: line(t(L.stopLead, { main: ctx.me.name, carrier: setup.carrier === 'folder' ? L.stopFolder : L.stopRelay })),
+        body: line(ended(ctx)),
         actions: [safe(), risky(L.stopOk, () => run('link-stop'))],
       };
     });
@@ -229,12 +241,11 @@
         const held = (one) => [some(labels(one.holds), L.stopHeldOne, L.stopHeld, { mac: one.name }), ...ifLost(one.holds || [], { mac: one.name })];
         const lost = [...macs.flatMap(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: named(move.to, ctx) }))].filter(Boolean);
         const names = macs.map((one) => one.name);
-        const carrier = ctx.mine.link.setup.carrier === 'folder' ? L.stopFolder : L.stopRelay;
         const waits = plan.waiting || [];
         return {
           view: 'link-stop', title: L.stopTitle, ...(macs.length ? {} : { size: 'alert' }),
           body: [
-            line(macs.length ? t(L.stopGone, { main: ctx.me.name }) : t(L.stopLead, { main: ctx.me.name, carrier })),
+            line(macs.length ? t(L.stopGone, { main: ctx.me.name }) : ended(ctx)),
             lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
             line(waits.length ? t(L.addedWait, { names: whose(waits, ctx) }) : null),
             line(some(names, L.stopThenOne, L.stopThen, { mac: names[0] })),
