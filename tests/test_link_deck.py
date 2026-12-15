@@ -1429,29 +1429,58 @@ class NoteTests(RigTestCase):
         main.link._run_asked()
         self.assertEqual((main.account(CODEX)["label"], len(main.link.asked)), (f"Name {cap - 1}", 0))
 
-    def test_for_an_account_nobody_holds_only_the_main_mac_s_own_row_says_refused_or_dead(self):
-        """REVIEW-SECURITY-2 V8, §0A A34 point 6: while the Laptop holds the account, its holdings say whether the
-        provider refused it or it needs a new sign-in. Once the link row names no holder (as for one that is `signin`,
-        `retired` or in `conflict`), the same words from it count for nothing, and the Main Mac's own row says. What
-        the moves make of such a holding is theirs (V3), so they don't read these notes here."""
-        rig, main, laptop = self.linked()
+    def lent_to_the_laptop(self):
+        """Main, Laptop and Air linked; the Main Mac's Codex account lent to the Laptop, whose newest holdings name it.
+        `says(mac, health)` sends `mac`'s ctl with that one holding (none without `health`), which the moves don't read
+        here (what they make of it is theirs, V3), and answers (`refused`, `dead`) on the Main Mac."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        rig.link(main, laptop, air)
         codex = main.add("codex", CODEX)
         rig.lend(codex, laptop)
         rig.run()
-        ref, epoch = protocol.account_ref(*codex.account), main.link.store.account(*codex.account)["epoch"]
+        ref, (holding,) = protocol.account_ref(*codex.account), main.link.said[laptop.id]
 
-        def says(health):
+        def says(mac, health=None):
             with mock.patch.object(main.link.moves, "on_holdings"):
-                self.send(laptop, lambda note: {**note, "holdings": [{**one, "health": health}
-                                                                     for one in note["holdings"]]})
+                self.send(mac, lambda note: {**note, "holdings": [{**holding, "health": health}] if health else []})
                 self.take(main)
-            self.assertEqual([one["health"] for one in main.link.said[laptop.id]], [health])
             return main.link.refused(ref), main.link.dead(ref)
-        self.assertEqual((says("refused"), says("needs_signin")), ((True, False), (False, True)))
-        main.link.store.set_account(*codex.account, holder=None, epoch=epoch)
-        self.assertEqual((says("refused"), says("needs_signin")), ((False, False), (False, False)))
+        return rig, main, laptop, air, codex, says
+
+    def test_refused_and_dead_come_only_from_the_mac_the_account_was_given_to(self):
+        """§0A A35 point 6 (P8-12), which words REVIEW-SECURITY-2 V8 (A34 point 6) anew. While the Laptop holds the
+        account the Main Mac lent it, and once it is nobody's at that lend's epoch (as `_holders` leaves it when the
+        Laptop says its sign-in died), the Laptop's holdings say whether it is refused or dead. The Air, which never
+        held it, says so in vain; and the Laptop too, once it is removed."""
+        rig, main, laptop, air, codex, says = self.lent_to_the_laptop()
+        held = [says(air, "refused"), says(air, "needs_signin"), says(laptop, "refused"), says(laptop, "needs_signin")]
+        main.link.store.set_account(*codex.account, holder=None, status="signin")
+        nobodys = [says(laptop, "refused"), says(laptop, "needs_signin"), (says(laptop), says(air, "needs_signin"))[1]]
+        says(laptop, "needs_signin")
+        main.link.store.remove_peer(laptop.id)
+        self.assertEqual((held, nobodys, (main.link.refused(protocol.account_ref(*codex.account)),
+                                          main.link.dead(protocol.account_ref(*codex.account)))),
+                         ([(False, False), (False, False), (True, False), (False, True)],
+                          [(True, False), (False, True), (False, False)], (False, False)))
+
+    def test_past_the_epoch_of_the_give_nobody_s_word_counts_and_a_frozen_row_says_nothing(self):
+        """§0A A35 point 6: the account is nobody's at an epoch above the lend to the Laptop, so no give at the row's
+        epoch is on record: the Laptop's word that its sign-in died counts for nothing, and the Main Mac's own row,
+        frozen since the lend, says nothing either, whatever it holds. Whether a give is on record is kept only once
+        no such move is open: one `sent` may yet come back declined."""
+        rig, main, laptop, air, codex, says = self.lent_to_the_laptop()
+        epoch = main.link.store.account(*codex.account)["epoch"]
+        main.link.store.set_account(*codex.account, holder=None, status="signin", epoch=epoch + 1)
         main.engine.store.update(main.account(CODEX)["id"], credential_state="reauth_required")
-        self.assertEqual((main.link.refused(ref), main.link.dead(ref)), (False, True))
+        self.assertEqual((says(laptop, "refused"), says(laptop, "needs_signin")), ((False, False), (False, False)))
+        store, move, later = main.link.store, "cd" * 16, epoch + 2
+        store.add_move(move, kind="lend", provider="codex", identity=codex.identity, giver=main.id, receiver=air.id,
+                       epoch=later, side="giver", state="freezing")
+        store.set_move(move, "sent")
+        given = [main.link._given_to(air.id, codex.account, later)]
+        store.set_move(move, "returned")            # the Air declined it: the giver's side says `returned`
+        self.assertEqual([*given, main.link._given_to(air.id, codex.account, later)], [True, False])
 
     def test_a_goodbye_that_comes_again_does_nothing(self):
         """REVIEW-SECURITY-2 V9, §0A A34 point 6: the last ctl of the Laptop's Unlink is taken once (`info.goodbye`, then

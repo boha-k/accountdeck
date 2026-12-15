@@ -83,6 +83,8 @@ UNTOLD = ("switch-plan", "reset-plan", "remove-plan", "history", "refresh", "ver
 AFAR_LINES, AFAR_HOUR = 60, 3600.0
 # At most ASKED_MAX requests of one Linked Mac wait to run; more are answered `busy` (§0A A34 point 4).
 ASKED_MAX = 64
+# `_given_to` keeps at most GIVES_KEPT answers, then starts again: `dead` asks at every deck (§0A A35 point 6).
+GIVES_KEPT = 4096
 
 # ---- where an action runs (§5.3) ----
 # Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
@@ -213,6 +215,7 @@ class LinkService:
         self.served, self.asked, self.results, self.lending, self.reads = {}, collections.deque(), {}, {}, {}
         self.removing = {}                  # the Main Mac: removals from afar until they are done, by account id
         self._afar_lines = {}               # the Main Mac: (start, count) of each Linked Mac's lines in its hour
+        self._gives = {}                    # the Main Mac: (mac, provider, identity, epoch) -> a give to it on record
         self._act, self._act_wake = None, threading.Event()
         self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
         self._parts_failing = {}            # `tick`: each part that failed, and at how many ticks in a row
@@ -2214,39 +2217,66 @@ class LinkService:
         that Mac's own auth.json while its access token had more than an hour left (§0A A29 point 1): its own usable
         Codex row (`flags.refused`, accounts.py), or the `health` `refused` in the newest fresh holdings of the Linked
         Mac that has it. Never `dead`: nothing is retired, deleted, sent or brought back on its strength. What a
-        removed Mac says doesn't count. For an account that its link row says nobody has, only this Mac's own row
-        says (§0A A34 point 6)."""
+        removed Mac says doesn't count, nor anybody's but the one `_speaker` names (§0A A35 point 6)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
-            holder = (self.store.account(*who) or {}).get("holder") if is_frozen(row) else None
-            if holder is None:
+            if not is_frozen(row):
                 return row["provider"] == "codex" and row["flags"].get("refused") is not None
-            return any(one.get("health") == "refused" for one in self._holdings_of(holder, who))
+            return any(one.get("health") == "refused" for one in self._holdings_of(self._speaker(who), who))
         return False
 
     def dead(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says itself that its sign-in no longer works (§5.1):
         its own usable row (Claude Code: health `needs_signin`; Codex: credential `reauth_required`), or the `health` in
-        the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count. For an account
-        that its link row says nobody has, only this Mac's own row says (§0A A34 point 6)."""
+        the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count, nor anybody's but
+        the one `_speaker` names (§0A A35 point 6)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
-            holder = (self.store.account(*who) or {}).get("holder") if is_frozen(row) else None
-            if holder is None:
+            if not is_frozen(row):
                 return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin"
-            return any(one["health"] == "needs_signin" for one in self._holdings_of(holder, who))
+            return any(one["health"] == "needs_signin" for one in self._holdings_of(self._speaker(who), who))
         return False
 
-    def _holdings_of(self, holder, who):
-        """What the newest fresh holdings of Linked Mac `holder` say of account `who` (provider, identity): nothing of
-        a removed Mac, nor of the Main Mac itself."""
-        if (self.store.peer(holder) or {}).get("removed") is not None:
+    def _speaker(self, who):
+        """The Linked Mac whose word says whether account `who` (provider, identity), frozen here, is refused or dead
+        (§0A A35 point 6): the holder in its link row; where that names nobody, the Mac that the give at the row's
+        epoch went to, the one that held the account when it became nobody's (`_holders` leaves the epoch as it is).
+        None when nobody's word counts: a frozen row here says nothing."""
+        link = self.store.account(*who)
+        if link is None or link["holder"] is not None:
+            return link and link["holder"]
+        return next((mac for mac, said in list(self.said.items())
+                     if any((one["provider"], one["identity"]) == who for one in said)
+                     and self._given_to(mac, who, link["epoch"])), None)
+
+    def _given_to(self, mac, who, epoch):
+        """A give of account `who` (provider, identity) to Mac `mac` at exactly `epoch` is on record in this Mac's moves,
+        a lend or a delivery that Mac may have taken, as the moves read one (`Moves._lent_to`, §0A A34 point 3). The
+        answer is kept once no such move is open: no later move gets that epoch, and `dead` asks at every deck."""
+        key = (mac, *who, epoch)
+        given = self._gives.get(key)
+        if given is None:
+            states = {move["state"] for move in self.store.moves(peer=mac) if epoch >= 1 and (
+                move["kind"], move["provider"], move["identity"], move["receiver"], move["epoch"]) in (
+                    ("lend", *who, mac, epoch), ("deliver", *who, mac, epoch))}
+            given = bool(states & {"sent", "took", "forgotten"})
+            if not states & protocol.OPEN_STATES:      # a move still open may yet be declined: asked again then
+                if len(self._gives) >= GIVES_KEPT:
+                    self._gives.clear()
+                self._gives[key] = given
+        return given
+
+    def _holdings_of(self, mac, who):
+        """What the newest fresh holdings of Linked Mac `mac` say of account `who` (provider, identity), while it is a
+        member: nothing of a removed Mac, nor of the Main Mac itself, nor of nobody (None)."""
+        peer = self.store.peer(mac) if mac is not None else None
+        if peer is None or peer["removed"] is not None:
             return []
-        return [one for one in self.said.get(holder, []) if (one["provider"], one["identity"]) == who]
+        return [one for one in self.said.get(mac, []) if (one["provider"], one["identity"]) == who]
 
     def sure(self, holder, mac):
         """`link.sure` in the deck for Linked Mac `mac` (§7.4): True when the Mac that has the account is the Main Mac,
