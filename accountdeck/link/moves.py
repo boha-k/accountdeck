@@ -311,6 +311,7 @@ class Moves:
         self._heard = {}                        # {Mac: its answers}, of which some may have to wait for a lock
         self._unwritten = {}                    # {removed Mac: {move id: epoch}}: answered "removed", never written down
         self._held_there = {}                   # {Mac: {(app, identity): holding}}: what its newest fresh ctl says it has
+        self._passed = {}                       # {(Mac, app, identity): epoch}: a holding passed over, logged once
         self._accounts = {}                     # a Linked Mac: {ref: entry} of the Main Mac's newest fresh `accounts`
         self._key, self._key_lock = None, threading.Lock()      # `receive_key`
         self._silent = float("-inf")            # nothing of Claude Code starts by itself before (NO_ANSWER_PAUSE)
@@ -2320,12 +2321,14 @@ class Moves:
     def _holding(self, peer, one):
         """One holding of Linked Mac `peer` (status `held`). Above the account's row: that Mac is the holder, and a usable
         copy here is put away; without a lend to that Mac at exactly that epoch on record here, that is only a claim,
-        and what is put away is kept (§0A A10). The same epoch as another holder's: nobody can tell which copy is the
-        newer one, so the row says `conflict`, at next_epoch(), and this Mac's own copy is put away. Otherwise, where
-        the row names nobody, or this Mac with a sign-in that doesn't work, and the holding's sign-in works: that Mac
-        is the holder, at the holding's epoch when it is the row's, else at next_epoch() (§0A A11, A14, A15). A row in
-        `conflict`, or one the owner removed here (§5.3), stays as it is; a dead sign-in holds nothing, and a `refused`
-        one counts as working for nobody (§0A A29 point 1)."""
+        and what is put away is kept (§0A A10). At the row's epoch or a lower one it counts only where this Mac's books
+        explain it (`_explained`); else it is passed over, with a log line, and epoch 0 never counts (§0A A34 point 3).
+        Explained, at the same epoch as another holder's: nobody can tell which copy is the newer one, so the row says
+        `conflict`, at next_epoch(), and this Mac's own copy is put away. Otherwise, where the row names nobody, or this
+        Mac with a sign-in that doesn't work, and the holding's sign-in works: that Mac is the holder, at the holding's
+        epoch when it is the row's, else at next_epoch() (§0A A11, A14, A15). A row in `conflict`, or one the owner
+        removed here (§5.3), stays as it is; a dead sign-in holds nothing, and a `refused` one counts as working for
+        nobody (§0A A29 point 1)."""
         provider, identity, epoch = one["provider"], one["identity"], one["epoch"]
         row, link, me = self.rows.find(provider, identity), self.store.account(provider, identity), self.store.meta("mac")
         if link is None and row is not None and not is_frozen(row):
@@ -2337,13 +2340,50 @@ class Moves:
             return
         works, mine = one["health"] == "ok", holder == me and self._works(row)
         if epoch > link["epoch"]:
-            lent = any((move["kind"], move["receiver"], move["epoch"]) == ("lend", peer, epoch) and move["state"] in (
-                "sent", "took", "forgotten") for move in self.store.moves(peer=peer))
-            self._now_there(peer, row, epoch, status="lent", claim=not lent)
+            self._now_there(peer, row, epoch, status="lent", claim=not self._lent_to(peer, provider, identity, epoch))
+        elif not self._explained(peer, provider, identity, epoch):
+            self._passed_over(peer, provider, identity, epoch)
         elif epoch == link["epoch"] and holder not in (None, peer) and (holder != me or mine) and works:
             self._now_there(None, row, self.store.next_epoch(), status="conflict")
         elif works and (holder is None or holder == me and not mine):
             self._now_there(peer, row, epoch if epoch == link["epoch"] else self.store.next_epoch(), status="lent")
+
+    def _lent_to(self, peer, provider, identity, epoch):
+        """A lend of this account to Mac `peer` at exactly `epoch` is on record here, which that Mac may have taken."""
+        return any((move["kind"], move["provider"], move["identity"], move["receiver"], move["epoch"]) == (
+            "lend", provider, identity, peer, epoch) and move["state"] in ("sent", "took", "forgotten")
+            for move in self.store.moves(peer=peer))
+
+    def _explained(self, peer, provider, identity, epoch):
+        """This Mac's books say that Mac `peer` may hold the account at `epoch` (§0A A34 point 3): the link row names it
+        the holder there, a lend to it at exactly that epoch is on record (the moves, or the ledger item's mark), or
+        this Mac named it the holder at that epoch without a lend (`named`, `_now_there`: a claim it believed, or
+        `_holding`'s next epoch), which still counts once the row names nobody. Epoch 0 is never a holding's."""
+        if epoch < 1:
+            return False
+        link, ref = self.store.account(provider, identity), protocol.account_ref(provider, identity)
+        if link is not None and (link["holder"], link["epoch"]) == (peer, epoch) or self._lent_to(
+                peer, provider, identity, epoch):
+            return True
+        ledger, known = self.service.keyring.load_ledger(), self.store.peer(peer)
+        mark = ledger and ledger.out.get(ref)
+        return bool(mark) and (mark.to, mark.epoch) == (peer, epoch) or known is not None and (
+            known["info"].get("named") or {}).get(ref) == epoch
+
+    def _passed_over(self, peer, provider, identity, epoch):
+        """A holding that no give explains changes nothing (§0A A34 point 3). The log says so, once for each epoch."""
+        if self._passed.get((peer, provider, identity)) != epoch:
+            self._passed[peer, provider, identity] = epoch
+            diagnostics.log("link.holding_passed_over", lvl="warning", provider=provider,
+                            mac=protocol.short_ref("mac", peer))
+
+    def _named_holder(self, holder, provider, identity, epoch):
+        """Mac `holder` is named the holder at `epoch` by this Mac itself: noted in its `info.named`, one epoch for each
+        account, so that its holding there is explained also when the row names nobody by then (`_explained`)."""
+        known = self.store.peer(holder)
+        if known is not None:
+            named = known["info"].get("named") or {}
+            self.store.note_peer(holder, named={**named, protocol.account_ref(provider, identity): epoch})
 
     def _shown(self, peer, one):
         """§7.4 on the Main Mac: Linked Mac `peer`'s own sign-in (`adopted`) counts only where nobody else has the
@@ -2396,13 +2436,17 @@ class Moves:
     def _now_there(self, holder, row, epoch, *, status, claim=False):
         """The Main Mac writes who has the account now. Its own usable copy is put away first, in the same retire (T3,
         T4): else the next `/login` here would be saved as this Mac's own, and two Macs would have the account. A claim
-        is told only when something was put away for it."""
+        is told only when something was put away for it. A Mac named the holder is noted as such (`_named_holder`)."""
         provider, identity = row["provider"], row["identity"]
         if not is_frozen(row):
+            if holder is not None:
+                self._named_holder(holder, provider, identity, epoch)
             self._retire(provider, identity, lambda _answer: None, epoch=epoch, checks=False, receiver=holder,
                          status=status, claim=claim and holder is not None)
             return
         with self._step():
+            if holder is not None:
+                self._named_holder(holder, provider, identity, epoch)
             self.store.set_account(provider, identity, main_id=row["id"], holder=holder, status=status, epoch=epoch,
                                    **NEW_HOLDING)
         diagnostics.log("link.holder", provider=provider, acct=diagnostics.account_ref(row["id"]), status=status)
@@ -3199,11 +3243,11 @@ class Moves:
 
     def _claimed_until(self, provider, identity):
         """Until when a claim holds back what was put away of this account (§6.11): 7 days after its notice went; for
-        ever while it stands. On the Main Mac by each Mac's `info.claimed`, on a Linked Mac by the deck's `link.claimed`
-        (N64). Long ago when there is none."""
+        ever while it stands. On the Main Mac by each Mac's `info.claimed`, a removed one's too (a goodbye's claim,
+        §0A A34 point 3), on a Linked Mac by the deck's `link.claimed` (N64). Long ago when there is none."""
         ref = protocol.account_ref(provider, identity)
         if self.store.role() == "main":
-            gone = [(peer["info"].get("claimed") or {})[ref] for peer in self.store.peers()
+            gone = [(peer["info"].get("claimed") or {})[ref] for peer in self.store.peers(removed=True)
                     if ref in (peer["info"].get("claimed") or {})]
         else:
             claimed = ((self._in_deck(provider, identity) or {}).get("link") or {}).get("claimed")
@@ -3659,12 +3703,16 @@ class Moves:
 
     def _kept_there(self, mac, kept):
         """Step 4 of the goodbye (§6.8): each account that Mac names `kept` is `kept` there ("Kept by MacBook Pro after it
-        was unlinked"), at the note's epoch; each other one it held is nobody's (`signin`), and a row that only showed
-        one of its own goes (`_unshown`). Where this Mac has a usable sign-in of a named one itself, it was put back
-        whole and has forgotten the lend, and the epoch counts as for any holding (§6.11, §0A A14): not above its
-        row's, nothing changes; above it, a Codex one of its own is put away first (T3, T4), as it can be the very same
-        one, and a Claude Code one stays with its row, as a real lend has used it up (Seal, `prove`). An account with an
-        open move is left alone, as is one that another Mac holds at the note's epoch or a higher one."""
+        was unlinked"), at the note's epoch, where this Mac's books explain it (`_explained`, §0A A34 point 3); each
+        other one it held is nobody's (`signin`), and a row that only showed one of its own goes (`_unshown`). One that
+        no give explains is a holding like any other: at the account's epoch or a lower one, or where another Mac holds
+        the account, it is passed over; above it, it is a claim (told, what is put away is kept, `info.claimed`, which
+        the removed peer keeps). Explained, where this Mac has a usable sign-in of it itself, it was put back whole and
+        has forgotten the lend, and the epoch counts as for any holding (§6.11, §0A A14): not above its row's, nothing
+        changes; above it, a Codex one of its own is put away first (T3, T4), as it can be the very same one, and a
+        Claude Code one stays with its row, as a real lend has used it up (Seal, `prove`). An account with an open move
+        is left alone, as is one that another Mac holds at the note's epoch or a higher one."""
+        me = self.store.meta("mac")
         for link in self.store.accounts():
             who = link["provider"], link["identity"]
             if link["holder"] != mac or who in kept or self.store.open_move(*who) is not None:
@@ -3677,11 +3725,20 @@ class Moves:
                 diagnostics.log("link.nobodys", provider=who[0], mac=protocol.short_ref("mac", mac))
         for who, one in kept.items():
             row, link, epoch = self.rows.find(*who), self.store.account(*who), one["epoch"]
-            if row is None or self.store.open_move(*who) is not None or link is not None and (
-                    link["holder"] not in (None, mac) and link["epoch"] >= epoch):
+            if row is None or self.store.open_move(*who) is not None:
+                continue
+            known = link["epoch"] if link else 0
+            if not self._explained(mac, *who, epoch):
+                if epoch <= known or link is not None and (link["holder"] not in (None, me, mac) or (
+                        link["status"] == "conflict")):
+                    self._passed_over(mac, *who, epoch)
+                else:
+                    self._now_there(mac, row, epoch, status="kept", claim=True)
+                continue
+            if link is not None and link["holder"] not in (None, mac) and link["epoch"] >= epoch:
                 continue
             if not is_frozen(row):
-                if epoch <= (link["epoch"] if link else 0):
+                if epoch <= known:
                     continue
                 if who[0] == CODEX:
                     self._now_there(mac, row, epoch, status="kept")
