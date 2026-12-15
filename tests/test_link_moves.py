@@ -2124,6 +2124,29 @@ class WrongAccountTests(DeliverTestCase):
         self.assertEqual(rig.where(lam)["on"], ["Laptop"])
         rig.nothing_lost()
 
+    def test_a_lend_of_another_account_s_codex_sign_in_is_named_as_the_lend_s(self):
+        """P8-13 (§6.3): Work's record on the Main Mac has another account's Codex login in it (it can only be
+        planted: Work's `account_id` beside the stranger's tokens), and is lent. The Laptop, which has no row of Work,
+        declines it and tells `wrong_account` naming Work, as the Main Mac's deck calls it. Before, it named the
+        stranger, whose e-mail the login's id token has."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.authority.asks_whose = True
+        held = main.record(work, "codex")
+        stranger, login = rig.authority.sign_in("codex", "stranger@example.test")
+        rig.may_lose(work, stranger)
+        rig.excused.add(stranger)
+        main.plant(main.account(work, "codex")["id"], {**held, "tokens": {
+            **login["tokens"], "account_id": held["tokens"]["account_id"]}})
+        rig.take_stock()
+        self.assertIsNone(laptop.account(work, "codex"))
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        rig.run()
+        told = [args["label"] for window, _key, args in laptop.link.alerts if window == "wrong_account"]
+        self.assertEqual(told, [main.account(work, "codex")["label"]])
+        self.assertNotIn("Laptop", rig.where(stranger)["on"])
+
 
 class RetireTests(TwoMacsTestCase):
     """§6.14 T1 to T4: a Linked Mac's own sign-in of an account that the Main Mac has with a working one is put away,

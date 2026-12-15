@@ -1622,7 +1622,7 @@ class Moves:
             if incoming["proof"] == "foreign" and move["fingerprint"] not in told:
                 row = self.rows.find(move["provider"], move["identity"])
                 self._alert("wrong_account", account=row and row["id"], mac=self._name(move["giver"]),
-                                   label=row["label"] if row else self._label(move["provider"], incoming["record"]))
+                                   label=row["label"] if row else self._named_for(move, incoming["record"]))
                 self.store.note_peer(move["giver"], wrong=[*told, move["fingerprint"]][-WRONG_KEPT:])
             return
         self._place(move, incoming)
@@ -1713,6 +1713,15 @@ class Moves:
             incoming = {**incoming, "proof": "foreign"}
             self.vault.put(name, incoming)
         return incoming
+
+    def _named_for(self, move, record):
+        """The name of the account that `move` was for, on a Mac that has no row of it (§6.3, P8-13): the one the last
+        deck gives, else the label a Claude Code record that came carries (the giver's), else its app's. Never the
+        e-mail in a Codex record's id token: a sign-in of another account has that account's."""
+        entry = self._in_deck(move["provider"], move["identity"]) or {}
+        if entry.get("label"):
+            return entry["label"]
+        return (record.get("label") if move["provider"] == CLAUDE else None) or APPS[move["provider"]]
 
     def _label(self, provider, record):
         """What an account is called that this Mac has had no row for."""
