@@ -3495,6 +3495,46 @@ class RecallTests(TwoMacsTestCase):
         laptop.link.store.set_account("claude_cli", work.identity, keep=True)
         return rig, main, laptop, work
 
+    def test_a_dead_login_by_hand_asks_nothing_once_the_account_is_back(self):
+        """§0A A35 point 2 (P8-10, S19's walk 18 in its shape): Work is lent; on the Main Mac the person signs in to
+        Work by hand, which stays in Claude Code unsaved (§7.4, `recall`), and the provider ends that login. Work
+        comes back. Its row says what its record says, the working sign-in that came back, and asks for nothing; Claude
+        Code's dead login is replaced by it. Before, the refused reads of the dead login marked the record that came
+        back dead too, as if Claude Code had renewed past it, and Work asked for a new sign-in."""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        hand = main.type_login("claude_cli", WORK)
+        main.tick()
+        self.assertIsNotNone(main.link.store.account("claude_cli", work.identity)["recall"])
+        hand.ended = "by its owner"
+        rig.may_lose(hand)
+        rig.give_back(work)
+        rig.run()
+        rig.live(9 * 3600, step=3600)           # the dead login's access token runs out, and its reads are refused
+        link = main.link.store.account("claude_cli", work.identity)
+        self.assertEqual((link["holder"], link["status"], main.record(work)["health"]), (main.id, "held", "ok"))
+        self.assertNotIn(work.account, main.asks())
+        self.assertEqual(main.engine.cli.live_fingerprint(), main.record(work)["fingerprint"])
+        rig.nothing_lost()
+
+    def test_a_working_login_by_hand_stays_once_the_account_is_back(self):
+        """§0A A35 point 2, the other half: the login made by hand on the Main Mac while Work was away works. Work
+        comes back; Claude Code keeps the login the person made, whatever the ends say, and the one that came back is
+        in the row. Neither is lost. (With P8-10 alone, Claude Code's was replaced as `older`.)"""
+        rig, main, laptop, work = self.two_macs()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        hand = main.type_login("claude_cli", WORK)
+        main.tick()
+        rig.give_back(work)
+        rig.run()
+        rig.live(3 * 3600, step=3600)
+        self.assertEqual((main.live("claude_cli"), rig.where(hand)["on"]), (work.identity, ["Main"]))
+        rig.nothing_lost()
+
     def ask(self, rig, main, work, at):
         main.link.store.set_account("claude_cli", work.identity, recall=at)      # the service's link-recall
         main.link.send_soon()

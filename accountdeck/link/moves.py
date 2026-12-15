@@ -1774,7 +1774,12 @@ class Moves:
         if main and provider == CLAUDE:
             record = _named(record, self.rows.account(key)["email"])
         with self._account(key), self._record_lock(provider, key):
-            fields, digest, record = self._fill(key, provider, record, epoch=epoch, move_id=move["id"])
+            # On the Main Mac a Claude Code sign-in from another Mac has not been in Claude Code here (`signed_in`): a
+            # login there that the provider refuses, one made by hand while the account was away (§7.4), doesn't make
+            # it dead, and the account asks for nothing; that login replaces it only where it is the newer (§0A A35
+            # point 2).
+            fields, digest, record = self._fill(key, provider, record, epoch=epoch, move_id=move["id"],
+                                                signed_in=main and provider == CLAUDE)
             if _fingerprint(provider, self.vault.get(key)) != incoming["fingerprint"]:
                 raise DeckError("The sign-in that came from another Mac could not be stored.", "vault")
             fields["flags"].pop(SHOWS, None)    # it holds the sign-in now

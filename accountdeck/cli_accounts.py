@@ -358,7 +358,9 @@ class CLIAccounts:
         it has not held (`unheld`) replaces it, as any other saved login is the one it holds or one it renewed past
         (spent): "refused", Claude refused the one it holds REFUSALS times in a row (`_refusal`), or "older", what
         it holds is `older`. A login that is the same, or newer, stays. What it says about a login nobody has
-        confirmed yet is settled by switch_cli.repair, which asks before anything goes in."""
+        confirmed yet is settled by switch_cli.repair, which asks before anything goes in. One that came from another
+        Mac (`link_move`) is never "older": a login made here by hand while the account was away is the person's, and
+        only a refused one gives way to it (§0A A35 point 2)."""
         if saved is None or saved.get("health") != "ok" or not saved.get("credentials"):
             return None
         fp = saved.get("fingerprint")
@@ -370,7 +372,7 @@ class CLIAccounts:
         refused = self._refusals.get(key)
         if refused is not None and refused[0] == live["fingerprint"] and refused[1] >= REFUSALS:
             return "refused"
-        return "older" if older(live, saved) else None
+        return "older" if older(live, saved) and not saved.get("link_move") else None
 
     def repaired(self, key, saved):
         """The saved login went in (switch_cli.repair): the row says so at once, without waiting for a read."""
