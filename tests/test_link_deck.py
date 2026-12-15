@@ -1601,6 +1601,16 @@ class NoteTests(RigTestCase):
         self.take(main)
         self.assertEqual((link.hellos[laptop.id], link.unsent), ("cd" * 16, False))
 
+    def test_a_mac_without_a_computer_name_or_host_name_calls_itself_mac(self):
+        """The lead, after P1's c9f6912 (§0A A38 point 6): the name a Mac gives itself when it finds no computer name and
+        no host name goes to the other Macs, where "This Mac" is no Mac's name and would get a number. It is "Mac". No
+        command runs here: the command fails and the host name is empty."""
+        with mock.patch.object(service_module, "safe_mode", return_value=False), mock.patch.object(
+                service_module.subprocess, "run", side_effect=OSError) as run, mock.patch.object(
+                service_module.socket, "gethostname", return_value=""):
+            self.assertEqual(service_module.computer_name(), "Mac")
+        self.assertEqual(run.call_count, 1)
+
     def test_a_goodbye_that_comes_again_does_nothing(self):
         """REVIEW-SECURITY-2 V9, §0A A34 point 6: the last ctl of the Laptop's Unlink is taken once (`info.goodbye`, then
         Moves.left). The same note, played again from the carrier, is dropped as an old one: Moves.left doesn't run

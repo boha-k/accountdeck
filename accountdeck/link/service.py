@@ -131,7 +131,8 @@ def standalone_state(name, *, return_minutes, auto_borrow, accept_new, ref=None,
 
 
 def computer_name():
-    """This Mac's display name (§4.1): its computer name, else its host name; "Test Mac" in safe mode, where no
+    """This Mac's display name (§4.1): its computer name, else its host name, else "Mac": the other Macs show it, and
+    "This Mac" there is no Mac's name, which would get a number (§0A A38 point 6). "Test Mac" in safe mode, where no
     command runs."""
     if safe_mode():
         return words.TEST_MAC
@@ -141,7 +142,7 @@ def computer_name():
         name = done.stdout.strip() if done.returncode == 0 else ""
     except (OSError, subprocess.SubprocessError):
         name = ""
-    return name or socket.gethostname().split(".")[0] or "This Mac"
+    return name or socket.gethostname().split(".")[0] or "Mac"
 
 
 class LinkService:
