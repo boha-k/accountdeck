@@ -293,16 +293,19 @@ def failed_there(main):
 LINKED = "Linked."                  # the history line when the merge plan is done (K5)
 
 
-def merge_row(outcome, label, provider, main, *, waits=None, accept=False):
+def merge_row(outcome, label, provider, main, *, waits=None, accept=False, works=True):
     """link.merge.rows[].text: what linking does with one of this Mac's own sign-ins. `waits`: "session" while one here
     uses it, "mac" until the Mac that has the account was heard, else None. `accept`: one that goes to the Main Mac
-    waits there for the owner (DESIGN.md `addedWaits`)."""
+    waits there for the owner (DESIGN.md `addedWaits`). `works`: this Mac's own sign-in of it works (merge._works); a
+    `retired` one that doesn't keeps nothing here, whatever it waits for (the lead, after P8-12)."""
     if outcome == "signin":
         return f"No Mac has a working sign-in for {label}. Sign in again."
     if outcome == "coming":
         then = f"Its sign-in goes to {main}"
         text = f"{label} is only on this Mac. {then}{' when that session ends' if waits == 'session' else ''}."
         return f"{text} {main} uses it once you accept it there." if accept else text
+    if outcome == "retired" and not works:
+        return f"{main} already has {label}. The sign-in here no longer works, so nothing is kept."
     if waits == "session":
         return f"{APPS[provider]} is running here with {label}. Its sign-in is put away for now when that session ends."
     if waits == "mac":

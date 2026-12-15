@@ -1928,5 +1928,45 @@ class EngineAskTests(RigTestCase):
         self.assertTrue(told.startswith("Switched Claude Code to "), told)
 
 
+class MergeWordsTests(RigTestCase):
+    """The words of a row of the merge plan (§7.4, `link.merge.rows[].text`): a `retired` row whose sign-in here no
+    longer works keeps nothing, and says so (the lead, after P8-12, from the merge engineer's fourth task)."""
+    service = LinkService
+    KEPT, GONE = "Main already has work. The sign-in here is put away for now.", (
+        "Main already has work. The sign-in here no longer works, so nothing is kept.")
+
+    def test_a_retired_row_that_does_not_work_here_says_nothing_is_kept_whatever_it_waits_for(self):
+        said = {(works, waits): words.merge_row("retired", "work", "codex", "Main", waits=waits, works=works)
+                for works in (True, False) for waits in (None, "session", "mac")}
+        self.assertEqual(said, {
+            (True, None): self.KEPT,
+            (True, "session"): "Codex is running here with work. Its sign-in is put away for now when that session ends.",
+            (True, "mac"): "work’s sign-in here is put away for now once the Mac that has it was heard from.",
+            (False, None): self.GONE, (False, "session"): self.GONE, (False, "mac"): self.GONE})
+        self.assertEqual([words.merge_row(outcome, "work", "codex", "Main", works=False) for outcome in ("coming", "signin")],
+                         [words.merge_row(outcome, "work", "codex", "Main") for outcome in ("coming", "signin")])
+
+    def test_the_plan_says_so_for_a_row_whose_sign_in_here_no_longer_works(self):
+        """The Laptop's own Work goes by rule 1, as the Main Mac has a healthy one. Once the Laptop's no longer works
+        (`reauth_required`, as `merge._works` reads it), the row in its state says that nothing is kept."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add("codex", "home@example.test", live=True)
+        main.add("codex", "work@example.test")
+        laptop.add("codex", "work@example.test")
+        rig.link(main, laptop, review=True)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+
+        def row():
+            found, = laptop.engine.snapshot()["link"]["merge"]["rows"]
+            return found["outcome"], found["waits"], found["text"]
+        before = row()
+        laptop.engine.store.update(laptop.account("work@example.test")["id"], credential_state="reauth_required")
+        laptop.engine.bump()
+        self.assertEqual((before, row()), (("retired", False, self.KEPT), ("retired", False, self.GONE)))
+
+
 if __name__ == "__main__":
     unittest.main()

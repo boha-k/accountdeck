@@ -102,7 +102,7 @@ def _row(service, deck, row, outcomes, main, ticks):
     # for it, if any (deck.state_ids).
     label = _label(entry, row)
     # A row the Main Mac never had waits there for the owner (§6.5), unless its `accept_new` is off.
-    text = words.merge_row(outcome, label, provider, main, waits=waits,
+    text = words.merge_row(outcome, label, provider, main, waits=waits, works=_works(row),
                            accept=outcome == "coming" and entry is None and deck.get("accept_new") is not False)
     return {"account": (entry or {}).get("id") if is_frozen(row) else row["id"], "label": label,
             "provider": provider, "outcome": outcome, "text": text, "waits": waits is not None,
