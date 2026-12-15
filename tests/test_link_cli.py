@@ -27,6 +27,24 @@ CODEX_LOST = ("If MacBook Pro is lost, ChatGPT can’t end just that sign-in. Lo
               "account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.")
 
 
+class Planned:
+    """A stand-in for the service behind a plan's sheet: this Mac is Mac Studio, the Main Mac, with MacBook Pro linked
+    over CARRIER, and MOVES under way. Each `*-plan` action answers PLAN; `sent` lists the actions asked for."""
+
+    def __init__(self, carrier, plan, moves=()):
+        self.carrier, self.plan, self.moves, self.sent = carrier, plan, list(moves), []
+
+    def link(self):
+        return {"role": "main", "this_mac": {"name": "Mac Studio"}, "moves": self.moves,
+                "setup": {"carrier": self.carrier},
+                "macs": [{"role": "main", "name": "Mac Studio", "ref": "mac_1"},
+                         {"role": "linked", "name": "MacBook Pro", "ref": "mac_2"}]}, {}
+
+    def action(self, name, body=None):
+        self.sent.append(name)
+        return {"plan": self.plan} if name.endswith("-plan") else {}
+
+
 class LinkCommandCase(unittest.TestCase):
     def serve(self, scenario):
         """A demo of SCENARIO served on a free port, and synthetic Paths whose runtime.json names it, as a running
@@ -261,32 +279,20 @@ class PlanTests(LinkCommandCase):
         self.assertEqual(both[0], "If MacBook Pro is lost, also end those sessions in your Claude account settings.")
         self.assertTrue(both[1].startswith("If MacBook Pro is lost, ChatGPT can’t end just that sign-in."))
 
+    def said(self, command, client, argv):
+        """What COMMAND prints before it asks, answered "n": it ends with 1, and the last action was its plan."""
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("n\n")), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(command(client, run.parse_args(argv)), 1)
+        self.assertEqual(client.sent[-1][-5:], "-plan")         # asked, refused, nothing done
+        return out.getvalue().splitlines()
+
     def test_remove_and_stop_say_no_more_than_the_app_can_know(self):
         """§0A A41 points 2 and 4, in the window's words (`825dbfa`): a Claude Code sign-in that comes back because this
         Mac has no record of lending it may still be on that Mac, so the advice for a lost Mac names it too; over a
         shared folder Remove asks to stop sharing it; and Stop Linking says only what it can do at the carrier."""
-        class Client:
-            def __init__(self, carrier, plan):
-                self.carrier, self.plan, self.sent = carrier, plan, []
-
-            def link(self):
-                return {"role": "main", "this_mac": {"name": "Mac Studio"}, "moves": [],
-                        "setup": {"carrier": self.carrier},
-                        "macs": [{"role": "main", "name": "Mac Studio", "ref": "mac_1"},
-                                 {"role": "linked", "name": "MacBook Pro", "ref": "mac_2"}]}, {}
-
-            def action(self, name, body=None):
-                self.sent.append(name)
-                return {"plan": self.plan} if name.endswith("-plan") else {}
-
-        def said(command, client, argv):
-            out = io.StringIO()
-            with mock.patch("sys.stdin", io.StringIO("n\n")), contextlib.redirect_stdout(out), \
-                    contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(command(client, run.parse_args(argv)), 1)
-            self.assertEqual(client.sent[-1][-5:], "-plan")         # asked, refused, nothing done
-            return out.getvalue().splitlines()
-
+        Client, said = Planned, self.said
         work, home = ({"account": key, "label": key.title(), "provider": "claude_cli"} for key in ("work", "home"))
         plan = {"plan_id": "rp_1", "holds": [], "back": [work], "lately": [], "moves": []}
         self.assertEqual(said(run._link_remove, Client("folder", plan), ["--link-remove", "MacBook Pro"]), [
@@ -317,6 +323,26 @@ class PlanTests(LinkCommandCase):
                       "The link is deleted from the relay if it can be reached.",
                       "The link’s files stay in the shared folder. You can delete them."):
             self.assertIn(words, page)
+
+    def test_the_last_30_days_say_also_only_after_another_account(self):
+        """§0A A45 point 3 (the re-check's N4): "In the last 30 days {mac} had {names}." where no sentence about an
+        account stands before it; "also had" after one, what that Mac holds or what was on its way to it."""
+        gamma = {"account": "gamma", "label": "Gamma", "provider": "claude_cli"}
+        plan = {"plan_id": "rp_1", "holds": [], "back": [], "lately": [gamma], "moves": []}
+        argv = ["--link-remove", "MacBook Pro"]
+        self.assertEqual(self.said(run._link_remove, Planned("relay", plan), argv), [
+            "MacBook Pro will no longer show or change this deck.",
+            "In the last 30 days MacBook Pro had Gamma.",
+            "If MacBook Pro is lost, also end that session in your Claude account settings."])
+        holds = {**plan, "holds": [{"account": "beta", "label": "Beta", "provider": "codex"}]}
+        self.assertEqual(self.said(run._link_remove, Planned("relay", holds), argv)[1:3], [
+            "Beta is on MacBook Pro now and can’t come back by itself. Here it will show Sign In Again.",
+            "In the last 30 days MacBook Pro also had Gamma."])
+        move = {"ref": "mv_1", "label": "Delta", "provider": "claude_cli", "to": "mac_2"}
+        moving = Planned("relay", {**plan, "moves": ["mv_1"]}, moves=[move])
+        self.assertEqual(self.said(run._link_remove, moving, argv)[1:3], [
+            "Delta was on its way to MacBook Pro. Here it will show Sign In Again.",
+            "In the last 30 days MacBook Pro also had Gamma."])
 
     def test_stop_is_refused_with_linked_macs_and_asks_once_the_relay_deleted_the_link(self):
         self.serve("link-main")

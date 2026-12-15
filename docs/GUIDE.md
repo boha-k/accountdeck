@@ -763,8 +763,7 @@ plan.
   before the backup was put back.
 - **The Main Mac's data folder put back from a copy made before it lent an account**: the Mac that borrowed it keeps
   it, but the other Macs don't take that Mac's word on its sign-in until the account moves again. Until then the
-  account may ask for a sign-in on that Mac although a working one lies put away on another, and the other Macs show
-  old readings of its limits. Nothing is lost.
+  account may ask for a sign-in on that Mac although a working one lies put away on another. Nothing is lost.
 - **An account that shows as moving and says nothing more**: a step of the move fails again and again. The health
   report (`run.py --doctor`) counts it among the last hour's warnings as `link.part_failed`, and that line in the log
   names the step and its error.
@@ -776,6 +775,9 @@ plan.
   for an account that another Mac has waits, sealed, on the Mac where it was made.
 - A clock that jumps forward can delete a put-away sign-in before its 7 days are over, though only while another Mac
   is known to have a working one.
+- **A Linked Mac whose clock was ahead and has been set right**: if you then sign in by hand in Claude Code there to
+  an account it has borrowed, that account can take about as long as the clock was ahead to go back, and goes back
+  only once you have used Claude Code there. Nothing is lost.
 - Over a relay, a Linked Mac removed while it was off for more than 30 days, or while the relay was set up again,
   isn't told. It says "The relay doesn't know this link any more", and that if you removed it on the Main Mac, you
   unlink it there: choose **Unlink…** on it.
@@ -788,8 +790,8 @@ plan.
   last look at a Codex sign-in, or the sign-in can't be read at that moment) deletes what the Main Mac had put away
   for that account, though that may be the sign-in that works.
 - **A new sign-in that a Linked Mac sends for a Codex account while OpenAI refuses the Main Mac's look at the one it
-  has** is used at once if the Main Mac could check the new one with OpenAI. If it couldn't at that moment, the new
-  one is kept beside the old one, and used once the old one is known to have ended.
+  has**, at a moment when the Main Mac can't check the new one with OpenAI, is kept beside the old one, and used only
+  once the old one is known to have ended.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.

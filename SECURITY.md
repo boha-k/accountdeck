@@ -98,12 +98,13 @@ an account of its own, or on a paid plan, and give its name a random part.
   alert and a notice. Where the Main Mac has a working sign-in of its own for the account, it puts it away, because
   after a restore of its own the claim can be true; where it has none, the notice says that it has no record of
   lending the account to that Mac. A claim never takes an account from another Mac that holds it by a give on record:
-  that Mac keeps it. And what a Mac says about an account, such as that its sign-in no longer works, counts only if a
-  give on record went to that Mac. Removing the Mac that claimed brings back the Claude Code sign-ins the Main Mac put
-  away, though that Mac may have them too; a Codex account asks for a new sign-in. A Mac that unlinks itself can claim
-  at most one account of each app in its last word, and a last word that names more is believed for none of that app.
-  So the most a Mac in the wrong hands can do by leaving is put away one Claude Code and one Codex sign-in on the Main
-  Mac, which is told and costs one Sign In Again each.
+  that Mac keeps it. With three Macs, a claim of an account that no Mac holds can make another Linked Mac's Codex
+  sign-in of it go, which costs a Sign In Again. And what a Mac says about an account, such as that its sign-in no
+  longer works, counts only if a give on record went to that Mac. Removing the Mac that claimed brings back the Claude
+  Code sign-ins the Main Mac put away, though that Mac may have them too; a Codex account asks for a new sign-in. A
+  Mac that unlinks itself can claim at most one account of each app in its last word, and a last word that names more
+  is believed for none of that app. So the most a Mac in the wrong hands can do by leaving is put away one Claude Code
+  and one Codex sign-in on the Main Mac, which is told and costs one Sign In Again each.
 
 **What it can't do.**
 
@@ -168,9 +169,11 @@ read the new Mac's screen and has also swapped the invite.
 **What stays.** Secrets are kept only in the keychain item `AccountDeck2 link` and in the vault. The item
 `AccountDeck2 link ledger` holds none (ids, public keys, hashes, and which accounts wait for you) and stays after a
 link ends. A Mac that left a link keeps its list of past moves for 400 days, with the accounts' ids; its link keys,
-the relay's address and its token are gone. After **Unlink…** the Main Mac's last deck (labels, e-mails, plans) can
-stay in the Linked Mac's database backups and in free pages of its database. `uninstall.sh --delete-data` leaves
-`AccountDeck2 link` and says so; removing that Mac on the Main Mac makes its keys useless.
+the relay's address and its token are gone. It also keeps the sign-ins it had put away, in its vault, until it is
+linked again or its data is deleted (`uninstall.sh --delete-data`); nothing reads them meanwhile. After **Unlink…**
+the Main Mac's last deck (labels, e-mails, plans) can stay in the Linked Mac's database backups and in free pages of
+its database. `uninstall.sh --delete-data` leaves `AccountDeck2 link` and says so; removing that Mac on the Main Mac
+makes its keys useless.
 
 **What Stop Linking leaves at the carrier.** Over a relay, Stop Linking deletes the link there only if the relay can be
 reached at that moment. If it can't, the link stays, and the Main Mac has forgotten the key that could delete it: a

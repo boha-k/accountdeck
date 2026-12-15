@@ -538,8 +538,9 @@ def _link_remove(client, args):
                        "Again.", "{names} are on {mac} now and can’t come back by themselves. Here they will show Sign "
                        "In Again.", mac=name)
     lines += [f"{move['label']} was on its way to {name}. Here it will show Sign In Again." for move in moving]
-    if plan["lately"]:
-        lines.append(f"In the last 30 days {name} also had {_names([row['label'] for row in plan['lately']])}.")
+    if plan["lately"]:      # "also" only after a sentence about another of its accounts (SPEC §0A A45 point 3)
+        also = " also" if plan["holds"] or moving else ""
+        lines.append(f"In the last 30 days {name}{also} had {_names([row['label'] for row in plan['lately']])}.")
     # A Claude Code sign-in that comes back because this Mac has no record of lending it: that Mac may still have it,
     # so the advice for a lost Mac names it too (§0A A41 point 2). The window's words, in the window's order.
     lines += _say_each(plan["back"], "{label} comes back to this Mac. This Mac has no record of lending it to {mac}; "
