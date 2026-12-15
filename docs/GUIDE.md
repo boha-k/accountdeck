@@ -675,12 +675,12 @@ days raises an alert, and Remove is offered.
 **Stop Linking…** on the Main Mac is offered once no Linked Mac is left, or when the relay has deleted the link. It
 deletes no account: every account that was on another Mac shows Sign In Again here, and one that another Mac added
 and you haven't accepted goes on waiting. Over a relay, the link is deleted there if the relay can be reached at that
-moment ([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how to delete one that
-stayed). Over a shared folder, the link's files stay in it, in a folder such as `AccountDeck2 Link 3f2a9c1e`, and you
-can delete that. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac: choose
-**Set Up Again…** there and paste the relay's setup token. If the relay has deleted the link, Stop Linking works with
-Linked Macs left too: its plan says which accounts they have, and on each of them you then choose **Unlink…**, then
-**Unlink Anyway**.
+moment ([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says what to do about one
+that stayed). Over a shared folder, the link's files stay in it, in a folder such as `AccountDeck2 Link 3f2a9c1e`,
+and you can delete that. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac:
+choose **Set Up Again…** there and paste the relay's setup token. If the relay has deleted the link, Stop Linking
+works with Linked Macs left too: its plan says which accounts they have, and on each of them you then choose
+**Unlink…**, then **Unlink Anyway**.
 
 A move that isn't confirmed after 2 minutes says so, and neither Mac uses the sign-in meanwhile. After 24 hours the Mac
 that gave the account away offers **Forget This Move…**: the account then shows Sign In Again there, and if the other
@@ -761,6 +761,10 @@ plan.
   borrowed account than the one that Mac gave back, if somebody typed another sign-in over Codex's before AccountDeck
   saved its renewal. AccountDeck then takes that copy out of use, and the account asks for a new sign-in, as it did
   before the backup was put back.
+- **The Main Mac's data folder put back from a copy made before it lent an account**: the Mac that borrowed it keeps
+  it, but the other Macs don't take that Mac's word on its sign-in until the account moves again. Until then the
+  account may ask for a sign-in on that Mac although a working one lies put away on another, and the other Macs show
+  old readings of its limits. Nothing is lost.
 - **An account that shows as moving and says nothing more**: a step of the move fails again and again. The health
   report (`run.py --doctor`) counts it among the last hour's warnings as `link.part_failed`, and that line in the log
   names the step and its error.
@@ -777,12 +781,15 @@ plan.
   unlink it there: choose **Unlink…** on it.
 - **Stop Linking while the relay can't be reached** leaves the link at the relay, and AccountDeck no longer has the key
   to delete it there. A Mac that was in the link can go on writing to your relay, though no Mac reads it;
-  [relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how to delete it. Over a
+  [relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says what you can do. Over a
   shared folder, the link's files stay in the folder, and removing a Mac can't take the folder away from it: stop
   sharing the folder with that Mac.
-- **A new sign-in that a Linked Mac sends for a Codex account whose sign-in on the Main Mac can't be read** is used at
-  once, unless OpenAI gave no answer at that moment. Then it is kept beside the old one, and used once the old one is
-  known to have ended.
+- **Stop Linking while the Main Mac can't tell whether an account's sign-in works** (OpenAI refused the Main Mac's
+  last look at a Codex sign-in, or the sign-in can't be read at that moment) deletes what the Main Mac had put away
+  for that account, though that may be the sign-in that works.
+- **A new sign-in that a Linked Mac sends for a Codex account while OpenAI refuses the Main Mac's look at the one it
+  has** is used at once if the Main Mac could check the new one with OpenAI. If it couldn't at that moment, the new
+  one is kept beside the old one, and used once the old one is known to have ended.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.

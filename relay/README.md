@@ -81,12 +81,13 @@ In Terminal, in this folder (`relay` in AccountDeck's source code):
 - **See what it is doing:** `npx wrangler@4.173.1 tail` shows requests as they come. The relay keeps no log of its own
   (it prints one line, without the request, only when a request fails or its secret is missing), and `wrangler.toml`
   turns Workers Logs off. What Cloudflare itself records about requests to your account is Cloudflare's.
-- **Remove it:** unlink your Macs first, then run `npx wrangler@4.173.1 delete`. Everything it kept is deleted with it.
-- **Delete a link that stayed:** Stop Linking deletes the link here only if the relay can be reached at that moment.
-  If it couldn't, the link stays, and your Main Mac no longer has the key that deletes it: a Mac that was in the link
-  can go on writing to the relay, which counts against your daily requests, though no Mac reads it. The setup token
-  can't delete a link: the relay takes it only to make one. To delete the link, remove the relay as above; to link
-  Macs again after that, deploy a new one from step 1.
+- **Remove it:** unlink your Macs first, then run `npx wrangler@4.173.1 delete`. Whether the links and notes it
+  stored are deleted with it hasn't been checked yet.
+- **A link that stayed:** Stop Linking deletes the link here only if the relay can be reached at that moment. If it
+  couldn't, the link stays, and your Main Mac no longer has the key that deletes it: a Mac that was in the link can go
+  on writing to the relay, which counts against your daily requests, though no Mac reads it. The setup token can't
+  delete a link: the relay takes it only to make one. What you can do is remove the relay as above, so that no Mac
+  reaches the link any more; to link Macs again after that, deploy a new one from step 1.
 
 These run in a `relay` folder whose `wrangler.toml` has the relay's name.
 

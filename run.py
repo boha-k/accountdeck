@@ -532,15 +532,20 @@ def _link_remove(client, args):
     name = mac["name"]
     moving = [move for move in link["moves"] if move["ref"] in plan["moves"] and move["to"] == mac["ref"]]
     lines = [f"{name} will no longer show or change this deck."]
+    if (link.get("setup") or {}).get("carrier") == "folder":       # no app can take a shared folder away from a Mac
+        lines[0] += f" Also stop sharing the link’s folder with {name}."        # (SPEC §0A A41 point 4)
     lines += _say_each(plan["holds"], "{label} is on {mac} now and can’t come back by itself. Here it will show Sign In "
                        "Again.", "{names} are on {mac} now and can’t come back by themselves. Here they will show Sign "
                        "In Again.", mac=name)
     lines += [f"{move['label']} was on its way to {name}. Here it will show Sign In Again." for move in moving]
-    lines += _say_each(plan["back"], "{label} comes back to this Mac: {mac} only said it had it.",
-                       "{names} come back to this Mac: {mac} only said it had them.", mac=name)
     if plan["lately"]:
         lines.append(f"In the last 30 days {name} also had {_names([row['label'] for row in plan['lately']])}.")
-    lines += _lost(name, [*plan["holds"], *moving, *plan["lately"]])
+    # A Claude Code sign-in that comes back because this Mac has no record of lending it: that Mac may still have it,
+    # so the advice for a lost Mac names it too (§0A A41 point 2). The window's words, in the window's order.
+    lines += _say_each(plan["back"], "{label} comes back to this Mac. This Mac has no record of lending it to {mac}; "
+                       "if {mac} has it, it keeps working there.", "{names} come back to this Mac. This Mac has no "
+                       "record of lending them to {mac}; if {mac} has them, they keep working there.", mac=name)
+    lines += _lost(name, [*plan["holds"], *moving, *plan["lately"], *plan["back"]])
     print("\n".join(lines), flush=True)
     if not _yes(f"Remove {name}?"):
         return _not_done()
@@ -564,10 +569,11 @@ def _link_stop(client, args):
             lines += _lost(mac, entry["holds"])
         lines.append(f"The relay can’t tell {left[0]}. Choose Unlink there, then Unlink Anyway." if len(left) == 1 else
                      f"The relay can’t tell {_names(left)}. On each of them, choose Unlink, then Unlink Anyway.")
-    else:
-        carrier = "the relay" if link["setup"]["carrier"] == "relay" else "the shared folder"
-        lines = [f"No Linked Mac is left. {me} works on its own again, and the link is deleted from {carrier}. Every "
-                 "account stays here."]
+    else:       # what becomes of the link at its carrier, no further than the app can know it (SPEC §0A A41 point 4)
+        folder = link["setup"]["carrier"] == "folder"
+        there = ("The link’s files stay in the shared folder. You can delete them." if folder
+                 else "The link is deleted from the relay if it can be reached.")
+        lines = [f"No Linked Mac is left. {me} works on its own again. Every account stays here. {there}"]
     print("\n".join(lines), flush=True)
     if not _yes("Stop linking?"):
         return _not_done()

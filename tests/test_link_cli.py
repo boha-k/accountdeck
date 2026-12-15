@@ -261,6 +261,63 @@ class PlanTests(LinkCommandCase):
         self.assertEqual(both[0], "If MacBook Pro is lost, also end those sessions in your Claude account settings.")
         self.assertTrue(both[1].startswith("If MacBook Pro is lost, ChatGPT can’t end just that sign-in."))
 
+    def test_remove_and_stop_say_no_more_than_the_app_can_know(self):
+        """§0A A41 points 2 and 4, in the window's words (`825dbfa`): a Claude Code sign-in that comes back because this
+        Mac has no record of lending it may still be on that Mac, so the advice for a lost Mac names it too; over a
+        shared folder Remove asks to stop sharing it; and Stop Linking says only what it can do at the carrier."""
+        class Client:
+            def __init__(self, carrier, plan):
+                self.carrier, self.plan, self.sent = carrier, plan, []
+
+            def link(self):
+                return {"role": "main", "this_mac": {"name": "Mac Studio"}, "moves": [],
+                        "setup": {"carrier": self.carrier},
+                        "macs": [{"role": "main", "name": "Mac Studio", "ref": "mac_1"},
+                                 {"role": "linked", "name": "MacBook Pro", "ref": "mac_2"}]}, {}
+
+            def action(self, name, body=None):
+                self.sent.append(name)
+                return {"plan": self.plan} if name.endswith("-plan") else {}
+
+        def said(command, client, argv):
+            out = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO("n\n")), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(command(client, run.parse_args(argv)), 1)
+            self.assertEqual(client.sent[-1][-5:], "-plan")         # asked, refused, nothing done
+            return out.getvalue().splitlines()
+
+        work, home = ({"account": key, "label": key.title(), "provider": "claude_cli"} for key in ("work", "home"))
+        plan = {"plan_id": "rp_1", "holds": [], "back": [work], "lately": [], "moves": []}
+        self.assertEqual(said(run._link_remove, Client("folder", plan), ["--link-remove", "MacBook Pro"]), [
+            ("MacBook Pro will no longer show or change this deck. Also stop sharing the link’s folder with "
+             "MacBook Pro."),
+            ("Work comes back to this Mac. This Mac has no record of lending it to MacBook Pro; if MacBook Pro has "
+             "it, it keeps working there."),
+            "If MacBook Pro is lost, also end that session in your Claude account settings."])
+        plan = {**plan, "holds": [{"account": "beta", "label": "Beta", "provider": "codex"}], "back": [work, home]}
+        self.assertEqual(said(run._link_remove, Client("relay", plan), ["--link-remove", "MacBook Pro"]), [
+            "MacBook Pro will no longer show or change this deck.",
+            "Beta is on MacBook Pro now and can’t come back by itself. Here it will show Sign In Again.",
+            ("Work and Home come back to this Mac. This Mac has no record of lending them to MacBook Pro; if "
+             "MacBook Pro has them, they keep working there."),
+            "If MacBook Pro is lost, also end those sessions in your Claude account settings.", CODEX_LOST])
+        lead = "No Linked Mac is left. Mac Studio works on its own again. Every account stays here."
+        for carrier, there in (("relay", "The link is deleted from the relay if it can be reached."),
+                               ("folder", "The link’s files stay in the shared folder. You can delete them.")):
+            with self.subTest(carrier):
+                stop = {"plan_id": "sp_1", "macs": [], "moves": [], "waiting": []}
+                self.assertEqual(said(run._link_stop, Client(carrier, stop), ["--link-stop"]), [f"{lead} {there}"])
+        # The same words as the window's, so the two can't drift apart unnoticed.
+        page = (Path(run.__file__).parent / "accountdeck" / "web" / "js" / "copy.js").read_text(encoding="utf-8")
+        for words in ("Also stop sharing the link’s folder with {mac}.",
+                      "This Mac has no record of lending it to {mac}; if {mac} has it, it keeps working there.",
+                      "This Mac has no record of lending them to {mac}; if {mac} has them, they keep working there.",
+                      "No Linked Mac is left. {main} works on its own again. Every account stays here.",
+                      "The link is deleted from the relay if it can be reached.",
+                      "The link’s files stay in the shared folder. You can delete them."):
+            self.assertIn(words, page)
+
     def test_stop_is_refused_with_linked_macs_and_asks_once_the_relay_deleted_the_link(self):
         self.serve("link-main")
         code, out, err = self.cli("--link-stop", typed="y\n")

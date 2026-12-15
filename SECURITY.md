@@ -117,14 +117,17 @@ an account of its own, or on a paid plan, and give its name a random part.
   leaves a line with its name in the Main Mac's history, and the five alerts come whatever the history holds. A
   request that changed nothing leaves no line, and one Mac's lines are at most 60 an hour, then "MacBook Pro asked for
   more. The rest isn't listed." The limits of this are below.
+- **Send sign-ins without end.** Once more than 64 of the sign-ins it sent have ended on the Main Mac in a day
+  without being taken, the rest are turned down until a day has passed, and one line a day says so: "MacBook Pro sent
+  many sign-ins today that weren't taken. Until a day has passed, the rest are turned down."
 - **Break the Main Mac's pages**: every text and list in a note has a limit.
 - **Pass for another Mac by its name.** Names that read as one are one name, and the second gets a number ("MacBook
   Pro 2"): capitals and spaces don't count, Cyrillic and Greek letters that look like Latin ones read as those, capital
   I and small l are one letter, and marks on Latin, Cyrillic and Greek letters are left out. A name that draws nothing
   shows as "Another Mac", and the app's own words ("This Mac", "the Main Mac", "Main Mac") are no Mac's name. A Mac
-  that renames itself leaves a line: "MacBook Pro now calls itself Air." **The limit, said plainly:** look-alike
-  letters of other scripts (Armenian, Cherokee, Lisu, Coptic) are not caught, and a name that mixes scripts is not
-  refused.
+  that renames itself leaves a line: "MacBook Pro now calls itself Air." A new spelling that reads as the old name
+  leaves none. **The limit, said plainly:** look-alike letters of other scripts (Armenian, Cherokee, Lisu, Coptic) are
+  not caught, and a name that mixes scripts is not refused.
 
 **Two limits that are not built in 2.4.** Once a Linked Mac has caused 60 history lines in an hour, what it does in
 the rest of that hour isn't listed, though the five alerts still come; and the history keeps its newest 500 lines,
@@ -172,8 +175,9 @@ stay in the Linked Mac's database backups and in free pages of its database. `un
 **What Stop Linking leaves at the carrier.** Over a relay, Stop Linking deletes the link there only if the relay can be
 reached at that moment. If it can't, the link stays, and the Main Mac has forgotten the key that could delete it: a
 Mac that was in the link can go on writing to your relay, which counts against your Cloudflare account's daily
-requests, though no Mac reads it. [relay/README.md](relay/README.md) says how to delete such a link. Over a shared
-folder, the link's files stay in the folder, and a Mac keeps the folder until you stop sharing it with that Mac.
+requests, though no Mac reads it. [relay/README.md](relay/README.md) says what you can do about such a link. Over a
+shared folder, the link's files stay in the folder, and a Mac keeps the folder until you stop sharing it with that
+Mac.
 
 ## Scope
 

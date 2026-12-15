@@ -32,8 +32,8 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
     the Main Mac takes another Mac out of the link: what it held asks for a new sign-in on the Main Mac, and what it
     added that you didn't accept goes with it. **Stop Linking…** ends the link once no Linked Mac is left, or after the
     relay deleted it, and deletes no account. **Forget This Move…** gives up a move nobody confirmed for 24 hours.
-    Each shows its plan first. A Linked Mac that holds an account and hasn't been heard from for 3 days raises an
-    alert.
+    Each shows its plan first, and a Linked Mac's own history says when its link ended. A Linked Mac that holds an
+    account and hasn't been heard from for 3 days raises an alert.
   - A Mac set up from another one (Migration Assistant, a cloned disk, a new logic board) says "This
     AccountDeck was copied from …", keeps the sign-ins that came along off, and offers **Use Them Here…** or
     **Link to a Main Mac…**. A data folder put back from a copy is put right when AccountDeck starts.

@@ -160,6 +160,7 @@ first.
 | A fetch with a full inbox, 34 notes of 256 KiB, fits in one WebSocket message. | not run |
 | What Cloudflare keeps about the requests with `observability` off: request logs, analytics, Logpush, with IP addresses and paths, which carry the link's id and the Macs' ids. [SECURITY.md](../SECURITY.md) then says it. | not run |
 | A Linked Mac removed while it was off for more than 30 days: what the relay answers it then (401 or 410), and that its notice says "The relay doesn't know this link any more" with the advice to unlink it. | not run |
+| What `npx wrangler@4.173.1 delete` leaves of the relay: whether the links and notes its Durable Objects stored are deleted with the Worker. **Remove it** in [relay/README.md](../relay/README.md) then says it. | not run |
 | Cloudflare accepts the `exports` entry of `wrangler.toml` and lets AccountDeck's `User-Agent` through; CPU time stays under 10 ms; p50 and p95 of a round trip from both Macs; a waiting request survives hours on the owner's network; after an hour with both Macs waiting the namespace's duration (`durableObjectsPeriodicGroups.activeTime`) is close to none; a request with a token of the wrong shape reaches no Durable Object. | not run |
 
 | On a real screen | Result |
