@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from accountdeck import __version__, alerts, cli_accounts, cli_auto, contract
+from accountdeck import __version__, alerts, cli_accounts, cli_auto, contract, fixtures
 from accountdeck.core import DeckError
 from accountdeck.link import carrier as carrier_module, deck, merge, protocol, service as service_module, words
 from accountdeck.link.moves import Moves
@@ -224,6 +224,61 @@ class DeckTests(RigTestCase):
         if isinstance(value, list):
             return {key for item in value for key in cls.keys(item)}
         return set()
+
+    def test_what_the_main_mac_shows_reaches_a_linked_mac_whole(self):
+        """§0A A50: how deep it lies cuts nothing of an honest state from the deck, neither the deepest there is (the limits
+        of an Antigravity account) nor the accounts a Needs-you button is for, which a press on a Linked Mac asks for."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        store, now = main.engine.store, rig.clock()
+        store.agy_record_usage(store.agy_add("ada@example.test", saved_at=now), fixtures.agy_reading(now), at=now)
+        for email in ("one@example.test", "two@example.test"):
+            key = main.account(main.add("claude_cli", email))["id"]
+            store.update(key, flags={**store.account(key)["flags"], "health": "needs_signin"})
+        rig.pass_time(protocol.DECK_GAP)
+        main.engine.bump()
+        rig.run()
+        own, view = main.engine.snapshot(), laptop.engine.snapshot(main=True)
+        self.assertEqual(contract.validate_state(view), [])
+
+        def said(state):
+            return ([one["usage"] for one in state["providers"]["antigravity"]["accounts"]],
+                    [action["args"]["ids"] for item in state["needs"]["items"] for action in item["actions"]
+                     if "ids" in (action.get("args") or {})])
+        self.assertEqual(said(view), said(own))
+        self.assertEqual((len(own["providers"]["antigravity"]["accounts"][0]["usage"]["groups"][0]["buckets"]) > 0,
+                          [len(ids) for ids in said(own)[1]]), (True, [2]))
+
+    def test_a_deck_is_cut_exactly_where_its_reader_would_refuse_it(self):
+        """§0A A50: in each free part of a deck (protocol.DECK) stays what protocol.check allows there, to the last level."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        main.add("claude_cli", "work@example.test")
+        main.engine.snapshot()
+        raw, deep = main.engine.raw, {"in": None}
+        for _ in range(2 * protocol.FREE_DEPTH_MAX):
+            deep = {"in": deep}
+        made = deck.build_deck(main.engine, {
+            **raw, "settings": deep, "pending": deep, "report": deep, "recovery": deep,
+            "accounts": [{**raw["accounts"][0], "new": deep}], "providers": {**raw["providers"], "codex": deep},
+            "needs": {"count": 1, "items": [deep]}, "alerts": [{"id": "new", "at": rig.clock(), **deep}],
+            "events": [deep], "banners": [{"kind": "paused", **deep}]}, laptop.id)
+        made.update(protocol.base(mac=main.id, name="Main", app=__version__))
+        protocol.check("deck", copy.deepcopy(made))
+        for at in (("settings",), ("pending",), ("report",), ("recovery",), ("accounts", 0, "new"), ("providers", "codex"),
+                   ("needs", "items", 0), ("alerts", 0), ("events", 0), ("banners", 0)):
+            with self.subTest(at):
+                longer = copy.deepcopy(made)
+                inside = longer
+                for part in at:
+                    inside = inside[part]
+                while inside["in"] is not None:
+                    inside = inside["in"]
+                inside["in"] = {}                       # one level more
+                with self.assertRaises(protocol.ProtocolError):
+                    protocol.check("deck", longer)
 
     def test_while_nothing_changes_a_deck_goes_only_with_the_heartbeat_and_says_the_same(self):
         """§5.1 and §5.4: over ten minutes of ticks in which nothing changes, the Main Mac sends no deck between two

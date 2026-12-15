@@ -172,7 +172,7 @@ ALERTS_MAX, EVENTS_MAX = DECK_ALERTS + 14, DECK_EVENTS + 20
 # Inside an object whose shape isn't checked here (a reading's usage, a request's body, the deck's settings), and in
 # keys that a newer build may add: texts of FREE_TEXT_MAX (a tab and a new line allowed), FREE_ITEMS_MAX in any list or
 # object, FREE_DEPTH_MAX deep, numbers as "num" has them.
-FREE_TEXT_MAX, FREE_ITEMS_MAX, FREE_DEPTH_MAX = 4096, 512, 8
+FREE_TEXT_MAX, FREE_ITEMS_MAX, FREE_DEPTH_MAX = 4096, 512, 12
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 FREE_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 

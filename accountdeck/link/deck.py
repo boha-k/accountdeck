@@ -15,6 +15,9 @@ from . import protocol, words
 DECK_BANNERS = ("outage", "degraded", "recovery", "paused", "self_protect")     # what of the banners travels (§5.1)
 DECK_APPS = ("claude", *protocol.LINK_PROVIDERS)                                # whose saved rows travel
 CLAUDE_APPS = ("claude", "claude_cli")                                          # whose rows carry `claude_ref`
+# How many levels below each part of the deck its free part starts (protocol.DECK): protocol.check counts FREE_DEPTH_MAX
+# from there, and so does what `build_deck` cuts.
+FREE_BELOW = {"providers": 1, "accounts": 1, "alerts": 1, "events": 1, "banners": 1, "macs": 1, "needs": 2}
 
 
 def account_fields(seat, *, view, me, main, now, minutes, reachable=True, block=None):
@@ -138,7 +141,7 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
         pick, why = cli_policy.lend_pick(provider, state["accounts"], state["settings"], now, held=held, has=has,
                                          to=to, no_answer=link.moves_say("silent", False, provider))
         lend[provider] = {"pick": pick, "why": why and cli_policy.LEND_WHY[why].format(main=link.name())}
-    return bounded({
+    said = {
         "rev": raw["rev"], "at": now, "main": {"mac": me, "name": link.name(), "kind": idle.mac_kind()},
         "ready": bool(raw["ready"]), "settings": settings, "accounts": accounts, "providers": providers,
         "pending": raw["pending"], "report": raw["report"], "recovery": raw["recovery"] or {},
@@ -147,7 +150,8 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
         "banners": [banner for banner in raw["banners"] if banner.get("kind") in DECK_BANNERS],
         "macs": _macs(link, me), "lend": lend, "in_use": link.mac_in_use(),
         "accept_new": bool(engine.prefs.get("link_accept_new")),
-        "recommender": engine.prefs.get("recommender_state") or {}})
+        "recommender": engine.prefs.get("recommender_state") or {}}
+    return {key: bounded(value, -FREE_BELOW.get(key, 0)) for key, value in said.items()}
 
 
 def comparable(deck):
@@ -167,14 +171,15 @@ def comparable(deck):
 
 def bounded(value, depth=0):
     """`value` cut to what a note's free parts may hold (protocol.FREE_*): longer lists keep their newest (last)
-    items, longer texts are cut, what is deeper is left out. A control character (but a tab and a new line in a text),
-    a character UTF-8 can't carry and a number beyond the protocol's go too. So a deck, a reading, a request or its
-    result is never dropped for its size or its characters."""
+    items, longer texts are cut, what is deeper is left out: where the reader would refuse it, and not before (§0A A50).
+    A control character (but a tab and a new line in a text), a character UTF-8 can't carry and a number beyond the
+    protocol's go too. So a deck, a reading, a request or its result is never dropped for its size or its characters.
+    `depth`: `value`'s own in its free part, below 0 for what holds such parts."""
     if isinstance(value, str):
         return protocol.FREE_CONTROL.sub("", _utf8(value))[:protocol.FREE_TEXT_MAX]
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return value if -protocol.SEQ_MAX <= value <= protocol.SEQ_MAX else None
-    if isinstance(value, (dict, list)) and depth >= protocol.FREE_DEPTH_MAX - 1:
+    if isinstance(value, (dict, list)) and depth >= protocol.FREE_DEPTH_MAX:
         return None
     if isinstance(value, dict):
         return {protocol.CONTROL.sub("", _utf8(str(key)))[:protocol.TEXT_MAX]: bounded(item, depth + 1)
