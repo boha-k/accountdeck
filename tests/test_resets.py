@@ -378,6 +378,19 @@ class LimitResetTests(SyntheticTestCase):
             self.assertEqual(self.account(engine, cli)["resets"]["available"], 1)
             engine.stop()
 
+    def test_a_fable_resets_plan_says_what_it_refills_and_no_more(self):
+        # The refill line and the sentence under it agree: Fable's weekly limit, and its session limit if it has one,
+        # not all weekly usage (`resets._limit_reached`; DESIGN §0 point 28).
+        engine = self.engine()
+        cli, _identity, _org = self.terminal_account(engine, "cli", fable_grant("grant_fable"))
+        self.read(engine, cli)
+        plan = engine.action("reset-plan", {"id": cli})["plan"]
+        self.assertEqual([choice["restores"] for choice in plan["choices"]],
+                         ["Fable’s weekly limit, and its session limit if it has one"])
+        self.assertEqual(plan["effects"][0], "The selected reset restores the allowance described above. A Fable reset "
+                                             "does not refill all weekly usage. The day the weekly limits reset stays "
+                                             "the same.")
+
     def test_the_last_look_refuses_a_reset_that_changed_since_the_plan(self):
         engine = self.engine()
         cli, cli_identity, _org = self.terminal_account(engine, "cli")

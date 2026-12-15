@@ -110,8 +110,8 @@ CODEX_EFFECT_BOTH = "Its 5-hour and weekly limits go back to full and their peri
 
 CLAUDE_RESTORES = {"session": "the 5-hour limit", "weekly": "the weekly limits", "full": "the 5-hour and weekly limits",
                    "fable": "Fable’s weekly limit, and its session limit if it has one"}
-CLAUDE_EFFECT = ("The selected reset restores the allowance described above. A Fable reset returns only the weekly "
-                 "allowance spent on Fable. The day the weekly limits reset stays the same.")
+CLAUDE_EFFECT = ("The selected reset restores the allowance described above. A Fable reset does not refill all weekly "
+                 "usage. The day the weekly limits reset stays the same.")
 CLAUDE_EXTRA_WARNING = "A limit reset does not refund extra usage already billed."
 # Said on every Claude plan: who sends the request, and where Anthropic's own button is.
 CLAUDE_SENDER_WARNING = ("AccountDeck sends this request itself, as Claude Code, with this account's sign-in. "
