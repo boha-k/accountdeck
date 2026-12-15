@@ -186,15 +186,13 @@
       };
     };
 
-    // What goes back first may take a while. A move nobody confirms can be given up.
+    // What goes back first may take a while. A move nobody confirms can be given up. Not with Forget This Move's words:
+    // after Unlink Anyway this Mac never shows Sign In Again for it (the lead, after P6).
     const leaving = (link, main) => {
       const stuck = (link.moves || []).filter((move) => move.state === 'unknown');
       return {
         title: t(L.unlinking, { main }), waits: !stuck.length,
-        body: [waiting(t(L.showWaiting, { main })), stuck.map((move) => {
-          const about = { label: move.label, mac: main, when: AD.clock(move.since) };
-          return line(`${t(L.forgetLead, about)} ${t(forgotten(link), about)}`);
-        })],
+        body: [waiting(t(L.showWaiting, { main })), stuck.map((move) => line(t(L.unlinkStuck, { label: move.label, mac: main, when: AD.clock(move.since) })))],
         actions: [{ text: AD.copy.sheet.close, default: !!stuck.length }, stuck.length ? risky(L.unlinkAnyway, () => run('link-unlink', { anyway: true }).then(() => false)) : null].filter(Boolean),
       };
     };

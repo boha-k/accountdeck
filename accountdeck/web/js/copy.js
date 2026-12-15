@@ -812,6 +812,9 @@
       unlinkPutAwayOne: '1 sign-in put away when you linked comes back to this Mac.',
       unlinkPutAwaySome: 'Any sign-ins put away when you linked come back to this Mac.',
       unlinkAnyway: 'Unlink Anyway',
+      // While Unlink waits: a sign-in on its way to {mac} that nobody confirms. After Unlink Anyway this Mac has that
+      // account with an older sign-in of its own, or not at all, so it never shows Sign In Again here (SPEC §6.8 U3 to U6).
+      unlinkStuck: '{mac} hasn’t confirmed taking {label} since {when}. If {mac} has {label}, it keeps working there. If it doesn’t, {label} may need a new sign-in.',
       removeHeldMany: '{names} are on {mac} now and can’t come back by themselves. Here they will show Sign In Again.',
       removeMoving: '{label} was on its way to {mac}. Here it will show Sign In Again.',
       removeMovingMany: '{names} were on their way to {mac}. Here they will show Sign In Again.',
