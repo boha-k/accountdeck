@@ -4613,6 +4613,30 @@ class RemoveTests(EpochTestCase):
                     self.assertEqual((link["holder"], link["status"]), (None, "signin"))
                     rig.nothing_lost(work)
 
+    def test_its_claims_end_with_it(self):
+        """§0A A36 point 3: Remove This Mac writes the time into each claim of that Mac that still stands, in the
+        transaction that removes it, so the notice goes with the Mac and what was put away for it is kept 7 more days,
+        not for ever. A goodbye does so for each account its last word doesn't name `kept` (A36 point 1)."""
+        for way in ("removed", "goodbye"):
+            with self.subTest(way=way):
+                rig, main, laptop, work = self.two_macs()
+                laptop_id, ref = laptop.id, protocol.account_ref("claude_cli", work.identity)
+                main.link.moves.on_holdings(laptop_id, [UnexplainedHoldingTests.says("claude_cli", work.identity, 6)])
+                main.tick()
+                self.assertEqual(main.link.store.peer(laptop_id)["info"]["claimed"], {ref: None})
+                before = main.engine.clock()
+                if way == "removed":
+                    main.link.moves.remove(laptop_id)
+                else:
+                    GoodbyeTests.last_word(main, laptop)
+                    main.tick()
+                peer = main.link.store.peer(laptop_id)
+                self.assertIsNotNone(peer["removed"])
+                at = peer["info"]["claimed"][ref]
+                self.assertTrue(before <= at <= main.engine.clock())
+                self.assertEqual(main.link.moves._claimed_until("claude_cli", work.identity), at + 7 * 86400)
+                rig.nothing_lost()
+
     def test_what_it_brought_and_nobody_accepted_goes_with_it(self):
         """M2, first (§0A A18, A21): Lambda, which the Laptop brought and the owner never accepted, goes with it."""
         rig, main, laptop, _work = self.two_macs()

@@ -3757,8 +3757,9 @@ class Moves:
         from it that is still open, as M1 (§6.9); each lend to it that is still `sent`, which is `took` when the note
         names its account `kept` at exactly that lend's epoch, as R5 writes it, and else counts as `declined`,
         `not_linked`, so its sign-in comes back here (§0A A10); then what it holds (`_kept_there`); last, the peer is
-        removed, `info.goodbye` goes, and its relay member with it (§0A A11). A step that can't be done now leaves the
-        rest for the next pass. Marked removed first, a crash would leave a lend `sent` to a Mac that is gone."""
+        removed, `info.goodbye` goes, each claim of an account it doesn't keep ends (§0A A36), and its relay member
+        goes with it (§0A A11). A step that can't be done now leaves the rest for the next pass. Marked removed first, a
+        crash would leave a lend `sent` to a Mac that is gone."""
         peer = self.store.peer(mac)
         if peer is None or "gone" in peer["info"] or self.store.role() != "main":
             return
@@ -3789,11 +3790,21 @@ class Moves:
         self._kept_there(mac, kept)
         with self.store.transaction():
             self.store.remove_peer(mac)
-            self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock())
+            self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock(), **self._claims_end(
+                mac, keep={protocol.account_ref(*who) for who in kept}))
         self._forget_peer(mac)
         diagnostics.log("link.goodbye", mac=protocol.short_ref("mac", mac), kept=len(kept))
         self._changed()
         self._drop_member(mac)
+
+    def _claims_end(self, mac, keep=()):
+        """`info.claimed` of Mac `mac` with the time written into each claim that still stands, but those of the refs in
+        `keep`, as `note_peer`'s argument; none when nothing ends. A claim without its time on a removed Mac is one its
+        goodbye left standing, and nothing else (§0A A36): Remove This Mac ends them all, a goodbye those of accounts its
+        last word doesn't name `kept`, as a ctl that no longer lists them would."""
+        claimed, now = self.store.peer(mac)["info"].get("claimed") or {}, self.engine.clock()
+        ended = {ref: now for ref, gone in claimed.items() if gone is None and ref not in keep}
+        return {"claimed": {**claimed, **ended}} if ended else {}
 
     def _kept_there(self, mac, kept):
         """Step 4 of the goodbye (§6.8): each account that Mac names `kept` is `kept` there ("Kept by MacBook Pro after it
@@ -3914,9 +3925,11 @@ class Moves:
         at Stop Linking (`brought` False: they go on waiting, §0A A23 point 4); then one
         transaction: the peer `removed`, each lend still `sent` to it `forgotten`, each account it held, and each of
         those, nobody's (`signin`; those at the move's epoch; a row that only showed one of its own goes, as at its
-        goodbye), and their refs in `info.had` (§0A A12); `ledger` + 1, then the ledger item. Then those lends'
-        `link-out`, and what this run knew of that Mac (§0A A34 point 7: the service drops its own). Last, what this
-        Mac put away on that Mac's word alone comes back (`_claims_back`). A crash: the pass does the rest."""
+        goodbye), their refs in `info.had` (§0A A12), and each claim of that Mac that still stands ends now (§0A A36
+        point 3: its notice goes with the Mac, and what was put away for it is kept 7 more days); `ledger` + 1, then the
+        ledger item. Then those lends' `link-out`, and what this run knew of that Mac (§0A A34 point 7: the service drops
+        its own). Last, what this Mac put away on that Mac's word alone comes back (`_claims_back`). A crash: the pass
+        does the rest."""
         if self.store.peer(mac)["removed"] is not None:
             return
         for move in self.store.moves(open_only=True, peer=mac):
@@ -3952,7 +3965,7 @@ class Moves:
                 else:
                     self.store.set_account(*who, holder=None, status="signin")
                 refs.add(protocol.account_ref(*who))
-            self.store.note_peer(mac, had=sorted(refs))
+            self.store.note_peer(mac, had=sorted(refs), **self._claims_end(mac))
         for key in shown:
             self.rows.remove(key)
         for move in sent:
