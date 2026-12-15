@@ -3741,9 +3741,10 @@ class CopiedInsideThePutBackTests(RestoreTestCase):
                     self.assertEqual((rig.where(work)["on"], rig.where(work)["lost"]), (["Main"], False))
                     self.assertEqual(main.link.moves.epoch_of(main.account(work)), move["epoch"])
 
-    @unittest.expectedFailure   # restore._link_rows keeps a folder's link row at the item's epoch that names another
-    def test_and_the_account_is_the_main_mac_s(self):   # holder: R2-1's other half, the restore engineer's
-        """Nothing asks for a sign-in afterwards, and the ledger item says the Main Mac holds Work at the move's epoch."""
+    def test_and_the_account_is_the_main_mac_s(self):
+        """Nothing asks for a sign-in afterwards, and the ledger item says the Main Mac holds Work at the move's epoch:
+        the restore writes a folder's link row from the item where it names another holder at the item's epoch (R2-1's
+        other half, `restore._link_rows`, `0864b94`)."""
         for provider in self.WINDOWS:
             with self.subTest(provider=provider):
                 rig, main, work, move = self.walk(provider, "after")
