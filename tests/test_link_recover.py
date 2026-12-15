@@ -9,8 +9,7 @@ import unittest
 from unittest import mock
 
 from accountdeck.config import SafetyViolation
-from accountdeck.core import VAULT_SUFFIX, DeckError, Store, is_frozen
-from accountdeck.engine import Engine, _record_account
+from accountdeck.core import VAULT_SUFFIX, Store, is_frozen
 from accountdeck.link import merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
 from accountdeck.platform.keychain import KeychainError
@@ -38,19 +37,6 @@ def settle(rig, rounds=3):
             if mac.engine is not None:
                 mac.engine.runner.wait(30)
     rig.run()
-
-
-def asked(engine, key, real=Engine._readopt):
-    """Engine._readopt with the line asked of its owner (reports/P3-restore.md, at the top): `restore.given_away` before
-    it changes anything. Once the line is in the engine this asks twice, with the same answer."""
-    try:
-        record = engine.vault.get(key)
-    except DeckError:
-        return real(engine, key)
-    account = _record_account(record)
-    if account is not None and restore.given_away(engine.link, key, account, record):
-        return 0
-    return real(engine, key)
 
 
 class RestoreTestCase(RigTestCase):
@@ -401,16 +387,14 @@ class SourceTests(RestoreTestCase):
                 self.assertEqual((main.record(work) is None, (provider, work.identity) in main.asks()), (True, True))
                 rig.nothing_lost(work)
 
-    def test_a_declined_offer_made_again_comes_back(self):
-        """A restore offered Work again (M3, `sent` in the folder), the Laptop declined it, and the Main Mac holds Work
-        at M3's epoch since (§6.11 step 3). A copy taken in the middle of that decline, before Work's record was back,
-        put back: the row is `here` without a record, and M3's `link-out` is this holding's sign-in, though it carries
-        the epoch before M3. It comes back (A31 point 5's third case). Claude Code, declined as "unverified": the Laptop
-        couldn't reach Claude, which leaves the sign-in as it is. Air takes what puts the item ahead of each copy. Needs
-        reports/P3-restore.md's ask 3 (Moves._close: the declined sign-in is this Mac's at M3's epoch)."""
-        provider = "claude_cli"
+    def declined(self, provider, when):
+        """(rig, Main, Work, M3): a restore offered Work again (M3, `sent` in the folder), the Laptop declined it, and
+        the Main Mac holds Work at M3's epoch since (§6.11 step 3). A copy made inside that decline (Moves._close),
+        `when` "before" or "after" Work's record was back, is put back after another step. Declined so that the sign-in
+        stays as it is: Claude Code's "unverified" (the Laptop couldn't reach Claude), a refused Codex look
+        (`unusable`). Air takes what puts the item ahead of each copy (the second code review's R2-1)."""
         rig, main, laptop, work = self.two_macs(provider)
-        other, spare = main.add(provider, OTHER), main.add("codex", OTHER)
+        other, spare = main.add(provider, OTHER), main.add("codex" if provider == "claude_cli" else "claude_cli", OTHER)
         air = rig.mac("Air")
         rig.link(main, air)
         for mac in (main, air):
@@ -426,10 +410,10 @@ class SourceTests(RestoreTestCase):
         saved = main.copy()
         rig.lend(other, air)
         rig.run()
-        rig.authority.refuse(work.identity, "Laptop", step="unreachable")
+        rig.authority.refuse(work.identity, "Laptop", step="unreachable" if provider == "claude_cli" else "refused")
         self.put_back(main, saved)                  # it offers M3 again
         copies, key = [], main.account(work)["id"]
-        main.at(before=f"vault:{key}", do=lambda: copies.append(main.copy()))
+        main.at(**{when: f"vault:{key}"}, do=lambda: copies.append(main.copy()))
         laptop.wake()
         rig.run()
         move = next(one for one in main.tables().moves if one["id"] == offered)
@@ -438,9 +422,40 @@ class SourceTests(RestoreTestCase):
         rig.lend(spare, air)
         rig.run()
         self.put_back(main, copies[0])
-        self.assertEqual(moves_module._fingerprint(provider, main.record(work)), move["fingerprint"])
-        self.assertEqual((rig.where(work)["on"], main.move_state(work)), (["Main"], "returned"))
+        return rig, main, work, move
+
+    def held_at_the_moves_epoch(self, rig, main, work, move):
+        """Work on the Main Mac with M3's sign-in, its link row and the ledger item saying this Mac holds it at M3's
+        epoch, and nothing asking; so also ten minutes on, with the rig's check at every turn."""
+        provider, ref = work.provider, protocol.account_ref(work.provider, work.identity)
+        for _ in range(2):
+            link, item = main.link.store.account(provider, work.identity), main.link.keyring.load_ledger()
+            epoch = move["epoch"]
+            self.assertEqual((moves_module._fingerprint(provider, main.record(work)), link["holder"], link["status"],
+                              link["epoch"], getattr(item.held.get(ref), "epoch", None), ref in item.out,
+                              rig.where(work)["on"], main.asks()),
+                             (move["fingerprint"], main.id, "held", epoch, epoch, False, ["Main"], set()))
+            rig.live(600)
         rig.nothing_lost()
+
+    def test_a_declined_offer_made_again_comes_back(self):
+        """The copy from before Work's record was back: the row is `here` without a record, and M3's `link-out` is this
+        holding's sign-in, though it carries the epoch before M3. It comes back (A31 point 5's third case). The folder's
+        link row says "the Laptop has it" at M3's epoch, which the decline left as it was: step 4 writes it from the
+        item, or within minutes Work went `signin`, the item said it was nobody's, and the Main Mac asked for a sign-in
+        of Work while the working one was in its row (R2-1, the restore's half). Claude Code."""
+        rig, main, work, move = self.declined("claude_cli", "before")
+        self.assertEqual(main.move_state(work), "returned")
+        self.held_at_the_moves_epoch(rig, main, work, move)
+
+    def test_a_copy_from_inside_the_decline_the_other_windows(self):
+        """R2-1's other three windows: Claude Code after the record was back, and Codex before and after. They need the
+        moves engineer's half of R2-1 too (`b4acd9f`): Moves._close writes M3's epoch beside the sign-in before the
+        record, as _fill does. Before it, the copy had the record with the epoch before M3, the row read `old`, and step
+        1 dropped the only copy."""
+        for provider, when in (("claude_cli", "after"), ("codex", "before"), ("codex", "after")):
+            with self.subTest(provider=provider, when=when):
+                self.held_at_the_moves_epoch(*self.declined(provider, when))
 
 
 class LostTests(RestoreTestCase):
@@ -848,8 +863,7 @@ class VaultOnlyTests(RestoreTestCase):
 class OwnRestoreTests(RestoreTestCase):
     """§0A A33 point 3: AccountDeck's own restore of its database (its newest backup, once the database is damaged)
     gives no row to a record of an account that the ledger item has in `out`, in a link or after one, and the record
-    stays where it is. Engine._readopt asks `restore.given_away`; until the line asked of its owner is there, `asked`
-    does what it will do."""
+    stays where it is: Engine._readopt asks `restore.given_away`."""
     service = LinkService
 
     @staticmethod
@@ -881,7 +895,6 @@ class OwnRestoreTests(RestoreTestCase):
         with self.assertRaises(KeychainError):
             restore.given_away(link(locked), "key", account, {})
 
-    @mock.patch.object(Engine, "_readopt", asked)
     def test_a_record_left_behind_by_a_give(self):
         """Question 9's walk (reports/P3-restore.md): the Laptop's database from before Solo, its own, put back by hand
         while its app was on Solo and its merge plan waited. The start saved that login under a new key, and Solo's

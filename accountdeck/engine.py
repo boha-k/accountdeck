@@ -1854,6 +1854,9 @@ class Engine:
         if account is None:
             diagnostics.log("db.record_unknown", lvl="warning", acct=diagnostics.account_ref(key))
             return 0
+        from .link import restore               # here, not at the top, as moves.py and copied.py import it
+        if restore.given_away(self.link, key, account, record):     # §0A A33 point 3: no row; the record stays
+            return 0
         other = self.store.find(account[0], account[1])
         if other is not None:
             if is_frozen(other) or self.vault.path(other["id"]).exists():

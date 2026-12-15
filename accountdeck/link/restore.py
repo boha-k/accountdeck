@@ -544,9 +544,13 @@ class _Restore:
             self._numbers()
 
     def _link_rows(self):
-        """A link row for each account the item names, where the folder's is missing or at a lower epoch. Not for one in
-        `standing.lost`: without a link row the item goes on naming it (§3.4, step 5). Not for a take left to R5, whose
-        row R5 writes, as in any take. Not for what no link ever took (epoch 0): that stays as the folder has it.
+        """A link row for each account the item names, where the folder's is missing or at a lower epoch, or at the
+        epoch of a `held` mark while it names another holder: a decline gives the sign-in back to this Mac at the move's
+        epoch (Moves._close), so a copy from before its commit names the receiver at that epoch (second code review
+        R2-1). Not so for `unmerged`, whose link row names the holder the Main Mac knows, at that holder's epoch. Not
+        for one in `standing.lost`: without a link row the item goes on naming it (§3.4, step 5). Not for a take left
+        to R5, whose row R5 writes, as in any take. Not for what no link ever took (epoch 0): that stays as the folder
+        has it.
 
         An `out` entry that names no Mac says only that nobody has the account here; the item keeps no status. On the
         Main Mac it is `signin`: its own item says nobody has it, and T7 brings a put-away copy back from that. On a
@@ -564,7 +568,8 @@ class _Restore:
             if who is None or ref in skip or not mark.epoch:
                 continue
             known = store.account(*who)
-            if known is not None and known["epoch"] >= mark.epoch:
+            if known is not None and (known["epoch"] > mark.epoch or known["epoch"] == mark.epoch and not (
+                    holder == self.me and status != "unmerged" and known["holder"] != self.me)):
                 continue
             row = self.rows.find(*who)
             main_id = (known or {}).get("main_id") or (row["id"] if self.main and row is not None else None)
@@ -688,7 +693,8 @@ def given_away(link, key, account, record) -> bool:
         item = keyring.load_ledger()
     except SafetyViolation:
         return False
-    if item is None or account_ref(account[0], account[1]) not in item.out or link.moves.arriving(account[0], record):
+    out = getattr(item, "out", None) or {}      # none without an item; a test's stand-in item may have `held` alone
+    if account_ref(account[0], account[1]) not in out or link.moves.arriving(account[0], record):
         return False
     diagnostics.log("link.restore_left", lvl="warning", acct=diagnostics.account_ref(key))
     return True
