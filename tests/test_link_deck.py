@@ -1482,6 +1482,38 @@ class NoteTests(RigTestCase):
         store.set_move(move, "returned")            # the Air declined it: the giver's side says `returned`
         self.assertEqual([*given, main.link._given_to(air.id, codex.account, later)], [True, False])
 
+    def test_a_holder_that_only_a_claim_named_says_nothing(self):
+        """§0A A38 point 3, which widens A35 point 6 from an account nobody holds to every account (REVIEW-SECURITY-3's
+        note on V8). While the lend to the Laptop is the row's, the Laptop's word and reading count. A claim that the
+        Main Mac believed writes the row anew: first the Laptop's own at an epoch above that lend, from which moment its
+        reading kept from before counts no more either; then the Air's, which is named there (`info.named`). No give at
+        the row's epoch went to the Air: what its holdings say of a refused or dead sign-in counts for nothing, nor does
+        its health in a deck, and none of its readings are kept, so T5 and T7 have none of them."""
+        rig, main, laptop, air, codex, says = self.lent_to_the_laptop()
+        key, ref, (holding,) = main.account(CODEX)["id"], protocol.account_ref(*codex.account), main.link.said[laptop.id]
+        reading = main.link.reading(key)
+
+        def told(mac, health):
+            """`mac`'s ctl with the account's holding and reading, which the moves don't read here; and what counts."""
+            with mock.patch.object(main.link.moves, "on_holdings"):
+                self.send(mac, lambda note: {**note, "holdings": [{**holding, "health": health}], "readings": [reading]})
+                self.take(main)
+            main.engine.snapshot()
+            made, = (one for one in deck.build_deck(main.engine, main.engine.raw, laptop.id)["accounts"]
+                     if one["id"] == key)
+            return main.link.dead(ref), main.link.refused(ref), made["health"], main.link.reading(key) is not None
+
+        lent = told(laptop, "needs_signin")
+        epoch = main.link.store.account(*codex.account)["epoch"]
+        main.link.store.set_account(*codex.account, holder=laptop.id, status="lent", epoch=epoch + 1)
+        higher = main.link.dead(ref), main.link.reading(key) is not None, (laptop.id, key) in main.link.readings
+        main.link.store.set_account(*codex.account, holder=air.id, status="lent", epoch=epoch + 2)
+        main.link.store.note_peer(air.id, named={ref: epoch + 2})
+        claimed = [told(air, "needs_signin"), told(air, "refused")]
+        self.assertEqual((lent, higher, claimed), ((True, False, "needs_signin", True), (False, False, True),
+                                                   [(False, False, "ok", False)] * 2))
+        self.assertEqual([mac for mac, _key in main.link.readings], [])
+
     def test_a_goodbye_that_comes_again_does_nothing(self):
         """REVIEW-SECURITY-2 V9, §0A A34 point 6: the last ctl of the Laptop's Unlink is taken once (`info.goodbye`, then
         Moves.left). The same note, played again from the carrier, is dropped as an old one: Moves.left doesn't run

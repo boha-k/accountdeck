@@ -2235,38 +2235,42 @@ class LinkService:
         that Mac's own auth.json while its access token had more than an hour left (§0A A29 point 1): its own usable
         Codex row (`flags.refused`, accounts.py), or the `health` `refused` in the newest fresh holdings of the Linked
         Mac that has it. Never `dead`: nothing is retired, deleted, sent or brought back on its strength. What a
-        removed Mac says doesn't count, nor anybody's but the one `_speaker` names (§0A A35 point 6)."""
+        removed Mac says doesn't count, nor anybody's but the one `speaker` names (§0A A35 point 6, A38 point 3)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
             if not is_frozen(row):
                 return row["provider"] == "codex" and row["flags"].get("refused") is not None
-            return any(one.get("health") == "refused" for one in self._holdings_of(self._speaker(who), who))
+            return any(one.get("health") == "refused" for one in self._holdings_of(self.speaker(who), who))
         return False
 
     def dead(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says itself that its sign-in no longer works (§5.1):
         its own usable row (Claude Code: health `needs_signin`; Codex: credential `reauth_required`), or the `health` in
         the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count, nor anybody's but
-        the one `_speaker` names (§0A A35 point 6)."""
+        the one `speaker` names (§0A A35 point 6, A38 point 3)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
             if not is_frozen(row):
                 return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin"
-            return any(one["health"] == "needs_signin" for one in self._holdings_of(self._speaker(who), who))
+            return any(one["health"] == "needs_signin" for one in self._holdings_of(self.speaker(who), who))
         return False
 
-    def _speaker(self, who):
-        """The Linked Mac whose word says whether account `who` (provider, identity), frozen here, is refused or dead
-        (§0A A35 point 6): the holder in its link row; where that names nobody, the Mac that the give at the row's
-        epoch went to, the one that held the account when it became nobody's (`_holders` leaves the epoch as it is).
-        None when nobody's word counts: a frozen row here says nothing."""
+    def speaker(self, who):
+        """The Linked Mac whose word says whether account `who` (provider, identity), frozen here, is refused or dead, and
+        how its sign-in is in the deck (§0A A35 point 6, A38 point 3): the holder in its link row, only when the give at
+        the row's epoch went to it (`_given_to`), as a lend or a delivery that this Mac's own moves have on record. A
+        holder that only a claim named, or this Mac named at an epoch of no give (`info.named`), says nothing. Where the
+        row names nobody, the Mac that the give at the row's epoch went to, the one that held the account when it became
+        nobody's (`_holders` leaves the epoch as it is). None when nobody's word counts: a frozen row here says nothing."""
         link = self.store.account(*who)
-        if link is None or link["holder"] is not None:
-            return link and link["holder"]
+        if link is None:
+            return None
+        if link["holder"] is not None:
+            return link["holder"] if self._given_to(link["holder"], who, link["epoch"]) else None
         return next((mac for mac, said in list(self.said.items())
                      if any((one["provider"], one["identity"]) == who for one in said)
                      and self._given_to(mac, who, link["epoch"])), None)
@@ -2380,9 +2384,14 @@ class LinkService:
                 self.alert("mac_quiet", mac=peer["name"], days=int((now - heard) // 86400), names=held)
 
     def reading(self, main_id):
-        """The Main Mac: the newest reading of an account by the Linked Mac that has it, or None (§4.5 `readings`)."""
-        holder = (self.store.account_by_main_id(main_id) or {}).get("holder")
-        return self.readings.get((holder, main_id))
+        """The Main Mac: the newest reading of an account by the Linked Mac that has it, or None (§4.5 `readings`). Only
+        a holder that the give at the row's epoch went to has one (`_keep_readings`, §0A A38 point 3), also between two
+        ctls in which a claim named another holder or epoch."""
+        link = self.store.account_by_main_id(main_id)
+        if link is None or link["holder"] is None or not self._given_to(
+                link["holder"], (link["provider"], link["identity"]), link["epoch"]):
+            return None
+        return self.readings.get((link["holder"], main_id))
 
     def alert(self, window, *, account=None, **args):
         """Raises an alert of kind `link`. `window` says which one (§8.3's list, "moved_here" to "put_away"), `account`
@@ -2825,8 +2834,11 @@ class LinkService:
 
     def _keep_readings(self, sender, readings):
         """The Main Mac keeps the readings of a Linked Mac only for the accounts that the link rows say it holds, and
-        they go with the holding (§0A A34 point 4): with each ctl, of every Mac, what the rows don't give it goes."""
-        held = {(row["holder"], row["main_id"]) for row in self.store.accounts() if row["holder"] and row["main_id"]}
+        they go with the holding (§0A A34 point 4): with each ctl, of every Mac, what the rows don't give it goes. Only
+        where the give at the row's epoch went to that Mac (`_given_to`): what a holder that only a claim named reads,
+        T5 and T7 never go by (§0A A38 point 3)."""
+        held = {(row["holder"], row["main_id"]) for row in self.store.accounts() if row["holder"] and row["main_id"]
+                and self._given_to(row["holder"], (row["provider"], row["identity"]), row["epoch"])}
         kept = {key: one for key, one in self.readings.items() if key in held}
         kept.update({(sender, one["main_id"]): one for one in readings if (sender, one["main_id"]) in held})
         self.readings = kept

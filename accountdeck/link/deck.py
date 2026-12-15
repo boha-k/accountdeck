@@ -98,10 +98,12 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
                                         marked=marked)
             holder = one["link"]["holder"]
             said = next((held for held in link.said.get(holder, ()) if (held["provider"], held["identity"]) == (
-                row["provider"], row["identity"])), None) if holder not in (None, me) else None
-            # Whether its sign-in works, as the Mac that has it says (§4.5 `holdings`; `dead`, §5.1); a Codex row has
-            # no `health` of its own, so it says what its credential says. A refused look is no word on the sign-in:
-            # it travels as `link.refused`, and the row shows it as any failed reading (§0A A29 point 1).
+                row["provider"], row["identity"])), None) if holder not in (None, me) and link.speaker(
+                    (row["provider"], row["identity"])) == holder else None
+            # Whether its sign-in works, as the Mac that has it says (§4.5 `holdings`; `dead`, §5.1), when its word
+            # counts (`speaker`: not a holder that only a claim named, §0A A38 point 3); a Codex row has no `health` of
+            # its own, so it says what its credential says. A refused look is no word on the sign-in: it travels as
+            # `link.refused`, and the row shows it as any failed reading (§0A A29 point 1).
             if said is not None and said.get("health"):
                 one["health"] = "needs_signin" if said["health"] == "needs_signin" else "ok"
             elif account["provider"] == "codex":
