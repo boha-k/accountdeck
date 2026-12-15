@@ -157,6 +157,7 @@ class Copy:
     judged: bool = True
     row: tuple | None = None            # (provider, identity) of the account whose saved record this is
     given_up: bool = False              # AccountDeck asks for a new sign-in rather than try it (`Mac._cut_short`)
+    replaced: bool = False              # a new sign-in took its place on this Mac: nobody's for good (§0A A56 point 1)
     KINDS = {
         "record": "an account's saved record",
         "older": "an older generation of one",
@@ -177,13 +178,16 @@ class Copy:
 
     @property
     def kept(self):
-        """AccountDeck still has the account by this copy: it comes to it by itself, or when its owner decides."""
-        return self.works and not self.given_up and (
+        """AccountDeck still has the account by this copy: it comes to it by itself, or when its owner decides. Not by
+        a login that a new sign-in took the place of (`replaced`): nothing brings that one back, sends it or saves it
+        again, so an account that has only it left has lost its sign-in."""
+        return self.works and not self.given_up and not self.replaced and (
             self.kind in ("transit", "put away", "waiting") or self.usable and self.kind not in ("older", "memory"))
 
     def __str__(self):
         state = "" if self.works else ", used up" if self.login < self.sign_in.newest else ", over"
         state += ", given up after a renewal that was cut short" if self.given_up else ""
+        state += ", replaced by a new sign-in" if self.replaced else ""
         return f"{self.mac}: {self.place} (login {self.login}{state})"
 
 
@@ -688,7 +692,8 @@ class Mac:
         sign-in rather than try it again (`CLIAccounts._adopt`, `AccountService.settle_renewal`: the rule since 2.2,
         which `RenewingTests` plays step by step). Where no request left, the login still works: the check takes it for
         given up on this Mac for as long as the account asks here (`_in_the_vault`), so that a Mac which asks for a
-        sign-in that works is caught everywhere else."""
+        sign-in that works is caught everywhere else. Only the login that the note names (`before`), while the account's
+        record still is that one: a note that a later sign-in has made meaningless marks nothing."""
         rows = self.tables().accounts
         for path in sorted(self.paths.data_dir.glob("vault/*-stash-*" + VAULT_SUFFIX)):
             try:
@@ -698,9 +703,12 @@ class Mac:
             key = path.name.removesuffix(VAULT_SUFFIX).rpartition("-")[2]
             if not isinstance(note, dict) or note.get("result") or note.get("spent") or key not in rows:
                 continue
+            about = self.rig.authority.by_fingerprint(note.get("before"))
             for line, login in self._logins(self.paths.data_dir / "vault" / (key + VAULT_SUFFIX), record=True)[0]:
-                self.rig._cut[line] = self.name, login
-                self.rig.note(f"{self.name}: the renewal of {line} is cut short before its answer")
+                if (line, login) == about:
+                    self.rig._cut[line] = self.name, login
+                    self.rig._cut_asked.discard(line)
+                    self.rig.note(f"{self.name}: the renewal of {line} is cut short before its answer")
 
     def _bury(self):
         engine, self.engine = self.engine, None
@@ -899,19 +907,25 @@ class Mac:
 
     def _logins(self, path, *, record=False):
         """([(SignIn, login)] in the file, its "status" when it is a record that has one); read again only when the file
-        changed."""
+        changed. `_replaced` says whether that record has the mark `replaced`."""
         stamp = _stamp(path)
         if stamp is None:
             return (), None
         known = self._seen.get(str(path))
         if known is None or known[0] != stamp:
-            data, status = Path(path).read_bytes(), None
+            data, status, replaced = Path(path).read_bytes(), None, False
             if record:
                 data = self.opened(data) or b""
                 if b'"status"' in data:
                     status = json.loads(data).get("status")
-            known = self._seen[str(path)] = stamp, tuple(self.rig.authority.found(data)), status
-        return known[1:]
+                replaced = b'"replaced"' in data and json.loads(data).get("replaced") is True
+            known = self._seen[str(path)] = stamp, tuple(self.rig.authority.found(data)), status, replaced
+        return known[1:3]
+
+    def _replaced(self, path):
+        """Whether the record just read (`_logins`) is a put-away login that a new sign-in replaced (§0A A56)."""
+        known = self._seen.get(str(path))
+        return known is not None and known[3]
 
     def copies(self):
         """[Copy]: every login on this Mac, wherever it is. Not `judged` yet: the data folder while it is a copy just
@@ -920,11 +934,14 @@ class Mac:
         what a session remembers nobody can take from it."""
         found, judged = [], not (self.restored or self.unheard or self.unseen)
 
-        def add(place, kind, usable, logins, row=None, passed_over=(), given_up=False):
+        def add(place, kind, usable, logins, row=None, passed_over=(), given_up=False, replaced=()):
             found.extend(Copy(self.name, place, kind, line, login, usable, judged and line not in passed_over, row,
-                              given_up and self.rig._cut.get(line) == (self.name, login))
+                              given_up and self.rig._cut.get(line) == (self.name, login), (line, login) in replaced)
                          for line, login in logins)
         self._in_the_vault(add)
+        # The login a new sign-in replaced is never saved again either (`AccountService.left`), for as long as Codex
+        # has exactly the one that was put away. One that Codex has renewed since is its own again.
+        nobodys = {(one.sign_in, one.login) for one in found if one.replaced}
         for pattern, place, kind in (("work/login-*/auth.json", "a Codex sign-in folder", "sign-in"),
                                      ("work/probe-*/auth.json", "a Codex helper's folder", "stash"),
                                      ("cli-enroll/*/.credentials.json", "a sign-in folder", "sign-in")):
@@ -938,7 +955,8 @@ class Mac:
                 add("a sign-in's own keychain item", "sign-in", True, self.rig.authority.found(value))
         add("Claude Code's .credentials.json", "login", True, self._logins(self.paths.claude_cli_credentials)[0], None,
             resting)
-        add("Codex's auth.json", "login", True, self._logins(self.paths.codex_home / "auth.json")[0], None, resting)
+        add("Codex's auth.json", "login", True, self._logins(self.paths.codex_home / "auth.json")[0], None, resting,
+            replaced=nobodys)
         for session in self.sessions:
             if session.login is not None:
                 logins = self.rig.authority.found(session.login)
@@ -973,7 +991,8 @@ class Mac:
             elif key.startswith(("link-out-", "link-in-")):
                 add(f"the record {key[:key.rindex('-') + 7]}", "transit", False, logins)
             elif key.startswith("link-retired-"):
-                add(f"the record {key[:20]}", "put away", False, logins)
+                add(f"the record {key[:20]}", "put away", False, logins,
+                    replaced=logins if self._replaced(path) else ())
             elif key.startswith("quarantine-"):
                 add(f"the record {key[:20]}", "quarantine", False, logins)
             else:
@@ -1780,6 +1799,7 @@ class Rig:
         self._checked = self._mourned = 0       # the faults and deaths a test has already seen
         self._kept, self._may_go = {}, set()    # SignIn -> where AccountDeck had it at the last look; `may_lose`
         self._cut = {}                          # SignIn -> (the Mac, the login) of a renewal cut short there
+        self._cut_asked = set()                 # those of them whose Mac has asked for a new sign-in since
         self._agreed = set()                    # the ids of the moves both Macs say were taken
         self.excused = set()                    # SignIns that two Macs had before they were linked, until that is over
         self._patches, self._luck = self._patched(), random.getstate()
@@ -2118,13 +2138,21 @@ class Rig:
         provider ended the sign-in, its answer reached nobody, AccountDeck crashed on that answer or just before it
         (`Mac._cut_short`), a session keeps the new login to itself, the test put back a folder without it, or one
         from before the link's end, in which it `_was_on_its_way`. For the others, what an owner's click gives up
-        (Forget This Move, Unlink Anyway...), the test says `may_lose` first."""
+        (Forget This Move, Unlink Anyway...), the test says `may_lose` first.
+
+        A renewal cut short excuses only this: the Mac it was cut short on still has that login in the account's record
+        and asks for a new sign-in (`Copy.given_up`). Once that Mac no longer asks, the excuse is over for good."""
         before, self._kept = self._kept, self._places(copies)
         accounts = {sign_in.account for sign_in in self._kept}
+        gave_up = {one.sign_in for one in copies if one.given_up}
+        self._cut_asked |= gave_up
+        for sign_in in [one for one in self._cut if one in self._cut_asked and one not in gave_up]:
+            del self._cut[sign_in]
+            self._cut_asked.discard(sign_in)
         for sign_in, places in before.items():
             if sign_in.account not in accounts and sign_in.works(sign_in.newest) and not (
                     sign_in in self._may_go or sign_in.stray == sign_in.newest or self._was_on_its_way(places)
-                    or self._cut.get(sign_in, (None, None))[1] == sign_in.newest):
+                    or sign_in in gave_up):
                 self._fail(f"{sign_in} is lost. It was still in: {'; '.join(map(str, places))}",
                            [one for one in copies if one.sign_in.account == sign_in.account])
 

@@ -394,7 +394,10 @@ class AuthorityTests(RigTestCase):
         """AccountDeck ends between the note that it renews a login and the provider's answer. It can't tell whether the
         login was used up, and asks for a new sign-in rather than try it again (the rule since 2.2). The login still
         works: the check takes it for given up on that Mac, so the end of a walk lets that Mac ask. A Mac that asks for
-        a sign-in that works without such a crash is caught as before."""
+        a sign-in that works without such a crash is caught as before.
+
+        And the excuse is no wider than that asking (RECHECK-REPLACED R2): it is over once the Mac no longer asks, a
+        record that is gone before the Mac asks is lost, and a note of another login marks nothing."""
         for step in ("the note", "provider:ask", None):
             with self.subTest(step=step):
                 rig = self.rig()
@@ -414,10 +417,23 @@ class AuthorityTests(RigTestCase):
                 if step is None:
                     with self.assertRaisesRegex(AssertionError, "Main asks for a new sign-in of work"):
                         rig.nothing_lost()
-                else:
-                    rig.nothing_lost(work)
-                    with self.assertRaisesRegex(AssertionError, "no login of work's Claude Code sign-in 1 works"):
-                        rig.nothing_lost()
+                    continue
+                rig.nothing_lost(work)
+                with self.assertRaisesRegex(AssertionError, "no login of work's Claude Code sign-in 1 works"):
+                    rig.nothing_lost()
+                again = main.add("claude_cli", WORK)                # the owner signs in again: nothing asks any more
+                rig.check()
+                self.assertEqual((main.asks(), rig._cut), (set(), {}))
+                main.plant("cli-stash-" + key, {"before": "0" * 64, "result": None})
+                main._cut_short()                                   # a note of a login that the record no longer is
+                self.assertEqual(rig._cut, {})
+                main.engine.vault.remove("cli-stash-" + key)
+                with main.crash(after="vault:cli-stash-" + key):
+                    main.renew(again)
+                self.assertEqual(rig._cut, {again: ("Main", 1)})
+                (main.paths.data_dir / "vault" / (key + core.VAULT_SUFFIX)).unlink()    # before Main ever asks
+                with self.assertRaisesRegex(AssertionError, f"{again} is lost"):
+                    rig.check()
 
 
 class CheckTests(RigTestCase):
@@ -553,6 +569,31 @@ class CheckTests(RigTestCase):
         self.main.plant(key, record)
         self.two.check()
         self.two.may_lose(self.work)
+        self.main.engine.vault.remove(key)
+        self.two.check()
+
+    def test_a_login_that_a_new_sign_in_replaced_is_not_kept(self):
+        """§0A A56 point 1: the login that a new sign-in took the place of lies put away with `replaced`. Nothing
+        brings it back, sends it or saves it again, also not out of Codex while Codex has that very login. So an
+        account that has only it left has lost its sign-in. The rig took it for kept once, and the loss of the new
+        sign-in passed (RECHECK-REPLACED R1)."""
+        key, again = self.main.account(self.codex)["id"], self.main.add("codex", CODEX)
+        record, auth = self.main.record(again), self.main.paths.codex_home / "auth.json"
+        self.main.plant("link-retired-" + "cd" * 16, {"record": self.auth, "replaced": True})
+        for codex_has_it in (False, True):
+            with self.subTest(codex_has_it=codex_has_it):
+                if codex_has_it:
+                    auth.parent.mkdir(parents=True, exist_ok=True)
+                    auth.write_bytes(json_bytes(self.auth))
+                self.two.check()
+                (away,) = self.two.where(self.codex)["put away"]
+                self.assertIn("replaced by a new sign-in", away)
+                self.main.engine.vault.remove(key)
+                with self.assertRaisesRegex(AssertionError, f"{again} is lost. It was still in: Main: codex's saved"):
+                    self.two.check()
+                self.main.plant(key, record)
+                self.two.check()
+        self.main.plant("link-retired-" + "cd" * 16, {"record": self.auth})    # without the mark it may come back
         self.main.engine.vault.remove(key)
         self.two.check()
 
