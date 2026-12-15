@@ -3,16 +3,18 @@ Macs (tests/link_rig.py) with the real moves. The two promises are the rig's own
 sign-in, never an older one once a newer exists, and nothing AccountDeck does by itself loses the only one that works."""
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
+from dataclasses import replace
 import os
 from types import SimpleNamespace as Fake
 import unittest
 from unittest import mock
 
 from accountdeck.config import SafetyViolation
-from accountdeck.core import VAULT_SUFFIX, Store, is_frozen
+from accountdeck.core import VAULT_SUFFIX, DeckError, Store, is_frozen
 from accountdeck.link import merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
 from accountdeck.platform.keychain import KeychainError
+from accountdeck.providers import codex
 
 WORK, HOME, OTHER, SOLO = "work@example.test", "home@example.test", "other@example.test", "solo@example.test"
 APPS = ("claude_cli", "codex")
@@ -788,6 +790,123 @@ class EndTests(RestoreTestCase):
                 self.assertEqual((is_frozen(main.account(work)), main.record(work)), (False, None))
                 self.assertIn((provider, work.identity), main.asks())
                 self.assertEqual(rig.where(work)["on"], ["Laptop"])
+
+
+class UnlinkPutBackTests(RestoreTestCase):
+    """§0A A40 point 8 (REVIEW-END-CODE F5): the Laptop's own sign-in of Work (S1) was put away at linking and its
+    folder copied; at Unlink U4 brought S1 back, and then the copy was put back. The start finds the link ended. Only
+    the put-away sign-in that the item's `held` names goes back into its row, and ask F5-1 of reports/P3-restore.md has
+    the item name the one that U4 brought back. One that a delivery of T6 took to the Main Mac since the copy never
+    comes back: it went when the Main Mac took it, so U4 can't have brought it back. The real LinkService."""
+    service = LinkService
+
+    def own(self, provider):
+        """(rig, Main, Laptop, the Main Mac's Work, S1, a copy of the Laptop's folder while S1 is put away)."""
+        rig, main, laptop, work = self.two_macs(provider)
+        mine = laptop.add(provider, WORK)
+        settle(rig)
+        self.assertIn("move", laptop.link.moves.retire(provider, mine.identity))
+        return rig, main, laptop, work, mine, laptop.copy()
+
+    def unlink_and_put_back(self, rig, laptop, saved, work, *, named=True):
+        """Unlink until the Laptop's link has ended, then its copy put back and AccountDeck started; answers the item as
+        Unlink left it. With `named` the item's `held` of Work names the put-away one that U4 brought back, the newest,
+        as ask F5-1 will have it."""
+        provider, moves = work.provider, laptop.link.moves
+        newest = (moves._put_aways().get((provider, work.identity)) or [(None, None)])[0][0]
+        moves.unlink()
+        settle(rig, 4)
+        keyring, ref = laptop.link.keyring, protocol.account_ref(provider, work.identity)
+        item = keyring.load_ledger()
+        self.assertEqual((laptop.link.store.role(), item.main), ("standalone", None))
+        if named and newest and ref in item.held:
+            keyring._store_ledger(replace(item, held={**item.held, ref: replace(item.held[ref], move=newest)}))
+        self.put_back(laptop, saved)
+        settle(rig)
+        return item
+
+    def walks(self, *, named):
+        """The reviewer's two walks: the Main Mac's own Work works (a30c), or is dead (a30d). S1 is back in the Laptop's
+        row, which works and asks for nothing, and nothing is put away any more."""
+        for provider, dead in ((provider, dead) for provider in APPS for dead in (False, True)):
+            with self.subTest(provider=provider, dead=dead):
+                rig, main, laptop, work, mine, saved = self.own(provider)
+                if dead:
+                    work.ended = "the provider ended it"
+                    rig.may_lose(work)
+                self.unlink_and_put_back(rig, laptop, saved, work, named=named)
+                self.assertEqual((rig.where(mine)["on"], laptop.asks(), laptop.link.moves._ids("link-retired-")),
+                                 (["Laptop"], set(), []))
+                rig.live(300, step=60)
+                settle(rig)
+                self.assertEqual((rig.where(mine)["on"], laptop.asks()), (["Laptop"], set()))
+
+    def test_what_u4_brought_back_comes_back(self):
+        """Before, the Laptop asked for a sign-in of Work, and in a30d S1 had been the only one that worked."""
+        self.walks(named=True)
+
+    @unittest.expectedFailure       # waits for ask F5-1 of reports/P3-restore.md: the item names what U4 brought back
+    def test_what_u4_brought_back_comes_back_with_the_item_unlink_leaves(self):
+        self.walks(named=False)
+
+    def test_one_a_delivery_took_since_never_comes_back(self):
+        """After the copy the Main Mac's own Work dies, and T6 takes S1 there. Then Unlink, alone or after the owner
+        signed in to Work by hand on the Laptop (S2), which rule 1 put away and U4 brought back: the item says `held`,
+        `adopted`, as in the walks, and names S2's. S1 never comes back to the Laptop. It would be on two Macs (Codex),
+        or the Laptop would go on with a used-up login while the Main Mac has the one that works (Claude Code)."""
+        for provider, by_hand in ((provider, by_hand) for provider in APPS for by_hand in (False, True)):
+            with self.subTest(provider=provider, by_hand=by_hand):
+                rig, main, laptop, work, mine, saved = self.own(provider)
+                work.ended = "the provider ended it"
+                rig.may_lose(work)
+                try:
+                    main.renew(work, provider)          # the Main Mac finds out
+                except DeckError:
+                    pass
+                for _ in range(6):
+                    settle(rig)
+                    if rig.where(mine)["on"] == ["Main"]:
+                        break
+                    rig.live(120, step=60)
+                self.assertEqual((rig.where(mine)["on"], laptop.link.moves._ids("link-retired-")), (["Main"], []))
+                if by_hand:
+                    rig.live(60)
+                    s2 = laptop.type_login(provider, WORK)
+                    settle(rig)
+                    rig.live(SETTLE)
+                    settle(rig)
+                    self.assertEqual(len(rig.where(s2)["put away"]), 1)
+                item = self.unlink_and_put_back(rig, laptop, saved, work)
+                ref = protocol.account_ref(provider, work.identity)
+                self.assertEqual(getattr(item.held.get(ref), "status", None), "adopted" if by_hand else None)
+                self.assertEqual((rig.where(mine)["on"], laptop.link.moves._ids("link-retired-")), (["Main"], []))
+                self.assertIn((provider, work.identity), laptop.asks())
+
+    def test_never_one_that_u4_doesn_t_bring_back(self):
+        """Of the folder's put-away records only the one the item's `held` names, and only one of the row's account;
+        never one with the mark of a copied Mac or `sent_to`, nor a Codex one that names another account."""
+        rig = self.rig()
+        for provider in APPS:
+            work, login = rig.authority.sign_in(provider, WORK)
+            _home, foreign = rig.authority.sign_in(provider, HOME)
+            if provider == "claude_cli":
+                login, foreign = login[0], foreign[0]
+            identity = codex.identity_key(login) if provider == "codex" else work.identity
+            row, name = {"provider": provider, "identity": identity}, os.urandom(16).hex()
+            plain = {"v": 1, "move": name, "provider": provider, "identity": identity, "record": login}
+            cases = {"named": (plain, name, login), "not named": (plain, None, None),
+                     "another move": (plain, os.urandom(16).hex(), None),
+                     "copied": ({**plain, "copied": True}, name, None),
+                     "sent_to": ({**plain, "sent_to": "0" * 32}, name, None),
+                     "another account": ({**plain, "identity": "someone-else"}, name, None)}
+            if provider == "codex":
+                cases["a login of another account"] = ({**plain, "record": foreign}, name, None)
+            for case, (one, move, expected) in cases.items():
+                with self.subTest(provider=provider, case=case):
+                    found = restore._Restore.__new__(restore._Restore)
+                    found.moves = Fake(_record={"link-retired-" + name: one}.get)
+                    found.item = Fake(held={protocol.account_ref(provider, identity): Fake(move=move)})
+                    self.assertEqual(found._named_put_away(row), expected)
 
 
 class VaultOnlyTests(RestoreTestCase):

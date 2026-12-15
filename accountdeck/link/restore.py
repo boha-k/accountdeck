@@ -216,6 +216,9 @@ class _Restore:
                     _drop(self.vault, row)
                 record = self._source(row) if verdict == "here" and not self.copy and not (
                     self.vault.path(key).exists()) else None
+                if record is None and self.ended and not self.copy and verdict != "signin" and not (
+                        self.vault.path(key).exists()):
+                    record = self._named_put_away(row)
                 if record is not None:
                     self._fill(row, record, self.item.held[self._ref(row)].epoch)
                 else:
@@ -279,6 +282,21 @@ class _Restore:
                     epoch > mark.epoch and _epoch_in(out, link) == mark.epoch or epoch == mark.epoch):
                 found.append((epoch, out["record"]))
         return max(found, key=lambda one: one[0])[1] if found else None
+
+    def _named_put_away(self, row):
+        """After the end of a link (§0A A40 point 8): the put-away sign-in that the item's `held` names by its move. U4
+        brought it into this account's row at the item's epoch, and no move of the account came after that, as each one
+        raises the epoch: it is the sign-in this Mac held when the link ended. None when the folder doesn't have it, or
+        for one that U4 never brings back: with the mark of a copied Mac, with `sent_to` (a delivery that was forgotten
+        carried it, and the Main Mac may have it), or a Codex one of another account. All the others go, as a put-away
+        one from the folder may be one that went to the Main Mac since."""
+        provider, identity = row["provider"], row["identity"]
+        mark = self.item.held.get(self._ref(row))
+        one = self.moves._record(RETIRED + mark.move) if mark is not None and mark.move else None
+        if not _about(one, provider, identity) or one.get("copied") or one.get("sent_to") or (
+                provider == CODEX and codex.identity_key(one["record"]) != identity):
+            return None
+        return one["record"]
 
     def _fill(self, row, record, epoch):
         """The record into a row that has none, as R5 and Sign In Again put one there (Moves._fill): while the row is
