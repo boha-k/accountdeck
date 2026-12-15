@@ -2719,6 +2719,7 @@ class LinkService:
             self._goodbye(peer, header.seq, note)
             return
         fresh, removed, now = note["hello_echo"] == self.hello, peer["removed"] is not None, self._uptime()
+        renamed = None
         with store.transaction():
             if not store.accept_seq(sender, "ctl", header.seq):
                 raise protocol.ProtocolError("an old note", code="seq")
@@ -2729,10 +2730,14 @@ class LinkService:
                 fields.update(app=note["app"], pv_min=note["pv_range"][0], pv_max=note["pv_range"][1],
                               **({"name": name} if name is not None else {}),
                               **({"info": {**peer["info"], **info}} if info else {}))
+                if name is not None and self.role == "main":
+                    renamed = peer["name"], name
                 if fresh:
                     store.raise_epoch_floor(note["floor"])
                     fields.update(otk=note["otk"], heard=self.engine.clock())
             store.update_peer(sender, **fields)
+        if renamed is not None:                 # one of that Mac's lines (§0A A18 point 6, A34 points 2 and 6)
+            self._line(sender, words.calls_itself(*renamed))
         self.pairing.on_note(header, note)
         if self.hellos.get(sender) != note["hello"]:
             self.hellos[sender], self.unsent = note["hello"], True      # a peer that started anew is answered at once

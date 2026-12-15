@@ -261,6 +261,11 @@ def not_finished(mac, text, error):
     return f"{mac}’s request “{text}” didn’t finish: {error}"
 
 
+def calls_itself(old, new):
+    """The Main Mac's history line when a Linked Mac renamed itself (§0A A18 point 6): `new` as the Main Mac shows it."""
+    return f"{old} now calls itself {new}."
+
+
 def asked_for_more(mac):
     """The line after one Mac's AFAR_LINES lines of an hour: the rest of that hour isn't listed (§0A A34 point 2)."""
     return f"{mac} asked for more. The rest isn’t listed."

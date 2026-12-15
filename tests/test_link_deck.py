@@ -1471,6 +1471,21 @@ class NoteTests(RigTestCase):
         self.assertEqual((left.call_count, main.link.dropped[-1:]), (1, ["seq"]))
         self.assertEqual((told.keys(), main.link.store.peer(laptop.id)["info"]["goodbye"]), ({"answers", "holdings"}, {}))
 
+    def test_a_mac_that_renames_itself_from_afar_leaves_a_line(self):
+        """REVIEW-SECURITY-2 V5's line, §0A A18 point 6, A34 point 6: "{old name} now calls itself {new name}." in the
+        Main Mac's history, with the name the Main Mac shows, also when that one needs a number; a ctl with the same
+        name again leaves none."""
+        rig, main, laptop = self.linked()
+
+        def calls_itself(name):
+            self.send(laptop, lambda note: {**note, "name": name})
+            self.take(main)
+            return main.link.store.peer(laptop.id)["name"]
+        self.assertEqual([calls_itself(name) for name in ("Air", "Main", "Main")], ["Air", "Main 2", "Main 2"])
+        self.assertEqual([event["message"] for event in main.engine.store.events(2)],
+                         [words.calls_itself("Air", "Main 2"), words.calls_itself("Laptop", "Air")])
+        self.assertEqual(words.calls_itself("Laptop", "Air"), "Laptop now calls itself Air.")
+
 
 class SleepTests(RigTestCase):
     """§0A A10 and A11 on the real service, with the clock that goes on while a Mac sleeps (Engine.real_uptime, which
