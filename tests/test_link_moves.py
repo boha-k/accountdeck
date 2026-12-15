@@ -3,6 +3,7 @@ all along, and fails as soon as two Macs could use one sign-in or an older login
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
 import base64
+import contextlib
 import copy
 import os
 import threading
@@ -1803,6 +1804,96 @@ class RefusedLookTests(TwoMacsTestCase):
         main.type_login("codex", "other@example.test")
         self.look(main, work)
         self.assertNotIn("refused", main.account(work, "codex")["flags"])
+
+
+class RefusedStoredTests(DeliverTestCase):
+    """§0A A39 (P8-15, the rig's walk 7): the Main Mac's Codex is on Work, whose sign-in there the provider has ended, so
+    its row says `refused`. A new sign-in of Work comes from the Laptop, delivered or as a return above the row's epoch.
+    Where the Main Mac's own look at it answers, it takes the row, and the stored one is put away, not deleted; the row is
+    `refused` no more. Without an answer (Codex can't be asked there), the one that came is put away, as before.
+
+    Codex's own auth.json keeps the login it has, as where a dead stored one is replaced (A39 point 4; §6.1: AccountDeck
+    leaves that file alone), so the rig is told not to count it as a login left in an app (`excused`)."""
+
+    def refused(self, rig, main, work):
+        main.use(work, "codex")
+        work.ended = "by its owner"
+        RefusedLookTests.look(main, work)
+        self.assertIn("refused", main.account(work, "codex")["flags"])
+        rig.excused.add(work)
+        return codex.fingerprint(main.record(work, "codex"))
+
+    @staticmethod
+    def no_look(main, answers):
+        """R4b's look gives no answer where Codex can't be asked on the Main Mac."""
+        return contextlib.nullcontext() if answers else mock.patch.object(
+            main.engine.providers["codex"], "usage", side_effect=OSError("no codex here"))
+
+    def took(self, rig, main, work, came, stored, answers, line):
+        """The one that came is in the row, the stored one put away beside nothing else, and the row is `refused` no more;
+        or, without an answer, the reverse. `line`: the history line of a take whose look answered."""
+        row = main.account(work, "codex")
+        away = [codex.fingerprint(one["record"]) for _name, one in main.link.moves._put_aways().get(
+            ("codex", work.identity), [])]
+        state = (rig.where(came)["on"], [place.partition(":")[0] for place in rig.where(came)["put away"]])
+        self.assertEqual((state, codex.fingerprint(main.record(work, "codex")) == stored, away == [stored],
+                          "refused" in row["flags"]),
+                         ((["Main"], []), False, True, False) if answers else (([], ["Main"]), True, False, True))
+        self.assertEqual(line in [event["message"] for event in main.engine.store.events(20)], answers)
+        rig.nothing_lost(*[] if answers else [came])
+
+    def test_a_delivery(self):
+        for answers in (True, False):
+            with self.subTest(answers=answers):
+                rig, main, laptop, work = self.two_macs("codex")
+                stored = self.refused(rig, main, work)
+                came = self.signed_in(laptop, WORK, "codex")
+                with self.no_look(main, answers):
+                    rig.run()
+                    laptop.tick()
+                    rig.run()
+                self.assertEqual(main.move_state(came), "took")
+                label = main.account(work, "codex")["label"]
+                self.took(rig, main, work, came, stored, answers,
+                          f"Laptop sent a new sign-in for {label}. This Mac uses it now.")
+                for _ in range(3):
+                    main.tick()
+                self.assertEqual((rig.where(came)["on"], rig.where(came)["put away"] != []),
+                                 (["Main"], False) if answers else ([], True))
+
+    def test_a_return_above_the_row_s_epoch(self):
+        for answers in (True, False):
+            with self.subTest(answers=answers):
+                rig, main, laptop, work, mine = NewerReturnTests.offered(self, "codex", dead=False)
+                stored = self.refused(rig, main, work)
+                with self.no_look(main, answers):
+                    rig.run()
+                self.assertEqual([move["state"] for move in main.tables().moves if move["kind"] == "return"], ["took"])
+                label = main.account(work, "codex")["label"]
+                self.took(rig, main, work, mine, stored, answers,
+                          f"{label} came back from Laptop. It is newer than the sign-in here, which was put away.")
+
+    def test_a_take_cut_short(self):
+        """R5's crash column: wherever the Main Mac stops while it takes, the stored one is in the row or put away there,
+        never deleted (A39 point 2), and nothing is lost."""
+        stored = {}
+
+        def make():
+            rig, main, laptop, work = self.two_macs("codex")
+            stored[rig] = self.refused(rig, main, work)
+            self.signed_in(laptop, WORK, "codex")
+            return rig
+
+        def then(rig, _last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            laptop.tick()
+            rig.run()
+            row = main.account(rig.authority.sign_ins[-1], "codex")
+            away = [codex.fingerprint(one["record"]) for _name, one in main.link.moves._put_aways().get(
+                ("codex", row["identity"]), [])]
+            self.assertIn(stored.pop(rig), [codex.fingerprint(main.engine.vault.get(row["id"])), *away])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: (rig.run(), rig["Laptop"].tick(), rig.run()), then), 5)
 
 
 class LastCopyTests(TwoMacsTestCase):

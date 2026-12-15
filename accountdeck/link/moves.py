@@ -1595,7 +1595,9 @@ class Moves:
 
     def _ask_whose(self, name, incoming):
         """R4b, whose is it? A sign-in of another account is not taken. Without an answer it is taken unconfirmed, and
-        Claude Code gets it only once Claude has confirmed it (CLIAccounts.verified)."""
+        Claude Code gets it only once Claude has confirmed it (CLIAccounts.verified). That a Codex look answered is
+        written into the `link-in` as `looked`, for R5 (§0A A39 point 3): beside the record, among the fields that
+        `_open` takes from the move alone, so no note can say it."""
         provider, record, identity = incoming["provider"], incoming["record"], incoming["identity"]
         if provider == CLAUDE:
             if incoming["proof"] != "renewed":
@@ -1615,6 +1617,9 @@ class Moves:
                 incoming = {**incoming, "proof": "refused"}     # not believed on its word (A18 point 3)
                 self.vault.put(name, incoming)
                 return incoming
+            if reading.error is None and not incoming.get("looked"):
+                incoming = {**incoming, "looked": True}
+                self.vault.put(name, incoming)
             foreign = kind == "identity"
         if foreign:
             incoming = {**incoming, "proof": "foreign"}
@@ -1802,8 +1807,10 @@ class Moves:
         so too a Codex return above the row's epoch (§6.4), whose epoch the stored one gets. Nor does a Claude Code one
         that Claude hasn't named (no `verified`: the lookup of R4b gave no answer, or R4b none at all): it is put away
         too, one per account, and the next is declined `unverified` (§0A A34 point 5). Into a stored one that doesn't
-        work it goes unnamed, as before, and shows as not confirmed. "took" is said only when the vault has the one
-        that came, or the stored one works."""
+        work it goes unnamed, as before, and shows as not confirmed. A stored Codex one that is `refused` (§0A A29 point
+        1) is no stored one that works once this Mac's own look at the one that came answered (`looked`, R4b): it is
+        put away, never deleted, the one that came takes its place as a dead one's, and the row is `refused` no more
+        (§0A A39). "took" is said only when the vault has the one that came, or the stored one works."""
         provider, identity, key, me = move["provider"], move["identity"], row["id"], self.store.meta("mac")
         record = dict(incoming["record"])
         with self._account(key), self._record_lock(provider, key):
@@ -1816,6 +1823,14 @@ class Moves:
                 named = verified is not None and verified == record.get("fingerprint")
             else:
                 works, named = row["credential_state"] != "reauth_required" and self._record(key) is not None, True
+            # R5 again after a crash finds the one that came in the row: nothing is put away a second time, which would
+            # write over what this take put away first (`link-retired-<move>`).
+            here = provider == CODEX and _fingerprint(provider, self._record(key)) == incoming["fingerprint"]
+            refused = provider == CODEX and self._refused(row) and incoming.get("looked") is True
+            if refused and works and not here:
+                self._put_away(move["id"], provider, identity, self._record(key))
+                self.vault.remove(key)
+                works = False
             outcome = None
             if provider == CLAUDE and works and not named:
                 if self._unnamed_away(identity):
@@ -1825,7 +1840,7 @@ class Moves:
                 outcome = "unnamed"
             elif provider == CLAUDE:
                 self.cli.save(_named(record, row["email"]), source="delivery")
-            elif works:
+            elif works and not here:
                 self._put_away(move["id"], provider, identity, record)
                 outcome = "put_away"
             else:                               # a dead one is replaced by any other (§0A A14)
@@ -1839,15 +1854,22 @@ class Moves:
             epoch = max(move["epoch"], self.store.next_epoch()) if move["kind"] == "deliver" else move["epoch"]
             self.set_epoch(self.rows.account(key), epoch)
             follows = self._brought_by_another(row, move["giver"])
+            freed = refused and outcome == "taken"
+            flags = {name: value for name, value in self.rows.account(key)["flags"].items() if name != "refused"}
             with self._step():
                 self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
                                        **NEW_HOLDING)
                 self.store.note_move(move["id"], epoch=epoch)
+                if freed:
+                    self.store.update_account(key, flags=flags)
                 if follows:
                     self._mark_brought(key, move["giver"], new=False)
                 self.store.set_move(move["id"], "took")
         diagnostics.log("link.took", kind=move["kind"], move=protocol.short_ref("mv", move["id"]),
                         acct=diagnostics.account_ref(key))
+        if freed and move["kind"] == "return" and self._record(RETIRED + move["id"]) is not None:
+            self.engine.store.event("link", NEWER_BACK.format(label=self.rows.account(key)["label"],
+                                                              mac=self._name(move["giver"])))
         self._delivery_line(move, outcome, key)
         self._drop_taken(move)
         self.try_again(move["giver"], provider)
