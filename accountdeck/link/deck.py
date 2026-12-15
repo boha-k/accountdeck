@@ -108,11 +108,15 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
                 one["health"] = "needs_signin" if said["health"] == "needs_signin" else "ok"
             elif account["provider"] == "codex":
                 one["health"] = "needs_signin" if one["credential"].get("state") == "reauth_required" else "ok"
+            # The Mac that has it reads it (§4.5 `readings`): what it reads is shown also where its word doesn't count,
+            # its credential is taken only where it does (`reading`, which T5 and T7 go by; §0A A42 point 3).
+            shown = link.shown_reading(account["id"]) if holder not in (None, me) else None
             reading = link.reading(account["id"]) if holder not in (None, me) else None
-            if reading is not None:             # the Mac that has it reads it (§4.5 `readings`)
-                one.update(usage=reading["usage"], error=reading["error"], checked=reading["at"],
-                           credential={**one["credential"], **{key: value for key, value in (
-                               reading["credential"] or {}).items() if key in ("state", "expires_at", "last_outcome")}})
+            if shown is not None:
+                one.update(usage=shown["usage"], error=shown["error"], checked=shown["at"])
+            if reading is not None:
+                one.update(credential={**one["credential"], **{key: value for key, value in (
+                    reading["credential"] or {}).items() if key in ("state", "expires_at", "last_outcome")}})
             if link.recordless(row):            # no sign-in behind it, whatever the row says (P8-14)
                 one.update(health="needs_signin", credential={**one["credential"], "state": "reauth_required"})
         accounts.append(bounded(one))

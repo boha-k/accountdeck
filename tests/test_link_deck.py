@@ -1582,10 +1582,12 @@ class NoteTests(RigTestCase):
         Main Mac believed writes the row anew: first the Laptop's own at an epoch above that lend, from which moment its
         reading kept from before counts no more either; then the Air's, which is named there (`info.named`). No give at
         the row's epoch went to the Air: what its holdings say of a refused or dead sign-in counts for nothing, nor does
-        its health in a deck, and none of its readings are kept, so T5 and T7 have none of them."""
+        its health in a deck. What it reads is only shown (§0A A42 point 3): the deck has its time, but not its
+        credential, and `reading`, which T5 and T7 go by, has none of it. One reading is kept for each row."""
         rig, main, laptop, air, codex, says = self.lent_to_the_laptop()
         key, ref, (holding,) = main.account(CODEX)["id"], protocol.account_ref(*codex.account), main.link.said[laptop.id]
         reading = main.link.reading(key)
+        reading = {**reading, "at": 4321.0, "credential": {**(reading["credential"] or {}), "expires_at": 9876.0}}
 
         def told(mac, health):
             """`mac`'s ctl with the account's holding and reading, which the moves don't read here; and what counts."""
@@ -1595,7 +1597,8 @@ class NoteTests(RigTestCase):
             main.engine.snapshot()
             made, = (one for one in deck.build_deck(main.engine, main.engine.raw, laptop.id)["accounts"]
                      if one["id"] == key)
-            return main.link.dead(ref), main.link.refused(ref), made["health"], main.link.reading(key) is not None
+            return (main.link.dead(ref), main.link.refused(ref), made["health"], main.link.reading(key) is not None,
+                    made["checked"], made["credential"].get("expires_at") == 9876.0)
 
         lent = told(laptop, "needs_signin")
         epoch = main.link.store.account(*codex.account)["epoch"]
@@ -1604,9 +1607,9 @@ class NoteTests(RigTestCase):
         main.link.store.set_account(*codex.account, holder=air.id, status="lent", epoch=epoch + 2)
         main.link.store.note_peer(air.id, named={ref: epoch + 2})
         claimed = [told(air, "needs_signin"), told(air, "refused")]
-        self.assertEqual((lent, higher, claimed), ((True, False, "needs_signin", True), (False, False, True),
-                                                   [(False, False, "ok", False)] * 2))
-        self.assertEqual([mac for mac, _key in main.link.readings], [])
+        self.assertEqual((lent, higher, claimed), ((True, False, "needs_signin", True, 4321.0, True), (False, False, True),
+                                                   [(False, False, "ok", False, 4321.0, False)] * 2))
+        self.assertEqual([mac for mac, _key in main.link.readings], [air.id])
 
     def test_remove_this_mac_forgets_what_that_mac_said_and_read_and_no_longer_answers_its_hello(self):
         """§0A A34 point 7, the service's half: Remove This Mac drops what the removed Mac said it holds (`said`), its

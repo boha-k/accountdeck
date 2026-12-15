@@ -2428,13 +2428,20 @@ class LinkService:
 
     def reading(self, main_id):
         """The Main Mac: the newest reading of an account by the Linked Mac that has it, or None (§4.5 `readings`). Only
-        a holder that the give at the row's epoch went to has one (`_keep_readings`, §0A A38 point 3), also between two
-        ctls in which a claim named another holder or epoch."""
+        a holder that the give at the row's epoch went to has one here (§0A A38 point 3), also between two ctls in which
+        a claim named another holder or epoch: what another holder reads is only shown (`shown_reading`)."""
         link = self.store.account_by_main_id(main_id)
         if link is None or link["holder"] is None or not self._given_to(
                 link["holder"], (link["provider"], link["identity"]), link["epoch"]):
             return None
         return self.readings.get((link["holder"], main_id))
+
+    def shown_reading(self, main_id):
+        """The Main Mac: the newest reading of an account by the Linked Mac its link row names, or None, for the deck to
+        show its usage, error and time, also where that Mac's word doesn't count (`speaker`; §0A A42 point 3). Nothing
+        decides by it: no credential or health is taken from it, and T5 and T7 go by `reading`."""
+        link = self.store.account_by_main_id(main_id)
+        return None if link is None or link["holder"] is None else self.readings.get((link["holder"], main_id))
 
     def alert(self, window, *, account=None, **args):
         """Raises an alert of kind `link`. `window` says which one (§8.3's list, "moved_here" to "put_away"), `account`
@@ -2887,12 +2894,11 @@ class LinkService:
         self.engine.bump()
 
     def _keep_readings(self, sender, readings):
-        """The Main Mac keeps the readings of a Linked Mac only for the accounts that the link rows say it holds, and
-        they go with the holding (§0A A34 point 4): with each ctl, of every Mac, what the rows don't give it goes. Only
-        where the give at the row's epoch went to that Mac (`_given_to`): what a holder that only a claim named reads,
-        T5 and T7 never go by (§0A A38 point 3)."""
-        held = {(row["holder"], row["main_id"]) for row in self.store.accounts() if row["holder"] and row["main_id"]
-                and self._given_to(row["holder"], (row["provider"], row["identity"]), row["epoch"])}
+        """The Main Mac keeps the readings of a Linked Mac only for the accounts that the link rows say it holds, one
+        for each row, and they go with the holding (§0A A34 point 4): with each ctl, of every Mac, what the rows don't
+        give it goes. What a holder whose word doesn't count reads is kept to be shown (`shown_reading`); T5 and T7 go
+        by `reading`, which never answers with it (§0A A38 point 3, A42 point 3)."""
+        held = {(row["holder"], row["main_id"]) for row in self.store.accounts() if row["holder"] and row["main_id"]}
         kept = {key: one for key, one in self.readings.items() if key in held}
         kept.update({(sender, one["main_id"]): one for one in readings if (sender, one["main_id"]) in held})
         self.readings = kept
