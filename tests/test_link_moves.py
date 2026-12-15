@@ -16,7 +16,7 @@ from accountdeck import cli_accounts, diagnostics
 from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
-from accountdeck.link.moves import CLAIM_UNLENT, CLOSED_A_DAY, Moves, _Queue
+from accountdeck.link.moves import CLAIM_UNLENT, CLOSED_A_DAY, GO_IN_WITHIN, Moves, _Queue
 from accountdeck.link.service import AFAR_LINES, LinkService
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
@@ -2420,6 +2420,48 @@ class PendingSwitchTests(TwoMacsTestCase):
         finally:
             done.set()
             thread.join(5)
+        rig.nothing_lost()
+
+
+class OneNoticeTests(TwoMacsTestCase):
+    """The lead (00:05; P4's ask): R7's switch after a borrow is quiet, so a borrow shows one notice, `moved_here` or
+    `took_one`, not also the switch's own `switch_result` (the engine's `quiet`, for a success only)."""
+
+    @staticmethod
+    def notices(mac):
+        return ([window for window, _account, _args in mac.link.alerts if window in ("moved_here", "took_one")],
+                [alert["kind"] for alert in mac.engine.store.alerts(include_dismissed=True, limit=1000)
+                 if alert["kind"] == "switch_result"])
+
+    def test_a_borrow_shows_one_notice(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                self.assertTrue(laptop.engine.runner.wait(30))
+                told, switched = self.notices(laptop)
+                self.assertEqual((laptop.live(provider), len(told), switched), (work.identity, 1, []))
+                rig.nothing_lost()
+
+    def test_a_switch_seen_late_is_still_told(self):
+        """The pass that sees the switch done comes after GO_IN_WITHIN (a busy or sleeping Mac): the borrow is told all
+        the same, as its notice is the only one now."""
+        rig, main, laptop, work = self.two_macs()
+        moves = laptop.link.moves
+        with mock.patch.object(Moves, "_go_in", return_value=True):         # asked; the switch ends later
+            rig.lend(work, laptop)
+            rig.run()
+        row = laptop.account(work)
+        self.assertEqual((list(moves._to_use), self.notices(laptop)), ([row["id"]], ([], [])))
+        self.assertTrue(moves._go_in(row, "manual", quiet=True))
+        self.assertTrue(laptop.engine.runner.wait(30))
+        later = laptop.engine.real_monotonic() + GO_IN_WITHIN + 1
+        with mock.patch.object(laptop.engine, "real_monotonic", return_value=later):
+            moves._use()
+        told, switched = self.notices(laptop)
+        self.assertEqual((laptop.live("claude_cli"), len(told), switched, moves._to_use), (work.identity, 1, [], {}))
         rig.nothing_lost()
 
 

@@ -303,7 +303,7 @@ class CodexSwitch(Operation):
             manifest.set("outcome", outcome).finish()
 
 
-def dispatch(engine, name, body):
+def dispatch(engine, name, body, *, quiet=False):
     ctx = context(engine)
     account = body.get("id")
     if name == "switch-plan":
@@ -343,7 +343,9 @@ def dispatch(engine, name, body):
         claimed = claim(ctx, name, body, account=account if name == "switch" else None,
                         provider="codex", build=build_plan, families=ctx.paths.codex_families)
         if name == "switch":
-            return submit(ctx, claimed, CodexSwitch(ctx, claimed, engine.store.account(account)))
+            op = CodexSwitch(ctx, claimed, engine.store.account(account))
+            op.quiet = quiet        # R7's switch after a borrow: the borrow's notice tells it (link/moves.py `_use`)
+            return submit(ctx, claimed, op)
         def capture():
             ctx.accounts.capture("codex", label=body.get("label"), owner="v2")
             return "The current Codex account was saved."

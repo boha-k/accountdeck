@@ -2037,13 +2037,18 @@ class Moves:
 
     def _use(self):
         """Gives a sign-in that was just borrowed to its app, with the ordinary switch. Asked for once: when that fails,
-        the account stays here, and its owner sees why."""
+        the account stays here, and its owner sees why. Where the borrow's own notice tells it (`took_one`,
+        `moved_here`), that switch is quiet, so the borrow shows one notice, not two; and the notice comes also where
+        the pass that sees the switch done comes after GO_IN_WITHIN. A swap's switch says itself: `swapped` comes only
+        once the old account is back."""
         for key, wish in list(self._to_use.items()):
             row = self.rows.account(key)
-            if row is None or is_frozen(row) or self._now() > wish["until"]:
+            if row is None or is_frozen(row) or (self._now() > wish["until"] and not (
+                    wish["asked"] and self.engine.active_identity.get(row["provider"]) == row["identity"])):
                 del self._to_use[key]
                 continue
-            if not wish["asked"] and self._go_in(row, "manual" if wish["who"] == "owner" else "link"):
+            if not wish["asked"] and self._go_in(row, "manual" if wish["who"] == "owner" else "link",
+                                                 quiet=wish["who"] != "swap"):
                 wish["asked"] = True
             if self.engine.active_identity.get(row["provider"]) == row["identity"]:
                 del self._to_use[key]
@@ -2099,8 +2104,10 @@ class Moves:
         if live in away and _fingerprint(CODEX, self._record(row["id"])) not in (None, live):
             self._go_in(row, "link")
 
-    def _go_in(self, row, kind):
-        """Submits the switch to this account. False when it has to be tried again: something else runs."""
+    def _go_in(self, row, kind, *, quiet=False):
+        """Submits the switch to this account. False when it has to be tried again: something else runs. A `quiet` one
+        that works raises no `switch_result` of its own (the engine's `quiet`): the caller tells it. Not a Codex switch
+        that waits for sessions to close: it may end long after its caller stopped waiting, so it says itself."""
         engine, provider = self.engine, row["provider"]
         if engine.runner.busy:
             if engine.runner.yields() and provider == CLAUDE:       # it only waits for sessions to end: it makes way
@@ -2110,13 +2117,16 @@ class Moves:
             return False
         try:
             if provider == CLAUDE:
-                engine.submit(CLISwitch(engine, row["id"], kind=kind, reason=f"{row['label']} is on this Mac now."))
+                op = CLISwitch(engine, row["id"], kind=kind, reason=f"{row['label']} is on this Mac now.")
+                op.quiet = quiet
+                engine.submit(op)
                 if engine.inline:
                     engine.runner.wait(30)
             else:
                 plan = switch_codex.dispatch(engine, "switch-plan", {"id": row["id"]})["plan"]
                 consent = "now" if plan["idle"] else "idle"
-                switch_codex.dispatch(engine, "switch", {"id": row["id"], "plan_id": plan["plan_id"], "consent": consent})
+                switch_codex.dispatch(engine, "switch", {"id": row["id"], "plan_id": plan["plan_id"],
+                                                         "consent": consent}, quiet=quiet and consent == "now")
                 if engine.inline and consent == "now":
                     engine.runner.wait(30)
         except DeckError as exc:
