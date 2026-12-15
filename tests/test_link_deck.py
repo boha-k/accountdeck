@@ -1453,6 +1453,24 @@ class NoteTests(RigTestCase):
         main.engine.store.update(main.account(CODEX)["id"], credential_state="reauth_required")
         self.assertEqual((main.link.refused(ref), main.link.dead(ref)), (False, True))
 
+    def test_a_goodbye_that_comes_again_does_nothing(self):
+        """REVIEW-SECURITY-2 V9, §0A A34 point 6: the last ctl of the Laptop's Unlink is taken once (`info.goodbye`, then
+        Moves.left). The same note, played again from the carrier, is dropped as an old one: Moves.left doesn't run
+        again, and `info.goodbye` stays as it was."""
+        rig, main, laptop = self.linked()
+        laptop.link.unlinked = True
+        laptop.link.send_soon()
+        laptop.turn()
+        goodbye = [note for note in rig.notes if note.mac == "Laptop" and note.slot == "ctl"][-1]
+        with mock.patch.object(main.link.moves, "left") as left:
+            main.turn()
+            told = main.link.store.peer(laptop.id)["info"]["goodbye"]
+            main.link.store.update_peer(laptop.id, info={**main.link.store.peer(laptop.id)["info"], "goodbye": {}})
+            rig.replay(goodbye)
+            main.turn()
+        self.assertEqual((left.call_count, main.link.dropped[-1:]), (1, ["seq"]))
+        self.assertEqual((told.keys(), main.link.store.peer(laptop.id)["info"]["goodbye"]), ({"answers", "holdings"}, {}))
+
 
 class SleepTests(RigTestCase):
     """§0A A10 and A11 on the real service, with the clock that goes on while a Mac sleeps (Engine.real_uptime, which

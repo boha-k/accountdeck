@@ -2843,10 +2843,13 @@ class LinkService:
                 diagnostics.log_exception("link.shared_failed", exc)
 
     def _goodbye(self, peer, seq, note):
-        """The last ctl of a Mac that left (§6.8): `info.goodbye` in the transaction that accepts it, then Moves.left."""
+        """The last ctl of a Mac that left (§6.8): `info.goodbye` in the transaction that accepts it, then Moves.left.
+        One whose number was taken already, as when the carrier brings it again, is dropped as any old note: nothing of
+        it is done again (§0A A34 point 6)."""
         mac = peer["mac"]
         with self.store.transaction():
-            self.store.accept_seq(mac, "ctl", seq)
+            if not self.store.accept_seq(mac, "ctl", seq):
+                raise protocol.ProtocolError("an old note", code="seq")
             if peer["removed"] is None:
                 self.store.update_peer(mac, info={**self.store.peer(mac)["info"], "goodbye": {
                     name: note[name] for name in ("answers", "holdings")}})
