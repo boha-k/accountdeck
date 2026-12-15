@@ -261,6 +261,11 @@ def not_finished(mac, text, error):
     return f"{mac}’s request “{text}” didn’t finish: {error}"
 
 
+def asked_for_more(mac):
+    """The line after one Mac's AFAR_LINES lines of an hour: the rest of that hour isn't listed (§0A A34 point 2)."""
+    return f"{mac} asked for more. The rest isn’t listed."
+
+
 def idle_off(mac):
     """The second history line of a `switch` with `remember_idle` from afar (§4.9, §5.3)."""
     return f"{mac} turned off “Ask before switching when Claude is idle”."

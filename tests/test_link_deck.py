@@ -344,6 +344,51 @@ class RequestTests(RigTestCase):
         self.assertEqual([main.engine.store.update_alert(spelling, dismissed=True)          # also in the store itself
                           for spelling in ("al_0" + number, "al_" + arabic)], [False, False])
 
+    def test_one_mac_s_requests_cannot_push_the_other_lines_out_of_the_history(self):
+        """REVIEW-SECURITY-2 V2, §0A A34 point 2, the review's steps: the Laptop removes an account from afar, then sends
+        512 requests that find nothing to do (`dismiss` of a notice that isn't there), 32 in each ctl. None leaves a
+        line, so the removal's line stays among the newest the page shows. Requests that change something write at
+        most AFAR_LINES lines of one Mac in AFAR_HOUR, then one line that it asked for more, and none after it in that
+        hour; every one of them runs."""
+        rig, main, laptop, key = self.linked()
+        main.add("codex", "other@example.com")
+        there, label = protocol.short_ref("mac", main.id), main.account(CODEX)["label"]
+        planned, _error = self.ask(rig, laptop, lambda: laptop.engine.action("remove-plan", {"id": key, "mac": there}))
+        rig.may_lose(self.codex)
+        self.ask(rig, laptop, lambda: laptop.engine.action("remove", {"id": key, "mac": there,
+                                                                       "plan_id": planned["plan"]["plan_id"]}))
+        main.turn()
+
+        def shown():
+            return [event["message"] for event in main.engine.store.events(protocol.DECK_EVENTS)]
+        lines = shown()
+        self.assertIn(f"Laptop removed {label}.", lines)
+        numbers = iter(range(1, 1_000_000))
+
+        def asking(action, bodies):                 # one ctl of the Laptop's that asks for these
+            NoteTests.send(laptop, lambda note: {**note, "requests": [
+                {"id": f"{next(numbers):016x}", "action": action, "body": body} for body in bodies]})
+            NoteTests.take(main)
+        for _ in range(512 // protocol.LIST_MAX):
+            asking("dismiss", [{"notice": "gone"}] * protocol.LIST_MAX)
+        self.assertEqual(shown(), lines)
+        rig.pass_time(service_module.AFAR_HOUR)       # the removal's line is in an hour that is over
+        laptop.link.send_soon()
+        rig.run()
+        target, cap = main.account("other@example.com")["id"], service_module.AFAR_LINES
+        renames = [{"id": target, "label": f"Name {number}"} for number in range(cap + 10)]
+        for start in range(0, len(renames), protocol.LIST_MAX):
+            asking("rename", renames[start:start + protocol.LIST_MAX])
+        told = [event["message"] for event in main.engine.store.events(cap + 20) if event["message"].startswith("Laptop ")]
+        self.assertEqual((told[0], len([line for line in told if " renamed " in line])),
+                         (words.asked_for_more("Laptop"), cap))
+        self.assertEqual(main.account("other@example.com")["label"], f"Name {cap + 9}")      # each one ran
+        rig.pass_time(service_module.AFAR_HOUR)
+        laptop.link.send_soon()
+        rig.run()
+        asking("rename", [{"id": target, "label": "Again"}])
+        self.assertEqual(main.engine.store.events(1)[0]["message"], f"Laptop renamed Name {cap + 9} to Again.")
+
     def test_a_request_in_a_note_with_an_old_echo_waits_for_a_fresh_one(self):
         """§0A A10: neither run nor refused; the Main Mac sends a ctl at once, and the request comes again with it."""
         rig, main, laptop, key = self.linked()

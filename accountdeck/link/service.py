@@ -78,6 +78,9 @@ REMOVAL_WAIT = 600.0                # a removal from afar not done by then faile
 NOTHING_DONE = ("invalid", "not_found", "unsupported", "confirm_required", "needs_reconfirm", "stale_plan", "busy",
                 "read_only", "safety")
 UNTOLD = ("switch-plan", "reset-plan", "remove-plan", "history", "refresh", "verify")
+# One Linked Mac's requests write at most AFAR_LINES lines in AFAR_HOUR; the next says it asked for more, and the rest
+# of that hour isn't listed, so that one Mac can't push the other lines out of the history (§0A A34 point 2).
+AFAR_LINES, AFAR_HOUR = 60, 3600.0
 
 # ---- where an action runs (§5.3) ----
 # Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
@@ -207,6 +210,7 @@ class LinkService:
         self.requests = {}
         self.served, self.asked, self.results, self.lending, self.reads = {}, collections.deque(), {}, {}, {}
         self.removing = {}                  # the Main Mac: removals from afar until they are done, by account id
+        self._afar_lines = {}               # the Main Mac: (start, count) of each Linked Mac's lines in its hour
         self._act, self._act_wake = None, threading.Event()
         self._asked_shown = []              # `link.requests` as the last tick saw it: (ref, late) of each
         self._parts_failing = {}            # `tick`: each part that failed, and at how many ticks in a row
@@ -1490,6 +1494,13 @@ class LinkService:
         text = words.asking(name, label=label, provider=provider or body.get("provider"),
                             everything=body.get("id") is None)
         try:
+            idle = self._nothing_to_do(name, body)
+        except Exception as exc:                # it decides only whether a line is written
+            if safe_mode():
+                raise
+            diagnostics.log_exception("link.idle_check_failed", exc, action=name)
+            idle = False
+        try:
             if name == "link-borrow":
                 if body.get("provider") not in protocol.LINK_PROVIDERS:
                     raise DeckError("Choose Claude Code or Codex.", "invalid")
@@ -1515,17 +1526,73 @@ class LinkService:
             result = {"id": key, "ok": False, "error": words.failed_there(self.name()), "code": "internal"}
         if name not in UNTOLD and (result["ok"] or result.get("code") not in NOTHING_DONE):
             if not result["ok"]:
-                self.engine.store.event("link", words.not_finished(who, text, result["error"]))
+                self._line(mac, words.not_finished(who, text, result["error"]))
             elif name == "remove":              # told once it is done (`_removed`)
                 with self._lock:
-                    self.removing[body.get("id")] = who, label, provider, self._uptime()
+                    self.removing[body.get("id")] = mac, who, label, provider, self._uptime()
                 self._kick.set()
-            else:
-                self.engine.store.event("link", words.did(name, who, label=label, provider=provider,
-                                                          new=body.get("label"), excluded=body.get("excluded")))
+            elif not idle:                      # one that found nothing to do leaves no line (§0A A34 point 2)
+                self._line(mac, words.did(name, who, label=label, provider=provider, new=body.get("label"),
+                                          excluded=body.get("excluded")))
                 if name == "switch" and body.get("remember_idle") is True:
-                    self.engine.store.event("link", words.idle_off(who))
+                    self._line(mac, words.idle_off(who))
         self._answer(mac, result)
+
+    def _nothing_to_do(self, name, body):
+        """Whether request `name` from afar finds nothing to do here, as this Mac stands before it runs. It runs all the
+        same and is answered as before, but leaves no line (§0A A34 point 2). Any other request that is done changes
+        something."""
+        store = self.engine.store
+        if name in ("dismiss-alert", "snooze-alert"):
+            number = _alert_number(body.get("alert"))
+            return not any(_alert_number(alert["id"]) == number and not alert["dismissed"]
+                           for alert in store.alerts(include_dismissed=True, limit=1_000_000))
+        if name == "settings":
+            patch = body.get("patch")
+            try:
+                return isinstance(patch, dict) and all(self.engine.prefs.get(key) == value for key, value in patch.items())
+            except KeyError:                    # a name no setting has: the patch is refused as `invalid`
+                return False
+        if name == "rename":
+            return self._account_named(body.get("id"))[0] == body.get("label")
+        if name == "cli-exclude":
+            row = store.account(body["id"]) if isinstance(body.get("id"), str) else None
+            return row is not None and bool(row["flags"].get("excluded")) == (body.get("excluded") is True)
+        if name == "reorder":
+            ids = body.get("ids")
+            shown = [row["id"] for row in sorted(store.accounts(), key=lambda row: (row["sort_order"], row["created"]))]
+            return isinstance(ids, list) and bool(ids) and shown[:len(ids)] == ids
+        if name == "dismiss":                  # as Engine._do_dismiss reads them: None is every notice
+            wanted = body.get("notice")
+            with self.engine.lock:
+                return not any(wanted is None or one["id"] == wanted for one in self.engine.notices)
+        if name not in ("dismiss-report", "hide-stopped", "cancel"):
+            return False
+        state = self.engine.snapshot()
+        if name == "dismiss-report":
+            return state.get("report") is None
+        if name == "cancel":
+            pending = state.get("pending")
+            return not (isinstance(pending, dict) and pending.get("id") == body.get("op") and pending.get("cancellable"))
+        sessions = body.get("sessions") if isinstance(body.get("sessions"), list) else []
+        watch = ((state.get("providers") or {}).get("claude_cli") or {}).get("watch") or {}
+        return not any(row.get("session") in sessions and not row.get("hidden") for row in watch.get("stopped") or ())
+
+    def _line(self, mac, text):
+        """A line in this Mac's history for what Linked Mac `mac` asked. At most AFAR_LINES of its lines are written in
+        AFAR_HOUR; the next one says it asked for more, and the rest of that hour isn't listed (§0A A34 point 2).
+        Alerts and notices don't count here, and always come."""
+        now = self._uptime()
+        with self._lock:
+            start, count = self._afar_lines.get(mac, (now, 0))
+            if now - start >= AFAR_HOUR:
+                start, count = now, 0
+            self._afar_lines[mac] = start, count + 1
+        if count < AFAR_LINES:
+            self.engine.store.event("link", text)
+        elif count == AFAR_LINES:
+            peer = self.store.peer(mac)
+            self.engine.store.event("link", words.asked_for_more(peer["name"] if peer else words.ANOTHER_MAC))
 
     def _removed(self):
         """The Main Mac: a removal from afar that is done is told here (§5.3, §0A A18, A25 point 4): its history line,
@@ -1534,14 +1601,14 @@ class LinkService:
         now = self._uptime()
         with self._lock:
             watched = list(self.removing.items())
-        for key, (who, label, provider, at) in watched:
+        for key, (mac, who, label, provider, at) in watched:
             gone = self._account_named(key)[0] is None
             if not gone and now - at < REMOVAL_WAIT:
                 continue
             with self._lock:
                 self.removing.pop(key, None)
             if gone:
-                self.engine.store.event("link", words.did("remove", who, label=label))
+                self._line(mac, words.did("remove", who, label=label))
                 self.alert("removed_afar", provider=provider or "claude_cli", mac=who, label=label or words.AN_ACCOUNT)
 
     def _lent(self):
@@ -1558,8 +1625,7 @@ class LinkService:
                 known = self.store.move(move) or {}
                 label, _app = self._account_named(known.get("main_id") or "")
                 peer = self.store.peer(mac)
-                self.engine.store.event("link", words.did("link-borrow", peer["name"] if peer else words.ANOTHER_MAC,
-                                                          label=label))
+                self._line(mac, words.did("link-borrow", peer["name"] if peer else words.ANOTHER_MAC, label=label))
                 self._answer(mac, {"id": key, "ok": True, "body": {"move": protocol.short_ref("mv", move)}})
             else:
                 self._answer(mac, {"id": key, "ok": False, "error": said.get("refused") or words.failed_there(
