@@ -12,7 +12,7 @@ from unittest import mock
 
 from accountdeck import __version__, alerts, cli_accounts, cli_auto, contract
 from accountdeck.core import DeckError
-from accountdeck.link import carrier as carrier_module, deck, protocol, service as service_module, words
+from accountdeck.link import carrier as carrier_module, deck, merge, protocol, service as service_module, words
 from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
 from accountdeck.platform.credstore import SERVICE
@@ -65,6 +65,38 @@ class DeckTests(RigTestCase):
             self.assertIs(main.link.dead(mine), False, provider)
             main.engine.store.update(key, **change(main.engine.store.account(key)))
             self.assertIs(main.link.dead(mine), True, provider)
+
+    def test_a_usable_row_without_its_record_needs_a_sign_in_in_the_deck_and_in_holdings(self):
+        """P8-14's second line (REVIEW-END-CODE F1): a `v2` row whose vault record is missing has no sign-in behind it,
+        whatever its stored state says; Stop Linking leaves the rows that the link froze so. Such a row of the Main
+        Mac's own is dead, and the deck says it needs a sign-in, so a Linked Mac's merge plan puts nothing away for it
+        (rule 1, `merge._healthy`). On a Linked Mac its holdings say it needs a sign-in, and the Main Mac's deck then
+        says so of the account that Mac has. A row with its record says what it said."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        work, codex = main.add("claude_cli", WORK_EMAIL), main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        rig.may_lose(work, codex)               # the test takes their records away
+
+        def said():
+            main.engine.bump()
+            main.engine.snapshot()
+            made = {one["provider"]: one for one in deck.build_deck(main.engine, main.engine.raw, laptop.id)["accounts"]}
+            held, = main.link.said[laptop.id]
+            return [(main.link.dead(protocol.account_ref(*work.account)), made["claude_cli"]["health"],
+                     made["claude_cli"]["credential"]["state"], made["claude_cli"]["link"]["dead"],
+                     merge._healthy(made["claude_cli"], laptop.id)), (held["health"], made["codex"]["health"])]
+        before = said()
+        main.engine.vault.remove(main.account(work)["id"])
+        laptop.engine.vault.remove(laptop.account(codex)["id"])
+        laptop.link.send_soon()
+        laptop.turn()
+        main.turn()
+        self.assertEqual((main.engine.store.account(main.account(work)["id"])["credential_state"], before, said()), (
+            "fresh", [(False, "ok", "fresh", False, True), ("ok", "ok")],
+            [(True, "needs_signin", "reauth_required", True, False), ("needs_signin", "needs_signin")]))
 
     def test_a_deck_says_who_brought_each_account_and_whether_the_main_mac_asks_first(self):
         """§0A A18, A19 point 7: an account another Mac brought carries `link.brought` in each deck; it is lent only to

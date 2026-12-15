@@ -2247,7 +2247,8 @@ class LinkService:
 
     def dead(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says itself that its sign-in no longer works (§5.1):
-        its own usable row (Claude Code: health `needs_signin`; Codex: credential `reauth_required`), or the `health` in
+        its own usable row (Claude Code: health `needs_signin`; Codex: credential `reauth_required`; either without its
+        vault record, `recordless`), or the `health` in
         the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count, nor anybody's but
         the one `speaker` names (§0A A35 point 6, A38 point 3)."""
         for row in self.engine.store.accounts():
@@ -2255,9 +2256,17 @@ class LinkService:
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
             if not is_frozen(row):
-                return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin"
+                return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin" or (
+                    self.recordless(row))
             return any(one["health"] == "needs_signin" for one in self._holdings_of(self.speaker(who), who))
         return False
+
+    def recordless(self, row):
+        """A usable row of this Mac (`v2`) whose vault record is missing: no sign-in is behind it, whatever its stored state
+        says, so it is dead here, in the deck and in this Mac's holdings (P8-14; REVIEW-END-CODE F1: Stop Linking leaves
+        such rows). A row of another kind keeps what it says: `v2-pending` is still being saved, `v1` and a frozen one
+        have no record of their own."""
+        return row["owner"] == "v2" and not self.engine.vault.path(row["id"]).exists()
 
     def speaker(self, who):
         """The Linked Mac whose word says whether account `who` (provider, identity), frozen here, is refused or dead, and
@@ -2698,9 +2707,17 @@ class LinkService:
                            deck_seq=deck_number if deck_number is not None else before[1] if before else 0,
                            results=self._results_for(mac) if peer["removed"] is None else [])
         else:
-            payload.update(holdings=moves.holdings(), unlinked=self.unlinked, readings=self._readings(),
+            payload.update(holdings=self._holdings(), unlinked=self.unlinked, readings=self._readings(),
                            needs=max(0, int(self.needs or 0)), review=self._review(), requests=self._open_requests())
         return payload
+
+    def _holdings(self):
+        """`Moves.holdings`, where a usable row of this Mac whose vault record is missing says it needs a sign-in,
+        whatever the row's stored state says (`recordless`, P8-14)."""
+        holdings = self.moves.holdings()
+        gone = {(row["provider"], row["identity"]) for row in self.engine.store.accounts() if self.recordless(row)}
+        return [{**one, "health": "needs_signin"} if (one["provider"], one["identity"]) in gone else one
+                for one in holdings]
 
     def _readings(self):
         """The newest reading of each account this Linked Mac holds, for the Main Mac's deck (§4.5): usage, credential

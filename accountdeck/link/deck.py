@@ -113,6 +113,8 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
                 one.update(usage=reading["usage"], error=reading["error"], checked=reading["at"],
                            credential={**one["credential"], **{key: value for key, value in (
                                reading["credential"] or {}).items() if key in ("state", "expires_at", "last_outcome")}})
+            if link.recordless(row):            # no sign-in behind it, whatever the row says (P8-14)
+                one.update(health="needs_signin", credential={**one["credential"], "state": "reauth_required"})
         accounts.append(bounded(one))
     if len(accounts) > protocol.ACCOUNTS_MAX:       # an honest sender never sends more (§0A A18): cut, and said
         diagnostics.log("link.deck_cut", lvl="warning", accounts=len(accounts), kept=protocol.ACCOUNTS_MAX)
