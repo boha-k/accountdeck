@@ -15,7 +15,7 @@ from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
 from accountdeck.link.moves import CLOSED_A_DAY, Moves, _Queue
-from accountdeck.link.service import AFAR_LINES
+from accountdeck.link.service import AFAR_LINES, LinkService
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers import codex
@@ -4594,6 +4594,42 @@ class GoodbyeTests(EpochTestCase):
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].turn(), then, on="Main"), 3)
 
 
+class LinkedAgainTests(EpochTestCase):
+    """P8-14 (reports/P8-scenarios.md): after Stop Linking, the same two Macs linked again. With the real LinkService,
+    whose tick runs the merge plan."""
+    service = LinkService
+
+    def test_a_row_the_end_leaves_without_a_record_asks_and_the_plan_gives_what_works(self):
+        """The Laptop borrowed Work and unlinked while a session used it, so it keeps Work, and the Main Mac's row
+        says `kept`; then Stop Linking. X3 makes that row `v2` without a record, and now its own state asks for a
+        sign-in, as no link row is left to say it. Before, it said what it said before the lend and asked nothing, and
+        once the two Macs were linked again the Laptop's plan said that the Main Mac had Work and put the Laptop's only
+        working sign-in of it away. Now the plan says that Work goes to the Main Mac: it stays in use on the Laptop
+        while the session lasts, and goes once it has ended."""
+        for provider, kind in (("claude_cli", "terminal"), ("codex", "codex")):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                session = laptop.session(kind)
+                UnlinkTests.unlink(rig, laptop)
+                self.assertEqual((main.link.store.peers(), self.link_of(main, work, provider)["status"]), ([], "kept"))
+                main.link.moves.stop()
+                StopTests.assertStopped(self, main)
+                row = main.account(work, provider)
+                self.assertEqual((row["owner"], row["credential_state"], (provider, work.identity) in main.asks()),
+                                 ("v2", "reauth_required", True))
+                rig.link(main, laptop)
+                for _ in range(3):
+                    self.settle(rig, main, laptop)
+                (row,) = laptop.engine.snapshot()["link"]["merge"]["rows"]
+                self.assertEqual((rig.where(work)["on"], rig.where(work)["put away"], row["text"]), (
+                    ["Laptop"], [], f"{row['label']} is only on this Mac. Its sign-in goes to Main when that session ends."))
+                session.end()
+                rig.live(protocol.OWN_SETTLE + 60)
+                self.settle(rig, main, laptop)
+                self.assertEqual((rig.where(work)["on"], rig.where(work)["put away"]), (["Main"], []))
+                rig.nothing_lost()
+
+
 class UnlinkTests(EpochTestCase):
     """§6.8 U1 to U6, on the Linked Mac: Unlink gives back what no session uses, keeps the rest as this Mac's own, waits
     for every move, brings back what lay put away where nothing works, says its last word and leaves the link."""
@@ -5047,6 +5083,35 @@ class StopTests(EpochTestCase):
         self.assertEqual((main.link.store.role(), main.link.store.meta("status")), ("main", "active"))
         rig.nothing_lost()
 
+    def test_a_row_frozen_any_way_asks_after_the_end(self):
+        """§0A A40 point 1 (REVIEW-END-CODE F1, P8-14's family): however the link froze the row (the Laptop kept Work
+        at Unlink, Remove This Mac while it held Work, Forget This Move of a lend nobody took), Stop Linking leaves it
+        `v2` without a record, and it asks for a sign-in by its own state."""
+        for provider, kind in (("claude_cli", "terminal"), ("codex", "codex")):
+            for how in ("kept", "removed", "forgotten"):
+                with self.subTest(provider=provider, how=how):
+                    if how == "forgotten":
+                        rig, main, laptop, work, move = ForgetTests.unanswered(self, provider)
+                        rig.pass_time(protocol.FORGET_AFTER)
+                        rig.may_lose(work)
+                        ForgetTests.forget(main, move)
+                        rig.partition(main, laptop, on=False)
+                        UnlinkTests.unlink(rig, laptop)
+                    else:
+                        rig, main, laptop, work = self.lent(provider)
+                        if how == "kept":
+                            laptop.session(kind)
+                            UnlinkTests.unlink(rig, laptop)
+                        else:
+                            main.link.moves.remove(laptop.id)
+                            self.settle(rig, main, laptop)
+                    self.assertEqual(main.link.store.peers(), [])
+                    main.link.moves.stop()
+                    self.assertStopped(main)
+                    row = main.account(work, provider)
+                    self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists(), row["credential_state"],
+                                      (provider, work.identity) in main.asks()), ("v2", False, "reauth_required", True))
+
     def test_after_the_relay_deleted_the_link_every_mac_is_removed(self):
         """X1 after `gone`: the Laptop can't be told any more. It is removed here as M2 removes one, so Work, which it
         holds, asks for a sign-in here and stays there; Lambda, which it brought and nobody accepted, goes on waiting
@@ -5067,7 +5132,8 @@ class StopTests(EpochTestCase):
         main.link.moves.stop()
         self.assertStopped(main)
         row = main.engine.store.find("claude_cli", work.identity)
-        self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists()), ("v2", False))
+        self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists(), ("claude_cli", work.identity) in (
+            main.asks())), ("v2", False, True))
         self.assertIsNone(main.engine.store.find("claude_cli", lam.identity)["flags"]["brought"]["accepted"])
         self.assertEqual((rig.where(work)["on"], rig.where(lam)["on"]), (["Laptop"], ["Main"]))
         rig.nothing_lost(work)

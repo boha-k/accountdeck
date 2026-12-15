@@ -195,6 +195,14 @@ def _waits(row):
     return isinstance(mark, dict) and not mark.get("accepted")
 
 
+def _asking(row):
+    """The fields of a row without its record that asks for a new sign-in, as Engine._follow_record writes them for a
+    record that is gone."""
+    from ..engine import LOST_LOGIN             # here, not at the top: the engine imports the link
+    flags = {**row["flags"], "restorable": False, **({"health": "needs_signin"} if row["provider"] == CLAUDE else {})}
+    return {"flags": flags, "credential_state": "reauth_required", "error": LOST_LOGIN, "error_code": "reauth_required"}
+
+
 def _number(value):
     """A time or a count as JSON brings it: a number, and not True or False."""
     return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -4473,7 +4481,8 @@ class Moves:
 
     def end_rows(self, *, copied: bool = False) -> None:
         """The account rows as the end of this link leaves them: on the Main Mac each row the link froze becomes "v2"
-        without a record (X3); on a Linked Mac each frozen row with a link row and no record goes (U6,
+        without a record (X3), and one that has none asks for a sign-in by its own state, as no link row is left to say
+        it (P8-14); on a Linked Mac each frozen row with a link row and no record goes (U6,
         LinkStore.remove_account). Joins the caller's transaction and needs the link's tables as they were:
         Pairing._start_link calls it just before LinkStore.forget_link(), when a new link replaces one whose keys were
         lost (§6.11). It must do no I/O but the database's: whether a record is there it only looks up.
@@ -4489,7 +4498,10 @@ class Moves:
             if row is None or row["owner"] != "moved":
                 continue
             if self.store.role() == "main" and not copied:
-                self.store.update_account(row["id"], owner="v2")       # X3: it asks for a sign-in
+                fields = {"owner": "v2"}
+                if not self.vault.path(row["id"]).exists():
+                    fields.update(_asking(row))         # X3: it asks for a sign-in, whatever it said before the link
+                self.store.update_account(row["id"], **fields)
             elif not came_along(row) and not self.vault.path(row["id"]).exists():
                 self.store.remove_account(row["id"])
                 gone.append(row["id"])
