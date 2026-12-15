@@ -346,6 +346,11 @@ class LinkClient(MoveClient):
                 text = text.replace(secret, "…")
         return LinkRefused(text, body.get("code") if isinstance(body.get("code"), str) else None)
 
+    def emails(self):
+        """Each account's e-mail by its id, as the state has it: None where its provider gave none."""
+        state = self.request("/api/state")
+        return {a["id"]: a.get("email") for a in state.get("accounts") or () if isinstance(a, dict) and "id" in a}
+
     def link(self):
         """(the state's link block, each account's label by its id)."""
         state = self.request("/api/state")
@@ -411,6 +416,17 @@ def _say_each(rows, one, many, **words):
     if not labels:
         return []
     return [one.format(label=labels[0], **words) if len(labels) == 1 else many.format(names=_names(labels), **words)]
+
+
+def _whose(rows, emails):
+    """Accounts another Mac added ({account}), by the e-mail their provider gave (EMAILS, by account id), never by a
+    label, which that Mac chose; those not named yet are counted. The window's `whose` (SPEC §0A A21)."""
+    known = [email for row in rows if (email := row.get("email") or emails.get(row["account"]))]
+    rest = len(rows) - len(known)
+    if rest:
+        known.append(("one more account" if rest == 1 else f"{rest} more accounts") if known else
+                     ("an account" if rest == 1 else f"{rest} accounts"))
+    return _names(known)
 
 
 def _lost(mac, rows):
@@ -547,6 +563,16 @@ def _link_remove(client, args):
                        "if {mac} has it, it keeps working there.", "{names} come back to this Mac. This Mac has no "
                        "record of lending them to {mac}; if {mac} has them, they keep working there.", mac=name)
     lines += _lost(name, [*plan["holds"], *moving, *plan["lately"], *plan["back"]])
+    # Last, as in the window: what that Mac added. What you haven't accepted goes with it, what you accepted stays (SPEC
+    # §0A A18 point 1 g), each by its e-mail.
+    if brought := plan.get("brought") or []:
+        emails = client.emails()
+        go = [row for row in brought if row.get("accepted") is not True]
+        stay = [row for row in brought if row.get("accepted") is True]
+        if go:
+            lines.append(f"What {name} added and you haven’t accepted goes with it: {_whose(go, emails)}.")
+        if stay:
+            lines.append(f"What {name} added and you accepted stays here: {_whose(stay, emails)}.")
     print("\n".join(lines), flush=True)
     if not _yes(f"Remove {name}?"):
         return _not_done()
@@ -560,6 +586,13 @@ def _link_stop(client, args):
     _main_only(link)
     plan = client.action("link-stop-plan")["plan"]
     me, names = link["this_mac"]["name"], {mac["ref"]: mac["name"] for mac in link["macs"]}
+    # After what each Mac holds, as in the window: what was on its way to a Linked Mac, and what another Mac added that
+    # goes on waiting here (SPEC §0A A21 point 3), by its e-mail.
+    moving = [f"{move['label']} was on its way to {names.get(move['to'], 'a Linked Mac')}. Here it will show Sign In "
+              "Again." for move in link["moves"] if move["ref"] in plan["moves"] and move["kind"] == "lend"]
+    waits = plan.get("waiting") or []
+    waiting = [f"What another Mac added and you haven’t accepted goes on waiting here: "
+               f"{_whose(waits, client.emails())}."] if waits else []
     if plan["macs"]:            # Linked Macs are left only when the relay has deleted the link
         lines = [f"The relay has deleted this link. {me} works on its own again, and every account it has stays here."]
         left = [names.get(entry["mac"], "a Linked Mac") for entry in plan["macs"]]
@@ -568,13 +601,15 @@ def _link_stop(client, args):
                                "Sign In Again.", "{names} are on {mac} and can’t come back by themselves. Here they "
                                "will show Sign In Again.", mac=mac)
             lines += _lost(mac, entry["holds"])
+        lines += moving + waiting
         lines.append(f"The relay can’t tell {left[0]}. Choose Unlink there, then Unlink Anyway." if len(left) == 1 else
                      f"The relay can’t tell {_names(left)}. On each of them, choose Unlink, then Unlink Anyway.")
     else:       # what becomes of the link at its carrier, no further than the app can know it (SPEC §0A A41 point 4)
         folder = link["setup"]["carrier"] == "folder"
         there = ("The link’s files stay in the shared folder. You can delete them." if folder
                  else "The link is deleted from the relay if it can be reached.")
-        lines = [f"No Linked Mac is left. {me} works on its own again. Every account stays here. {there}"]
+        lines = [f"No Linked Mac is left. {me} works on its own again. Every account stays here. {there}", *moving,
+                 *waiting]
     print("\n".join(lines), flush=True)
     if not _yes("Stop linking?"):
         return _not_done()

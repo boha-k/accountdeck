@@ -29,10 +29,15 @@ CODEX_LOST = ("If MacBook Pro is lost, ChatGPT can’t end just that sign-in. Lo
 
 class Planned:
     """A stand-in for the service behind a plan's sheet: this Mac is Mac Studio, the Main Mac, with MacBook Pro linked
-    over CARRIER, and MOVES under way. Each `*-plan` action answers PLAN; `sent` lists the actions asked for."""
+    over CARRIER, MOVES under way, and the accounts' EMAILS by id. Each `*-plan` action answers PLAN; `sent` lists the
+    actions asked for."""
 
-    def __init__(self, carrier, plan, moves=()):
+    def __init__(self, carrier, plan, moves=(), emails=None):
         self.carrier, self.plan, self.moves, self.sent = carrier, plan, list(moves), []
+        self.known = dict(emails or {})
+
+    def emails(self):
+        return dict(self.known)
 
     def link(self):
         return {"role": "main", "this_mac": {"name": "Mac Studio"}, "moves": self.moves,
@@ -343,6 +348,60 @@ class PlanTests(LinkCommandCase):
         self.assertEqual(self.said(run._link_remove, moving, argv)[1:3], [
             "Delta was on its way to MacBook Pro. Here it will show Sign In Again.",
             "In the last 30 days MacBook Pro also had Gamma."])
+
+    def test_remove_and_stop_say_what_another_mac_added_as_the_window_does(self):
+        """What the window says before you confirm, the terminal says too (the lead, on my question after `a04c4e4`):
+        Remove what becomes of the accounts that Mac added (`addedGo`, `addedStay`), Stop what goes on waiting
+        (`addedWait`) and what was on its way, in the window's words and order. An account another Mac added is named
+        by its e-mail, never its label, and counted where its provider gave none (SPEC §0A A18 point 1 g, A21)."""
+        argv = ["--link-remove", "MacBook Pro"]
+        added = [{"account": "a1", "label": "Mine", "provider": "claude_cli", "accepted": False},
+                 {"account": "a2", "label": "Work", "provider": "codex", "accepted": True},
+                 {"account": "a3", "label": "Spare", "provider": "codex", "accepted": False}]
+        emails = {"a1": "new@example.com", "a2": "kept@example.com"}         # a3's provider gave none yet
+        beta = {"account": "beta", "label": "Beta", "provider": "claude_cli"}
+        plan = {"plan_id": "rp_1", "holds": [beta], "back": [], "lately": [], "moves": [], "brought": added}
+        self.assertEqual(self.said(run._link_remove, Planned("relay", plan, emails=emails), argv), [
+            "MacBook Pro will no longer show or change this deck.",
+            "Beta is on MacBook Pro now and can’t come back by itself. Here it will show Sign In Again.",
+            "If MacBook Pro is lost, also end that session in your Claude account settings.",
+            "What MacBook Pro added and you haven’t accepted goes with it: new@example.com and one more account.",
+            "What MacBook Pro added and you accepted stays here: kept@example.com."])
+        unnamed = {**plan, "holds": [], "brought": [added[2], {**added[2], "account": "a4"}]}
+        self.assertEqual(self.said(run._link_remove, Planned("relay", unnamed), argv)[1:], [
+            "What MacBook Pro added and you haven’t accepted goes with it: 2 accounts."])
+        waiting = [{**added[0], "mac": "mac_2"}, {**added[2], "mac": None}]
+        stop = {"plan_id": "sp_1", "macs": [], "moves": [], "waiting": waiting}
+        self.assertEqual(self.said(run._link_stop, Planned("folder", stop, emails=emails), ["--link-stop"]), [
+            ("No Linked Mac is left. Mac Studio works on its own again. Every account stays here. The link’s files "
+             "stay in the shared folder. You can delete them."),
+            ("What another Mac added and you haven’t accepted goes on waiting here: new@example.com and one more "
+             "account.")])
+        delta = {"ref": "mv_1", "kind": "lend", "label": "Delta", "provider": "claude_cli", "to": "mac_2"}
+        on_its_way = Planned("relay", {**stop, "moves": ["mv_1"], "waiting": []}, moves=[delta])
+        self.assertEqual(self.said(run._link_stop, on_its_way, ["--link-stop"]), [
+            ("No Linked Mac is left. Mac Studio works on its own again. Every account stays here. The link is deleted "
+             "from the relay if it can be reached."),
+            "Delta was on its way to MacBook Pro. Here it will show Sign In Again."])
+        # After the relay deleted the link: what each Mac holds, what was on its way, what waits, then what to do there.
+        gone ={**stop, "macs": [{"mac": "mac_2", "holds": [beta]}], "moves": ["mv_1"], "waiting": waiting[:1]}
+        client = Planned("relay", gone, moves=[delta], emails=emails)
+        self.assertEqual(self.said(run._link_stop, client, ["--link-stop"]), [
+            "The relay has deleted this link. Mac Studio works on its own again, and every account it has stays here.",
+            "Beta is on MacBook Pro and can’t come back by itself. Here it will show Sign In Again.",
+            "If MacBook Pro is lost, also end that session in your Claude account settings.",
+            "Delta was on its way to MacBook Pro. Here it will show Sign In Again.",
+            "What another Mac added and you haven’t accepted goes on waiting here: new@example.com.",
+            "The relay can’t tell MacBook Pro. Choose Unlink there, then Unlink Anyway."])
+        # The window's words, so the two can't drift apart unnoticed.
+        page = (Path(run.__file__).parent / "accountdeck" / "web" / "js" / "copy.js").read_text(encoding="utf-8")
+        for words in ("What {mac} added and you haven’t accepted goes with it: {names}.",
+                      "What {mac} added and you accepted stays here: {names}.",
+                      "What another Mac added and you haven’t accepted goes on waiting here: {names}.",
+                      "{label} was on its way to {mac}. Here it will show Sign In Again.",
+                      "oneMore: 'one more account', nMore: '{n} more accounts', nAccounts: '{n} accounts'",
+                      "someAccount: 'an account'"):
+            self.assertIn(words, page)
 
     def test_stop_is_refused_with_linked_macs_and_asks_once_the_relay_deleted_the_link(self):
         self.serve("link-main")
