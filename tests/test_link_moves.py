@@ -2006,6 +2006,35 @@ class LastCopyTests(TwoMacsTestCase):
         rig.nothing_lost(work)
 
 
+class LeftRecordTests(TwoMacsTestCase):
+    def test_a_record_of_a_given_account_that_no_row_has_goes(self):
+        """§0A A34 point 7: once a give of an account was taken, a record of that account that no row has goes on the
+        Mac that gave it. The Laptop borrowed Work and has a second record of it that no row has, as a database put
+        back by hand leaves one (§0A A33 point 3); it gives Work back, and once the Main Mac took it that record goes.
+        The rig counts such a record as usable, so its check waits until then. One that a move is bringing to the
+        Laptop (`arriving`) stays."""
+        for provider, arriving in (("claude_cli", False), ("codex", False), ("claude_cli", True)):
+            with self.subTest(provider=provider, arriving=arriving):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                vault, check = laptop.engine.vault, rig.check
+                left = "f" * 32
+                vault.put(left, vault.get(laptop.engine.store.find(provider, work.identity)["id"]))
+                rig.check = lambda *args, **kwargs: None
+                with mock.patch.object(laptop.link.moves, "arriving", lambda _provider, _record: arriving):
+                    rig.give_back(work)
+                    rig.run()
+                    laptop.tick()
+                self.assertEqual((main.move_state(work), laptop.move_state(work), vault.path(left).exists()),
+                                 ("took", "took", arriving))
+                vault.remove(left)
+                rig.check = check
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+
 class LeftOverTests(DeliverTestCase):
     """§0A A26 point 1: no move of an account starts or is taken while a `link-out` of it that belongs to no open move
     is there; each pass deletes such leftovers of closed moves."""

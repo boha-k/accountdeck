@@ -1018,13 +1018,13 @@ class OwnRestoreTests(RestoreTestCase):
         """Question 9's walk (reports/P3-restore.md): the Laptop's database from before Solo, its own, put back by hand
         while its app was on Solo and its merge plan waited. The start saved that login under a new key, and Solo's
         first record stayed without a row. The owner confirmed, and the plan gave Solo to the Main Mac: the record left
-        behind is the login the Main Mac uses (Codex) or a used-up one (Claude Code). The rig counts a record without
-        a row as usable, so its check is off from there on: this is the leftover that A33 point 3 accepts for 2.4.
-        Then AccountDeck restores its own backup:
-        - "before the give": the backup's row of Solo has no record now. Without the line, `_readopt` removed that row
-          and gave the old record one, which step 1 then froze, deleting the record. Now the row stays, frozen.
-        - "after the end": the link ended, and the owner removed the frozen row of Solo, then the backup. Without the
-          line the old record got a usable row and kept it: no restore runs, the database isn't behind the item."""
+        behind was the login the Main Mac uses (Codex) or a used-up one (Claude Code), and it goes once the give was
+        taken (§0A A34 point 7, which ends the leftover that A33 point 3 accepted). The rig counts a record without a
+        row as usable, so its check is off from the put-back on. Then AccountDeck restores its own backup, and finds no
+        such record any more (`test_what_given_away_answers` keeps the line's answers):
+        - "before the give": the backup's row of Solo has no record now; the row stays, frozen.
+        - "after the end": the link ended, and the owner removed the frozen row of Solo, then the backup; no row of
+          Solo comes back: no restore runs, the database isn't behind the item."""
         for provider, case in ((provider, case) for provider in APPS for case in ("before the give", "after the end")):
             with self.subTest(provider=provider, case=case):
                 rig = self.rig(moves=Moves)
@@ -1052,7 +1052,7 @@ class OwnRestoreTests(RestoreTestCase):
                 rig.live(SETTLE + 90)
                 settle(rig)
                 left = self.saved(laptop, first)
-                self.assertEqual((laptop.engine.store.account(first), left is None), (None, False))
+                self.assertEqual((laptop.engine.store.account(first), left is None), (None, True))
                 if case == "after the end":
                     laptop.link.keyring.forget(laptop.link.store)
                     laptop.stop()

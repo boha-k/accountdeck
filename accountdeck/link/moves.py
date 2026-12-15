@@ -1240,7 +1240,8 @@ class Moves:
 
     def _drop_sent(self, move):
         """What a closed give leaves to delete, once the ledger item knows how it ended. After "took" that is also every
-        finished switch's record with a login of the account. A delivery that was made of a sign-in put away here takes
+        finished switch's record with a login of the account, and each record of the account that no row has
+        (`_drop_left`). A delivery that was made of a sign-in put away here takes
         that `link-retired` with it when it ended so (`_goes_with`); a Claude Code one whose delivery was forgotten
         stays (§0A A16) with the mark `sent_to`, that Mac, as it may have taken and renewed it: it never comes back by
         itself (U4, §0A A40 point 4). A lend or return that wasn't taken keeps its sign-in (`_keep_out`); one that was
@@ -1264,9 +1265,25 @@ class Moves:
                 if move["identity"] in (codex.Codex.put_back(doc) if move["provider"] == CODEX else
                                         {before.get("accountUuid")}):
                     self.vault.remove("transaction-" + name)
+            self._drop_left(move["provider"], move["identity"])
         elif move["kind"] in ("lend", "return") and move["state"] != "forgotten":
             self._keep_out(move)
         self.vault.remove(OUT + move["id"])
+
+    def _drop_left(self, provider, identity):
+        """§0A A34 point 7: once a give of the account was taken, a record of it that no row has goes from this Mac.
+        It is left over from before (a database put back by hand while the app was on the account: §0A A33 point 3),
+        and the Mac that took the account has a working sign-in of it. Meanwhile `restore.given_away` keeps
+        AccountDeck's own restore from making an account of it. Not the very sign-in that a move is bringing here
+        (`arriving`): R5 writes its record before its row. One that can't be read is left alone: nobody can tell whose
+        it is."""
+        from ..engine import _record_account   # here, not at the top: the engine imports the link
+        for key in sorted(self.vault.account_keys() - {row["id"] for row in self.rows.accounts()}):
+            record = self._record(key)
+            account = _record_account(record) if isinstance(record, dict) else None
+            if account is not None and account[:2] == (provider, identity) and not self.arriving(provider, record):
+                self.vault.remove(key)
+                diagnostics.log("link.left_dropped", provider=provider, acct=diagnostics.account_ref(key))
 
     def _keep_out(self, move):
         """§0A A27 point 1: the `link-out` of a lend or return that wasn't taken goes only once its sign-in is back in
