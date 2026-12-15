@@ -3,13 +3,15 @@ tests/link_rig.py. The rig's check runs after every note and every tick, and eac
 fault of the TokenAuthority: no sign-in usable on two Macs, none used once a newer one exists, and none lost that §6.13
 doesn't allow."""
 from tests.link_rig import RigTestCase, crash_everywhere, sweep_stride    # first: it turns safe mode on
-from tests.link_rig import VAULT_SUFFIX, cli_profile
+from tests.link_rig import PACE, VAULT_SUFFIX, cli_profile
 
+import errno
 import itertools
 from pathlib import Path
 import json
 import os
 import re
+import threading
 import time
 import unittest
 from unittest import mock
@@ -55,6 +57,30 @@ def ask(mac, name, body):
     so, so it answers at once that it is queued, and the notes still have to travel (`settle`)."""
     with mock.patch.object(protocol, "ACTION_WAIT", 0.0):
         return mac.engine.action(name, body)
+
+
+def from_afar(rig, mac, call):
+    """The page of Linked Mac `mac` calls `call`, which waits for the Main Mac's answer as the HTTP handler does, while
+    the Macs take turns: (its answer, its DeckError). As `RequestTests.ask` in tests/test_link_deck.py."""
+    out = {}
+
+    def page():
+        try:
+            out["answer"] = call()
+        except DeckError as error:
+            out["error"] = error
+        except Exception as error:          # the test fails with it, not with a thread's print
+            out["broke"] = error
+    thread = threading.Thread(target=page, daemon=True)
+    thread.start()
+    until = time.monotonic() + 5
+    while not mac.link.requests and thread.is_alive() and time.monotonic() < until:
+        time.sleep(0.005)
+    rig.run()
+    thread.join(10)
+    if "broke" in out:
+        raise out["broke"]
+    return out.get("answer"), out.get("error")
 
 
 def state_id(mac, who):
@@ -1188,6 +1214,39 @@ class S21Tests(ScenarioTestCase):
                 rig.nothing_lost()
 
 
+class S22Tests(ScenarioTestCase):
+    """S22 (§0A A12, A38): a Linked Mac names accounts `held` that it doesn't hold (forged, as in W2Tests), and the
+    owner removes it on the Main Mac. Its parts were probed (reports/P8-scenarios.md, S22); one of them costs a sign-in,
+    a limit of 2.4 (§0A A47)."""
+
+    @unittest.expectedFailure
+    def test_s22_a_sign_in_made_while_a_claim_stood_p8_19_a47(self):
+        """P8-19, ruled as §0A A47: a limit of 2.4, nothing is built (it takes a forged claim, and costs one Sign In
+        Again). Codex. The Laptop names Work `held` at an epoch above the Main Mac's, and the Main Mac puts its own
+        sign-in of Work away. The owner signs in to Work again on the Main Mac: the claim stands, so that sign-in is put
+        away too. Then the owner removes the Laptop (M1, M2): what was put away for the claim is deleted (§0A A12 point
+        4), and the owner's new sign-in stays put away. T7 brings Codex back only on `dead`, and with the Laptop gone
+        Work is nobody's, not dead: Work asks for a sign-in. Claude Code loses nothing in the same run."""
+        rig, main, laptop, work = self.two_macs("codex")
+        epoch = next((link["epoch"] for link in main.tables().linked if link["identity"] == work.identity), 0)
+        forged = {"provider": "codex", "identity": work.identity, "main_id": None, "epoch": epoch + 1, "status": "held",
+                  "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        real = laptop.link.moves.holdings
+        with mock.patch.object(laptop.link.moves, "holdings", lambda: [*real(), forged]):
+            settle(rig)
+            rig.live(SETTLE, step=60)
+            again = main.sign_in(WORK, provider="codex")
+            settle(rig)
+            self.assertEqual([one.partition(":")[0] for one in rig.where(again)["put away"]], ["Main"])
+            rig.may_lose(work)
+            ref = protocol.short_ref("mac", laptop.id)
+            plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+            main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+        settle(rig)
+        rig.live(86400, step=3600)
+        rig.nothing_lost()
+
+
 class S23Tests(ScenarioTestCase):
     """S23: a receiver that can't decide for two hours; a Main Mac back after a night with a delivery waiting for it."""
 
@@ -1455,6 +1514,73 @@ class S27Tests(ScenarioTestCase):
                 self.assertEqual(away, ["Laptop"] if provider == "codex" else [])
 
 
+class S28Tests(ScenarioTestCase):
+    """S28 (§0A A18): a Linked Mac in the wrong hands. All of it was probed on two Macs (reports/P8-scenarios.md, S28):
+    17 accounts brought, a Codex one with a made-up end, a switch to one, a removal, a rename to the Main Mac's name,
+    the shared alerts off, the five alerts dismissed, four silent days while it holds Work, a note too long, then
+    Remove This Mac. Here: the part that no other test plays and that could lose a sign-in, and P8-20."""
+
+    def test_s28_remove_this_mac_keeps_what_the_owner_accepted(self):
+        """§0A A18 point 1 g: the Laptop brought Lambda and Mu, and the owner accepted Lambda at the Main Mac. Remove
+        This Mac's plan names both, and which was accepted; Mu goes with the Laptop, Lambda stays and works on the Main
+        Mac. No other test has an accepted one at the removal (test_link_moves has one that nobody accepted): a change
+        that took it too would lose the owner's sign-in."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                lam = S4Tests.signed_in(self, laptop, "lambda@example.test", provider)
+                mu = S4Tests.signed_in(self, laptop, "mu@example.test", provider)
+                settle(rig)
+                rows = {who: main.engine.store.find(provider, who.identity) for who in (lam, mu)}
+                main.engine.action("link-accept", {"provider": provider, "ids": [rows[lam]["id"]]})
+                ref = protocol.short_ref("mac", laptop.id)
+                plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+                self.assertEqual(sorted((one["account"], one["accepted"]) for one in plan["brought"]),
+                                 sorted([(rows[lam]["id"], True), (rows[mu]["id"], False)]))
+                rig.may_lose(mu)
+                main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertIsNone(main.engine.store.find(provider, mu.identity))
+                self.assertEqual((rig.where(lam)["on"], rig.where(work)["on"]), (["Main"], ["Main"]))
+                rig.nothing_lost(mu)
+
+    def removed_from_afar(self, *, alerts_off):
+        """The Laptop turns the shared alerts off (a `settings` request, which a Linked Mac may send), or not, then
+        removes Work from afar with the plan it was shown (§0A A5): what the Main Mac's alerts say a day later."""
+        rig, main, laptop, work = self.two_macs()
+        there = protocol.short_ref("mac", main.id)
+        if alerts_off:
+            self.assertEqual(from_afar(rig, laptop, lambda: laptop.engine.update_settings({"alerts_enabled": False})),
+                             ({}, None))
+            self.assertFalse(main.engine.prefs.get("alerts_enabled"))
+        key = main.engine.store.find("claude_cli", work.identity)["id"]
+        planned, error = from_afar(rig, laptop, lambda: laptop.engine.action("remove-plan", {"id": key, "mac": there}))
+        self.assertIsNone(error)
+        rig.may_lose(work)
+        _answer, error = from_afar(rig, laptop, lambda: laptop.engine.action(
+            "remove", {"id": key, "mac": there, "plan_id": planned["plan"]["plan_id"]}))
+        self.assertIsNone(error)
+        settle(rig)
+        self.assertIsNone(main.engine.store.find("claude_cli", work.identity))
+        rig.live(86400, step=3600)
+        rig.nothing_lost(work)
+        return [(one["window"], one["title"]) for one in main.engine.store.alerts(include_dismissed=True)
+                if one["kind"] == "link"]
+
+    def test_s28_a_removal_from_afar_is_told_at_the_main_mac(self):
+        """§0A A18 point 4: "Laptop removed work", the alert `removed_afar` (and the history line, as before)."""
+        self.assertEqual(self.removed_from_afar(alerts_off=False), [("removed_afar", "Laptop removed work")])
+
+    def test_s28_a_removal_from_afar_is_told_with_the_alerts_off_p8_20(self):
+        """P8-20 (the engine's alerts, of the second kind): the same once the Laptop has turned the shared alerts off.
+        §0A A18 point 4 a: the Main Mac shows what another Mac did whatever `alerts_enabled` says, and never drops it.
+        It failed until `c02a367`: `AlertEngine.afar` raised it, and `Engine._evaluate_alerts` stored what was raised
+        only while `alerts_enabled` was on, so the alert was gone and the latches no longer kept it (in the probe the
+        same befell `added` and `mac_quiet`)."""
+        self.assertEqual(self.removed_from_afar(alerts_off=True), [("removed_afar", "Laptop removed work")])
+
+
 class S26Tests(ScenarioTestCase):
     """S26 (N52, §0A A18 point 3 c): a Codex login found dead is replaced by any other, also when its access token ends
     later than the new one's, by a delivery and by T7; "took" only once the vault has the new one, and the dead one is
@@ -1600,6 +1726,146 @@ class S32Tests(ScenarioTestCase):
         self.assertEqual((self.in_use(rig, main), rig.where(work)["on"]), (work, ["Main"]))
         self.assertEqual([one.partition(":")[0] for one in rig.where(new)["put away"]], ["Main"])
         rig.nothing_lost(work, new)
+
+
+class S20Tests(ScenarioTestCase):
+    """S20 (§6.11; §0A A12, A13) with the real service, beside tests/test_link_copied.py: the parts that file doesn't
+    play were probed (reports/P8-scenarios.md, S20); one of them lost a sign-in until `2ebe167`."""
+
+    def test_s20_the_first_folder_back_after_a_join_p8_18_a46(self):
+        """P8-18, fixed in `2ebe167` (§0A A46: the restore puts away what came with a copied Mac before its row goes
+        out of use). The Air is a copy of the Laptop, which has Work from the Main Mac, and a session on the Air renewed
+        Work before AccountDeck started there (N41): the copy has the only login of Work that works. AccountDeck starts
+        on the Air and signs both apps out (F1 to F4); the Air joins the link, and what came with it is put away (J1 to
+        J3). Then its folder of that first day is put back, and AccountDeck starts on it. The restore finds Work's row
+        frozen with the mark, and the item says another Mac has it ("away"). Until `2ebe167` it deleted the row's record
+        (`_put_rows_right`, `_out_of_use`, `_drop`) and put nothing away, so that login was lost."""
+        rig, main, laptop, work = self.two_macs()
+        lend_and_take(rig, laptop, work)
+        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        self.assertEqual(air.session().renew(), "saved")
+        air.start()
+        air.tick()
+        air.stop()
+        first = air.copy()
+        air.start()
+        air.tick()
+        rig.link(main, air)
+        rig.live(120)
+        self.assertEqual(laptop.session().renew(), "refused")    # the Laptop's login was used up by the copy's session
+        air.stop()
+        air.put_back(first, "data")
+        air.start()
+        settle(rig)
+        rig.live(600, step=60)
+        rig.nothing_lost()
+
+    def test_s20_a_copy_of_the_main_mac_joins_borrows_and_gives_back(self):
+        """§0A A49: a copy of the Main Mac, keychain and all, joins the Main Mac's link, borrows Work and gives it back.
+        Its own rows of the Main Mac's accounts have the deck's ids. At each step its state meets the contract and shows
+        those accounts as the Main Mac's, Work goes to it and back, and an hour later nothing is lost and nothing asks.
+        Before `ced1dd5` Claude Code's state broke the contract (`autoswitch.next_up`) and Codex's said "here" for the
+        Main Mac's accounts; no other test takes a copy of the Main Mac through a borrow and a give back."""
+        from accountdeck import contract
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                air = rig.mac("Air", copy_of=main.copy())
+                air.tick()
+                rig.link(main, air)
+                settle(rig)
+                rig.live(120)
+
+                def shown():
+                    state = air.engine.snapshot()
+                    self.assertEqual(contract.validate_state(state), [])
+                    return {one["email"]: one["place"] for one in state["accounts"] if one["email"] in (HOME, WORK)}
+
+                self.assertEqual((air.link.store.role(), shown()), ("linked", {HOME: "main", WORK: "main"}))
+                lend_and_take(rig, air, work)
+                self.assertEqual((rig.where(work)["on"], shown()), (["Air"], {HOME: "main", WORK: "here"}))
+                give_back(rig, air, work)
+                rig.live(SETTLE, step=60)
+                self.assertEqual((rig.where(work)["on"], shown()), (["Main"], {HOME: "main", WORK: "main"}))
+                rig.live(3600, step=300)
+                self.assertEqual([mac.asks() for mac in rig.macs], [set(), set(), set()])
+                rig.nothing_lost()
+
+
+class S35Tests(ScenarioTestCase):
+    """S35 (§6.5; §0A A28 point 1): N77's walk (REVIEW-ATTACK-2.md)."""
+
+    def test_s35_an_add_decided_anew_leaves_no_copy_for_t7(self):
+        """The Laptop has Work and is there, and the owner adds Work on the Main Mac: the Add is put away, and
+        AccountDeck crashes right before it deletes the Add's `link-out`. At the start that follows, the Main Mac's
+        database is put back from before the Add, so the Add goes on (§0A A23 point 1, A26 point 1); the Laptop stays
+        silent, and the Add is taken. Right then a deletion fails once (a full disk), and the Air borrows Work before
+        another pass comes. The Air is lost and the owner removes it; the owner signs in to Work again on the Main Mac,
+        and the provider ends that sign-in: T7. Nothing the Air still uses comes back here, and no used-up login: the
+        Add deleted its own put-away copy once its sign-in was saved (§0A A28 point 1), and the deletion that failed
+        was that one, so the take came again a pass later. Once the Laptop and the Air are back, nothing asks.
+
+        Why it is here: if the Main Mac's own Add kept that copy (`Moves._saved_add` from `_sign_in_again`), T7 would
+        bring it back here, usable on two Macs (Codex) or used up (Claude Code), and no other test notices: there the
+        next pass deletes the copy anyway, as the row has it (T7's last sentence), before any lend can come."""
+        def full_disk():
+            raise OSError(errno.ENOSPC, "No space left on device")
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig = self.rig()
+                main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+                main.add(provider, HOME, live=True)
+                work = main.add(provider, WORK)
+                rig.link(main, laptop, air)
+                settle(rig)
+                lend_and_take(rig, laptop, work)
+                main.stop()
+                before = main.copy()
+                main.start()
+                with main.crash(before="vault:link-out-* deleted"):
+                    main.sign_in(WORK, provider=provider)
+                    settle(rig)
+                again = rig.authority.sign_ins[-1]
+                self.assertEqual((rig.where(work)["on"], [place.partition(":")[0] for place in rig.where(again)[
+                    "put away"]]), (["Laptop"], ["Main"]))
+                laptop.stop()
+                main.put_back(before, "database")
+                main.start()
+                settle(rig)
+                add = main.tables().moves[-1]["id"]
+                self.assertEqual(main.link.store.move(add)["state"], "freezing")
+                failing = main.at(before="vault:link-retired-* deleted", do=full_disk)
+                for _ in range(int((protocol.OFFLINE_AFTER + 300) // PACE)):
+                    rig.live(PACE, step=PACE)
+                    if main.link.store.move(add)["state"] != "freezing":
+                        break
+                self.assertTrue(failing.fired)
+                self.assertEqual((main.link.store.move(add)["state"], rig.where(again)["on"],
+                                  rig.where(again)["put away"]), ("aborted", ["Main"], []))
+                rig.lend(again, air)
+                settle(rig)
+                self.assertEqual(rig.where(again)["on"], ["Air"])
+                air.stop()
+                mac = protocol.short_ref("mac", air.id)
+                plan = main.engine.action("link-remove-plan", {"mac": mac})["plan"]
+                main.engine.action("link-remove", {"mac": mac, "plan_id": plan["plan_id"]})
+                settle(rig)
+                rig.live(protocol.OFFLINE_AFTER + 60, step=300)
+                last = main.sign_in(WORK, provider=provider)
+                settle(rig)
+                self.assertEqual(rig.where(last)["on"], ["Main"])
+                ended(main, last)
+                settle(rig)
+                rig.live(600, step=60)
+                self.assertEqual((rig.where(again)["on"], rig.where(again)["put away"]), (["Air"], []))
+                self.assertIn((provider, work.identity), main.asks())
+                laptop.start()
+                air.start()
+                settle(rig)
+                rig.live(protocol.OFFLINE_AFTER + 60, step=300)
+                self.assertEqual((rig.where(work)["on"], rig.where(again)["on"]), (["Laptop"], ["Air"]))
+                self.assertEqual([mac.asks() for mac in rig.macs], [set(), set(), set()])
+                rig.nothing_lost()
 
 
 class S36Tests(ScenarioTestCase):
@@ -2852,6 +3118,41 @@ class S5Tests(ScenarioTestCase):
                 self.assertEqual(main.link.store.peers(), [])
                 rig.nothing_lost()
 
+    def test_s5_unlink_anyway_after_a_delivery_whose_answer_was_lost(self):
+        """§0A A16: the Main Mac's own Work dies, T6 sends the Laptop's put-away sign-in, and the Main Mac takes it and
+        uses it; its "took" doesn't arrive (the Macs are cut apart, as in N60). Unlink on the Laptop waits for it, and
+        after UNLINK_WAIT the owner chooses Unlink Anyway: the delivery is forgotten, and for Codex it takes the
+        put-away sign-in along, as the Main Mac may have that very one. Once the cut is lifted the sign-in is on the
+        Main Mac alone, the Laptop on its own, and nothing asks. Only Forget This Move had a Codex delivery forgotten
+        (test_link_moves' `test_a_delivery_of_a_put_away_codex_sign_in_takes_it_along`): one that Unlink Anyway left
+        behind would come back at U4, on a second Mac."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = N58to60Tests.put_away(self, provider)
+                hook = main.at(do=lambda: rig.partition(main, laptop),
+                               when=lambda: any(move["kind"] == "deliver" and move["state"] == "took"
+                                                for move in main.tables().moves))
+                ended(main, theirs)
+                settle(rig)
+                rig.live(3700, step=300)
+                self.assertTrue(hook.fired)
+                self.assertEqual(rig.where(mine)["on"], ["Main"])
+                laptop.engine.action("link-unlink", {})
+                settle(rig)
+                rig.live(protocol.UNLINK_WAIT + 60, step=600)
+                self.assertEqual(laptop.link.store.meta("status"), "unlinking")
+                laptop.engine.action("link-unlink", {"anyway": True})
+                settle(rig)
+                self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                                 [("retire", "retired"), ("deliver", "forgotten")])
+                rig.partition(main, laptop, on=False)
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual((laptop.link.store.role(), rig.where(mine)["on"], rig.where(mine)["put away"]),
+                                 ("standalone", ["Main"], []))
+                self.assertFalse(main.asks() or laptop.asks())
+                rig.nothing_lost(theirs)
+
 
 class S6Tests(ScenarioTestCase):
     """S6, Remove This Mac (§6.9 M1 to M4) of a Mac that holds an account, awake and asleep for a week."""
@@ -2887,6 +3188,32 @@ class S6Tests(ScenarioTestCase):
                                   json.dumps(main.engine.snapshot()))
                     self.assertTrue(main.asks())
                     rig.nothing_lost(work)
+
+    def test_s6_remove_this_mac_while_it_takes_a_lend(self):
+        """§6.9 M2 forgets the lend still `sent` to the removed Mac and deletes its `link-out`. The Laptop, down right
+        after its `link-in` was written, takes the sign-in when it starts and keeps it ("What it held stays here."):
+        Work is on the Laptop alone, and the Main Mac asks for it, as §6.9 says. No other test has a take open at the
+        removal; a removed Mac that dropped its `link-in` would lose the sign-in. (Down before the `link-in`, the lend
+        is lost: §6.13 lets Remove This Mac lose lends still on their way to it, and the plan names the open move.)"""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                with laptop.crash(after="vault:link-in-*"):
+                    borrow(laptop, work)
+                    settle(rig)
+                self.assertEqual(main.move_state(work), "sent")
+                ref = protocol.short_ref("mac", laptop.id)
+                plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+                self.assertEqual((plan["holds"], len(plan["moves"])), ([], 1))
+                main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+                settle(rig)
+                laptop.start()
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                rig.live(protocol.HEARTBEAT, step=300)          # a removed Mac hears it at the heartbeat (§0A A41)
+                self.assertEqual((rig.where(work)["on"], laptop.link.store.role()), (["Laptop"], "standalone"))
+                self.assertTrue(main.asks())
+                rig.nothing_lost(work)
 
 
 class StopLinkingTests(ScenarioTestCase):

@@ -1297,8 +1297,40 @@ class RigLink(LinkService):
     its `credential`, and the Macs. It is not kept over a restart. A reading says when the access token of an account
     ends that a Linked Mac has, and nothing else.
 
-    Left out: the rest of both, remote actions, the state, numbers beyond reason. And a start with a locked keychain
-    isn't held up, as it has to be in the end: `tick` only tries `recover` again."""
+    So a pass on RigLink is no pass on LinkService: test_link_scenarios plays the real one (`ScenarioTestCase`). What
+    RigLink does or answers differently, as of `ced1dd5`, one line each:
+    - `recover`: no `readopt_restored`, `restored` notice, `_brought_again`, J3 (`copy_gone`), `_still_a_copy`,
+      `keys_missing`, NewerItem or SafetyViolation, and no deletion of the item a cut-short set-up left; it finishes
+      leaving also on a copy whose Use Them Here isn't decided.
+    - A locked keychain holds nothing up (no reading held, no action refused `busy`): `tick` only tries `recover` again.
+    - `tick`: `Moves.tick` only: no `merge.step` on a Linked Mac (the rig confirms a plan itself), no `mac_quiet`,
+      `link_down`, `version_gap` or `swapped` alert; whatever `Moves.tick` raises reaches the caller at once (the real
+      one logs it and goes on, and raises only an AssertionError, after the other parts, in safe mode).
+    - `turn`: no back-off and no connection state (`connecting`, `relay_lost`, `offline`): after three failures in a
+      row it only answers False.
+    - `dead`: no `recordless` row (P8-14), and on a frozen row the holder's holdings count, also when no give went to
+      it (any member's when nobody holds it), not only the `speaker`'s (§0A A35 point 6, A38 point 3).
+    - `reading`: the holder's newest reading whoever the holder is, not only the speaker's, and kept for every account
+      a Mac names, not only for those the link rows say it holds (`_keep_readings`).
+    - `there`: by `heard`, with neither the backlog rule after a gap (`present`) nor a carrier failing meanwhile.
+    - `deck_is_current`: False on the Main Mac (the real one says True); a Linked Mac that asks it in vain watches until
+      its next ctl goes, not for WATCH_HOLD.
+    - `alert`: writes down what it was called with; nothing reaches the alert store or AlertEngine.tell.
+    - `frozen_live`: adopts a login made by hand also on a copy and on a Mac on its own (the real one judges it by its
+      fingerprint on a copy, `turned_up`, and leaves it alone on a Mac on its own).
+    - `woke`: listens anew but keeps its carrier (the real one closes it and opens a new one).
+    - A ctl: presence `idle_s` and `kind` None; a reading without usage, error or `last_outcome`; no `needs`, `review`,
+      `requests` or `results`; a recordless row's holding isn't made `needs_signin` (`_holdings`).
+    - The deck: its own, not `deck.build_deck`: health and credential from the holdings and readings above; no
+      `returns_at`, `lend_block`, settings, needs, alerts, events or lend picks; `in_use` always the Main Mac; the Macs
+      without kind, app, heard or holds; due when it changed (looked at every DECK_GAP) or is a HEARTBEAT old, with no
+      DECK_GAP_HOT for a watching Mac and no AWAKE_FOR.
+    - A note taken: no check that its slot is the item's, no `believable` (a number beyond reason is taken), no
+      `_take_deck` (a deck from any member is kept; none is saved, and no shared setting is taken from it), no
+      `numbered` name or rename line, no `_peer_info`, presence, watchers or `owed`, no `_version_of` checks; a removed
+      Mac's name and versions are taken too, and `was_removed` runs after the accounts and recalls (in the real one
+      first).
+    - No remote actions (`requests`, `results`, `_lent`, `_removed`) and no state (`snapshot()["link"]`)."""
 
     def __init__(self, engine):
         super().__init__(engine)
