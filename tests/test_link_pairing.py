@@ -1573,21 +1573,28 @@ class PairingTests(LinkTestCase):
     def test_what_reads_as_one_name(self):
         """`same_name` reads two names as a reader of a history line does (§0A A34 point 6): as shown, after NFKC, with
         case and spaces folded, and with the look-alike letters, blanks, dashes and apostrophes of pairing._ALIKE taken
-        as one. What a reader can tell apart stays apart: a space, an accent, an em dash. Capital I, small l and the
-        vertical bar are one letter (§0A A37 point 2), and a name that draws nothing is no name (point 3)."""
+        as one. Capital I, small l and the vertical bar are one letter (§0A A37 point 2), a name that draws nothing is no
+        name (point 3), and a mark on a Latin, Cyrillic or Greek letter is left out (A38 point 6): Café is Cafe, at the
+        price of a number. What a reader can tell apart stays apart: a space, an em dash, a mark of another script (か
+        and が). The app's own words for a Mac are no Mac's name (A38 point 6)."""
         for one, other in (("\u039c\u0391\u0421 \u0405\u0422UD\u0399\u041e", "mac studio"),  # Greek, Cyrillic
                            ("Ma\u03f2 Studio", "Mac Studio"),  # a lunate sigma, which NFKC alone makes a sigma
-                           ("Zo\u0451", "Zo\u00eb"), ("\uff2dac", "Mac"),  # Cyrillic yo; NFKC
+                           ("Zo\u0451", "Zo\u00eb"), ("\uff2dac", "Mac"), ("Caf\u00e9", "Cafe"),  # Cyrillic yo; NFKC; a mark
                            ("Mac Studio\ufe0f", "Mac Studio"), ("Mac\u3164Studio", "Mac Studio"),  # nothing; a blank
+                           ("Bo\u0315s Mac", "Bo\u2019s Mac"),  # a mark that draws as an apostrophe
                            ("Work\u2013Mac", "Work-Mac"), ("Bo\u02bcs Mac", "Bo\u2019s Mac"), ("Bo's Mac", "Bo\u2019s Mac")):
             self.assertTrue(pairing.same_name(one, other), ascii(one))
-        for one, other in (("Mac Studio", "MacStudio"), ("Caf\u00e9", "Cafe"), ("Work\u2014Mac", "Work-Mac")):
+        for one, other in (("Mac Studio", "MacStudio"), ("\u304b", "\u304c"), ("Work\u2014Mac", "Work-Mac")):
             self.assertFalse(pairing.same_name(one, other), ascii(one))
         michael = "Michael\u2019s MacBook Pro"
         for copy in ("MichaeI\u2019s MacBook Pro", "Michae|\u2019s MacBook Pro"):          # a capital I; a bar
             self.assertEqual(pairing.numbered(copy, [michael]), f"{copy} 2")
         self.assertEqual([pairing.clean_name("\u3164\u034f \u2800"), pairing.numbered("\uffa0", ["Another Mac"])],
                          ["Another Mac", "Another Mac 2"])                  # fillers, a joiner, a blank cell: no name
+        for copy in ("Mac Studi\u0307o", "Mac Stud\u0131o", "M\u0251c Studio"):     # C4: a second dot; dotless i; Latin alpha
+            self.assertEqual(pairing.numbered(copy, ["Mac Studio"]), f"{copy} 2")
+        self.assertEqual([pairing.numbered(word, []) for word in ("This Mac", "the main Mac", "Main Mac", "Another Mac")],
+                         ["This Mac 2", "the main Mac 2", "Main Mac 2", "Another Mac"])     # the app's own words
 
     def test_the_keys_of_a_join_that_came_to_nothing_go(self):
         """The new Mac makes its keys when it joins (§4.7). A join that comes to nothing takes them along (§0A A18 point 9):

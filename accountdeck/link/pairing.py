@@ -1004,12 +1004,18 @@ def clean_name(text, otherwise="Another Mac") -> str:
     return text if text.translate(_ALIKE).strip() else otherwise
 
 
+# The app's own words for the Mac you sit at and for the Main Mac are no Mac's name: one that reads as one of them gets
+# a number, as a taken one does (§0A A38 point 6). "Another Mac", clean_name's stand-in for no name, stays a name.
+_APP_WORDS = ("This Mac", THE_MAIN, "Main Mac")
+
+
 def numbered(name, taken) -> str:
     """`name`, cleaned, or with the first number from 2 that sets it apart from every name in `taken`: "MacBook Pro 2"
-    (§4.7, §0A A18). Names are compared as `same_name` does: as they are shown, and two that read as one are one. It
-    stays within NAME_MAX. The Main Mac names a Mac that joins with it, and LinkService a Mac that renames itself."""
+    (§4.7, §0A A18). Names are compared as `same_name` does: as they are shown, and two that read as one are one. The
+    app's own words for a Mac are taken too (_APP_WORDS): "This Mac" is "This Mac 2". It stays within NAME_MAX. The
+    Main Mac names a Mac that joins with it, and LinkService a Mac that renames itself."""
     name = clean_name(name)
-    known, found, number = {_name_key(other) for other in taken}, name, 1
+    known, found, number = {_name_key(other) for other in (*taken, *_APP_WORDS)}, name, 1
     while _name_key(found) in known:
         number += 1
         found = f"{name[:NAME_MAX - len(str(number)) - 1].rstrip()} {number}"
@@ -1019,8 +1025,8 @@ def numbered(name, taken) -> str:
 def same_name(one, other) -> bool:
     """Whether two Macs' names read as one, so that one Mac would pass for the other in every history line (§0A A34
     point 6, REVIEW-SECURITY-2 V5): the same as they are shown (clean_name) after NFKC, with case and spaces folded,
-    what _ALIKE names taken as one, and capital I and small l as one letter (_AS_I, §0A A37 point 2). Neither name is
-    changed by it: what the owner typed is what is shown and kept.
+    what _ALIKE names taken as one, the marks of _MARKS left out (§0A A38 point 6), and capital I and small l as one
+    letter (_AS_I, §0A A37 point 2). Neither name is changed by it: what the owner typed is what is shown and kept.
     `numbered` and the pairing ask it; LinkService may too."""
     return _name_key(one) == _name_key(other)
 
@@ -1053,15 +1059,15 @@ _ALIKE = str.maketrans({char: plain for plain, chars in {
     "X": "\u03a7\u0425",                        # Greek Chi, Cyrillic Ha
     "Y": "\u03a5\u04ae",                        # Greek Upsilon, Cyrillic straight U
     "Z": "\u0396",                              # Greek Zeta
-    "a": "\u0430",                              # Cyrillic a
+    "a": "\u0430\u0251",                        # Cyrillic a, Latin alpha
     "b": "\u042c",                              # Cyrillic capital soft sign
     "c": "\u0441\u03f2\u1d04",                  # Cyrillic es, Greek lunate sigma, Latin small capital C
     "d": "\u0501",                              # Cyrillic komi de
     "e": "\u0435",                              # Cyrillic ie
     "g": "\u0261",                              # Latin script g
     "h": "\u04bb",                              # Cyrillic shha
-    "i": "\u0456",                              # Cyrillic i
-    "j": "\u0458\u03f3",                        # Cyrillic je, Greek yot
+    "i": "\u0456\u0131",                        # Cyrillic i, Latin dotless i
+    "j": "\u0458\u03f3\u0237",                  # Cyrillic je, Greek yot, Latin dotless j
     "l": "\u04cf",                              # Cyrillic small palochka
     "o": "\u043e\u03bf\u1d0f",                  # Cyrillic o, Greek omicron, Latin small capital O
     "p": "\u0440\u03c1",                        # Cyrillic er, Greek rho
@@ -1074,7 +1080,8 @@ _ALIKE = str.maketrans({char: plain for plain, chars in {
     "y": "\u0443\u04af\u03b3",                  # Cyrillic u and straight u, Greek gamma
     "z": "\u1d22",                              # Latin small capital Z
     "-": "\u2010\u2011\u2012\u2013\u2043\u2212\u02d7\u058a\ufe63\uff0d",        # hyphens, figure and en dash, minus
-    "'": "\u2018\u2019\u201b\u02bb\u02bc\u02bd\u2032\u00b4\u0060\ua78c\uff07",  # single quotes, prime, two accents
+    "'": "\u2018\u2019\u201b\u02bb\u02bc\u02bd\u2032"  # single quotes, modifier commas, prime
+         "\u00b4\u0060\ua78c\uff07\u0315",  # two accents, saltillo, fullwidth; the comma above right, a mark
     " ": "\u115f\u1160\u3164\uffa0\u2800",      # Hangul fillers, the blank Braille cell
     "": "\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f"    # grapheme joiner, Khmer inherent vowels, variation selectors
         + "".join(map(chr, [*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)])),
@@ -1086,13 +1093,20 @@ _ALIKE = str.maketrans({char: plain for plain, chars in {
 # is accepted (§0A A37 point 2).
 _AS_I = str.maketrans(dict.fromkeys("l|\u01c0", "i"))
 
+# The combining marks of the blocks that Latin, Cyrillic and Greek take theirs from are left out once NFKD has taken
+# them off their letters: an i with a second dot is an i, and José is Jose, which costs a number (§0A A38 point 6).
+# Other scripts' marks stay: those scripts are not in 2.4 (A37 point 1), and their marks make letters that people tell
+# apart, as か and が.
+_MARKS = dict.fromkeys([*range(0x0300, 0x0370), *range(0x0483, 0x048A), *range(0x1AB0, 0x1B00), *range(0x1DC0, 0x1E00),
+                        *range(0x20D0, 0x2100), *range(0xFE20, 0xFE30)])
+
 
 def _name_key(name):
     """What `same_name` compares. _ALIKE goes before NFKD as well: NFKD makes both lunate sigmas and the acute accent
-    into a sigma and a combining accent, which no longer draw like c, C and an apostrophe. _AS_I goes after case is
-    folded and before NFKC puts the accents back on."""
-    text = unicodedata.normalize("NFKD", clean_name(name).translate(_ALIKE)).translate(_ALIKE).casefold()
-    return " ".join(unicodedata.normalize("NFKC", text.translate(_AS_I)).split())
+    into a sigma and a combining accent, which no longer draw like c, C and an apostrophe. _MARKS goes after NFKD and
+    before case is folded, which would make the Greek ypogegrammeni a letter; _AS_I goes after."""
+    text = unicodedata.normalize("NFKD", clean_name(name).translate(_ALIKE)).translate(_ALIKE).translate(_MARKS)
+    return " ".join(unicodedata.normalize("NFKC", text.casefold().translate(_AS_I)).split())
 
 
 def _own_name(peer):
