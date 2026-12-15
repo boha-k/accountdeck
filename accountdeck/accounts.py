@@ -75,10 +75,12 @@ class AccountService:
     waits up to `lock_wait` seconds for a read of it to finish. `on_change()` is called after the
     saved accounts changed (the engine moves its revision). `held(identity)` is True while a Codex
     login must not be renewed (engine.login_held: Recover may still put it back). `gone(fingerprint)`, which the link
-    sets, is True for a Codex login that this Mac gave away or put away; `link`, which it sets too, is the engine's
-    LinkService, which places a sign-in made on a linked Mac (SPEC §6.5)."""
+    sets, is True for a Codex login that this Mac gave away or put away; `came_back(fingerprint, row)`, which it sets
+    too, is True where such a login has come back to the row that has lost its record (`left`); `link`, which it sets
+    too, is the engine's LinkService, which places a sign-in made on a linked Mac (SPEC §6.5)."""
 
     gone = staticmethod(lambda _fingerprint: False)
+    came_back = staticmethod(lambda _fingerprint, _row: False)
     link = None
 
     def __init__(self, store, vault, providers, settings, *, clock=time.time, observed=None,
@@ -188,12 +190,18 @@ class AccountService:
     def left(self, profile, row=None):
         """True for a Codex login that this Mac gave to another one or put away: found in `auth.json` or in an old
         sign-in folder it is nobody's here any more, and it is never saved again (SPEC §6.1). The login that its usable
-        account has is never one, as the very same login comes back when another Mac returns it."""
+        account has is never one, as the very same login comes back when another Mac returns it. Nor one that has come
+        back to a usable row without a record (`came_back`, §0A A43 point 6): a folder put back from before this Mac
+        took the account again has lost that record, and Codex here is on the login that came back unchanged, as a
+        Codex login mostly does. Then the repair after a restore saves it, and a claim, a Put Away or a switch saves it
+        before it leaves Codex, as it is the only copy. A record that is there but can't be read counts as another."""
         fp = fingerprint(profile)
         if fp is None or not self.gone(fp):
             return False
         if row is None or is_frozen(row):
             return True
+        if not self.vault.path(row["id"]).exists():
+            return not self.came_back(fp, row)
         try:
             return fingerprint(self.vault.get(row["id"])) != fp
         except KeychainError:

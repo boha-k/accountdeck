@@ -11,6 +11,7 @@ from unittest import mock
 
 from accountdeck.config import SafetyViolation
 from accountdeck.core import VAULT_SUFFIX, DeckError, Store, is_frozen
+from accountdeck.engine import Engine
 from accountdeck.link import merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
 from accountdeck.platform.keychain import KeychainError
@@ -1195,6 +1196,154 @@ class TookFromTheItemTests(RestoreTestCase):
         self.put_back(main, mid)
         rig.live(protocol.HEARTBEAT + 60, step=60)
         self.assertEqual(main.link.store.move(move)["state"], "returned")
+        rig.nothing_lost()
+
+
+class CameBackTests(RestoreTestCase):
+    """§0A A43 point 6 (reports/P3.md 68): a Codex login that this Mac once gave away comes back to it unchanged, as a
+    Codex login mostly does: by a return to the Main Mac, or by a second lend to a Linked Mac. Then that Mac's data
+    folder is put back from before the take, while Codex there is still on the login: the account's row is usable and
+    has no record. The login has come back, and isn't `left` (`AccountService.left`, `Moves._back_to_row`): the repair
+    after a restore saves it, and a claim, a goodbye that keeps the account, or a switch saves it before it leaves
+    Codex. Before, the account asked for a sign-in that Codex had, and each of those took the only copy out of Codex,
+    which was lost."""
+
+    def returned(self, *, renewed=False):
+        """The Main Mac's walk: (rig, Main, Laptop, Work, the return). The Laptop gives Work back (`renewed`: after its
+        Codex renewed the login), the Main Mac takes it, and Codex there switches to it; then the Main Mac's folder is
+        put back from before the take, and the Laptop's from before it heard the answer."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        if renewed:
+            session = laptop.session("codex")
+            self.assertEqual(session.renew(), "saved")
+            session.end()
+            laptop.tick()
+        move = rig.give_back(work)["move"]
+        mid, before = laptop.copy(), main.copy()
+        rig.run()
+        main.use(work, "codex")
+        self.put_back(main, before)
+        self.put_back(laptop, mid, "whole")
+        return rig, main, laptop, work, move
+
+    def lent_twice(self):
+        """The Linked Mac's walk: (rig, Main, Laptop, Work). The Laptop borrows Work, gives it back and borrows the same
+        login again; then its folder is put back from between the return and the second take."""
+        rig, main, laptop, work = self.two_macs("codex")
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        rig.give_back(work)
+        rig.run()
+        laptop.tick()
+        rig.run()
+        between = laptop.copy()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        self.assertEqual(laptop.live("codex"), work.identity)
+        self.put_back(laptop, between)
+        return rig, main, laptop, work
+
+    @staticmethod
+    def holding(identity, epoch, status):
+        return {"provider": "codex", "identity": identity, "main_id": None, "epoch": epoch, "status": status,
+                "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+
+    def put_away_on_main(self, rig, work):
+        self.assertEqual(([place.partition(":")[0] for place in rig.where(work)["put away"]], rig.where(work)["lost"]),
+                         (["Main"], False))
+
+    def test_before_the_repair(self):
+        """With the record missing and the restore's repair not run, Work leaves Codex on the Main Mac by a claim, by a
+        goodbye that names it `kept`, or by a switch to Home, and on the Laptop that borrowed it twice by a switch: each
+        saves the login first. A claim and a goodbye put it away, a switch keeps it in the row; it is never lost
+        (before, the rig found it lost or asking in each)."""
+        for way in ("claim", "goodbye", "switch", "the Laptop's switch"):
+            with self.subTest(way=way), mock.patch.object(Engine, "_repair_codex", lambda engine: None):
+                if way == "the Laptop's switch":
+                    rig, main, laptop, work = self.lent_twice()
+                    self.assertIsNone(laptop.record(work))
+                    laptop.add("codex", OTHER)
+                    laptop.use(OTHER, "codex")
+                    self.assertEqual((rig.where(work)["on"], laptop.record(work) is not None), (["Laptop"], True))
+                    rig.nothing_lost()
+                    continue
+                rig, main, laptop, work, _move = self.returned()
+                self.assertIsNone(main.record(work))
+                if way == "switch":
+                    main.use(HOME, "codex")
+                    self.assertEqual((rig.where(work)["on"], main.record(work) is not None), (["Main"], True))
+                    rig.nothing_lost()
+                    continue
+                if way == "claim":
+                    epoch = main.link.store.account("codex", work.identity)["epoch"] + 1
+                    main.link.moves.on_holdings(laptop.id, [self.holding(work.identity, epoch, "held")])
+                    main.tick()
+                    rig.run()
+                else:
+                    rig.live(protocol.HEARTBEAT + 60, step=60)          # the Laptop hears "took" first
+                    self.assertIsNone(main.record(work))
+                    epoch = main.link.store.account("codex", work.identity)["epoch"] + 1
+                    kept = [self.holding(work.identity, epoch, "kept")]
+                    with mock.patch.object(laptop.link.moves, "holdings", return_value=kept):
+                        laptop.link.store.set_meta(status="unlinking")      # its goodbye (U1, U5)
+                        laptop.link.unlinked = True
+                        laptop.link.send_soon()
+                        rig.run()
+                        main.tick()
+                        rig.run()
+                self.assertNotEqual(main.live("codex"), work.identity)
+                self.put_away_on_main(rig, work)
+                rig.check()
+
+    def test_what_it_leaves_alone(self):
+        """On the Main Mac's walk before the repair: the login has come back. Each of these alone makes it `left` again:
+        another give of it at the link row's epoch or above, or as another account's; a give that used it up (`spent`);
+        a `link-retired` record that has it; no link row, or one that names another Mac; a Mac without a link, or a
+        copy whose owner hasn't decided; and a record that is there but can't be read. Then the repair saves it."""
+        with mock.patch.object(Engine, "_repair_codex", lambda engine: None):
+            rig, main, laptop, work, _move = self.returned()
+        accounts, moves, store = main.engine.accounts, main.link.moves, main.link.store
+        row, login = main.account(work), main.live_login("codex")
+        fp, link = codex.fingerprint(login), store.account("codex", work.identity)
+        self.assertFalse(accounts.left(login, row))
+
+        def give(**fields):
+            return {"id": "g" * 32, "kind": "lend", "provider": "codex", "identity": work.identity, "giver": main.id,
+                    "receiver": laptop.id, "epoch": link["epoch"] - 1, "side": "giver", "state": "took",
+                    "fingerprint": "f" * 16, "spent": [], **fields}
+
+        cases = {
+            "a give at the link row's epoch": mock.patch.object(store, "moves", return_value=[
+                *store.moves(), give(epoch=link["epoch"], fingerprint=fp)]),
+            "a give as another account's": mock.patch.object(store, "moves", return_value=[
+                *store.moves(), give(identity="someone-else", fingerprint=fp)]),
+            "a give that used it up": mock.patch.object(store, "moves", return_value=[
+                *store.moves(), give(spent=[fp])]),
+            "a put-away copy": mock.patch.object(moves, "_put_aways", return_value={
+                ("codex", work.identity): [("p" * 32, {"record": login})]}),
+            "no link row": mock.patch.object(store, "account", return_value=None),
+            "a link row of another Mac": mock.patch.object(store, "account", return_value={
+                **link, "holder": laptop.id}),
+            "no link": mock.patch.object(store, "role", return_value="standalone"),
+            "a copy": mock.patch.object(main.link.keyring, "copied", return_value=True),
+        }
+        for name, case in cases.items():
+            with self.subTest(case=name), case:
+                self.assertTrue(accounts.left(login, row))
+        with mock.patch.object(store, "moves", return_value=[*store.moves(), give(fingerprint=fp)]):
+            self.assertFalse(accounts.left(login, row))         # a give below the link row's epoch: as before it
+        path = main.engine.vault.path(row["id"])
+        path.write_bytes(b"not a record")
+        self.assertTrue(accounts.left(login, row))
+        path.unlink()
+        main.engine._repair_codex()
+        self.assertEqual(codex.fingerprint(main.record(work)), fp)
+        rig.check()
         rig.nothing_lost()
 
 

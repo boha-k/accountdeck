@@ -364,6 +364,7 @@ class Moves:
         self._delivering = threading.RLock()    # one decision about a new sign-in at a time (`_deliver_lock`)
         self.places = True                      # a sign-in made here while linked is the link's (§6.5; placing_link)
         self.engine.accounts.gone = self._gone
+        self.engine.accounts.came_back = self._back_to_row
         self.engine.accounts.link = service     # a Codex sign-in left in a folder is the link's to place (§6.5)
 
     # ---- small things ----
@@ -4010,6 +4011,27 @@ class Moves:
         return self.store.role() != "standalone" and any(
             _fingerprint(CODEX, one["record"]) == fp for (provider, _identity), kept in self._put_aways().items()
             if provider == CODEX for _name, one in kept)
+
+    def _back_to_row(self, fp, row):
+        """`AccountService.came_back`, asked by `left` for a Codex login that `_gone` names, where its account's usable
+        row has no record (§0A A43 point 6): it has come back, and it is this Mac's again, where all of this holds. The
+        link row names this Mac the holder, at an epoch above that of every give and put-away of that login in a state
+        that `ghost_of` counts. No give used it up (`spent`). No `link-retired` record has it. A folder put back from
+        before the take that brought it back has lost the record, while Codex here works with that login: it came back
+        unchanged, as a Codex login mostly does, by a return to the Main Mac or a second lend to a Linked Mac. Without
+        this, the repair after a restore would leave the account asking, and a claim, a Put Away or a switch would take
+        the only copy out of Codex without saving it. Never on a Mac without a link, or a copy whose owner hasn't
+        decided: there another Mac may have the account."""
+        identity, me = row["identity"], self.store.meta("mac")
+        link = self.store.account(CODEX, identity)
+        if row["provider"] != CODEX or self.store.role() == "standalone" or self.service.keyring.copied(
+                self.store) or link is None or link["holder"] != me:
+            return False
+        if any(_fingerprint(CODEX, one["record"]) == fp for kept in self._put_aways().values() for _name, one in kept):
+            return False
+        return not any(move["side"] == "giver" and move["provider"] == CODEX and (fp in move["spent"] or (
+            move["fingerprint"] == fp and move["state"] in ("sent", "took", "forgotten", "retired") and (
+                move["identity"] != identity or move["epoch"] >= link["epoch"]))) for move in self.store.moves())
 
     def _gave_away(self, provider, fp):
         """This Mac gave the login away, used it up or put it away: a ghost, not a sign-in made by hand (§6.1 rule 3)."""
