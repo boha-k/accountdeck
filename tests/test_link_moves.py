@@ -2303,6 +2303,33 @@ class TooManyTests(TwoMacsTestCase):
         rig.nothing_lost()
 
 
+class OldKeyTests(TwoMacsTestCase):
+    def test_an_offer_that_ended_holds_no_key(self):
+        """§0A A34 point 6 (REVIEW-SECURITY-2 V6): the Main Mac's one-time key that a return used goes once its newer
+        one is DECIDE_WITHIN old, also while a Laptop in the wrong hands goes on listing an offer that names it, of a
+        move that was declined long ago. One that is still being decided keeps its key."""
+        rig, main, laptop, work = self.two_macs()
+        moves, laptop_id = main.link.moves, laptop.id
+        used = moves.receive_key()["id"]
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)
+        rig.run()
+        self.assertNotEqual(moves.receive_key()["id"], used)
+        ended = {"id": "e" * 32, "kind": "lend", "provider": "claude_cli", "identity": work.identity, "epoch": 1,
+                 "main_id": None, "fingerprint": None, "otk": used, "swap_for": None}
+        moves.on_moves(laptop_id, [ended])
+        self.assertEqual(main.link.store.move("e" * 32)["state"], "declined")
+        rig.pass_time(protocol.DECIDE_WITHIN + 1)
+        with mock.patch.object(moves, "_decide"):       # a new offer that is still being decided
+            moves.on_moves(laptop_id, [ended, {**ended, "id": "f" * 32, "otk": "a" * 32}])
+            moves.vault.put("link-otk-" + "a" * 32, {"v": 1, "private": "", "pub": "", "made": main.engine.clock()})
+            main.tick()
+        kept = set(moves._ids("link-otk-"))
+        self.assertEqual((used in kept, "a" * 32 in kept), (False, True))
+        rig.nothing_lost()
+
+
 class QueueTests(TwoMacsTestCase):
     """The move thread's queue, and the pass that each tick puts on it (the merge engineer's "Found on the way" 1, 2)."""
 

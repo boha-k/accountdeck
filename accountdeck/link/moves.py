@@ -2209,14 +2209,18 @@ class Moves:
 
     def _drop_keys(self):
         """Receive keys that were used go, once every Mac had the time to hear of the newer one, and none of their moves
-        is open or offered."""
+        is open or offered and not decided yet. An offer of a move that ended, or that was answered without a row,
+        holds no key: else a Mac that goes on listing one would keep old keys here for good (§0A A34 point 6,
+        REVIEW-SECURITY-2 V6)."""
         with self._key_lock:
             current = self._key and self._key["id"]
         made = (self._record(OTK + current) or {}).get("made") if current else None
         if made is None or self.engine.clock() - made < protocol.DECIDE_WITHIN:
             return                              # a clock that went back keeps them too: a note may be on its way (F5)
-        needed = {current, *(move["otk"] for move in self.store.moves(open_only=True)),
-                  *(offer["otk"] for offer in list(self._offers.values()))}
+        needed = {current, *(move["otk"] for move in self.store.moves(open_only=True))}
+        for name, offer in list(self._offers.items()):
+            if self.store.move(name) is None and name not in self._unwritten.get(offer["giver"], {}):
+                needed.add(offer["otk"])        # a take may still open it
         for name in self._ids(OTK):
             if name not in needed:
                 self.vault.remove(OTK + name)
