@@ -2287,8 +2287,11 @@ class LinkService:
         """A usable row of this Mac (`v2`) whose vault record is missing: no sign-in is behind it, whatever its stored state
         says, so it is dead here, in the deck and in this Mac's holdings (P8-14; REVIEW-END-CODE F1: Stop Linking leaves
         such rows). A row of another kind keeps what it says: `v2-pending` is still being saved, `v1` and a frozen one
-        have no record of their own."""
-        return row["owner"] == "v2" and not self.engine.vault.path(row["id"]).exists()
+        have no record of their own. So does a row the moves name as `repairing`: the app here is signed in to that
+        account, so the record is being put back from it (`Engine._repair_codex`, `mirror()`; §0A A40 point 1's
+        exception, REVIEW-CODE-2 R2-6). Asked only of a row whose record is missing."""
+        return row["owner"] == "v2" and not self.engine.vault.path(row["id"]).exists() and not self.moves_say(
+            "repairing", False, row)
 
     def speaker(self, who):
         """The Linked Mac whose word says whether account `who` (provider, identity), frozen here, is refused or dead, and
@@ -2735,7 +2738,8 @@ class LinkService:
 
     def _holdings(self):
         """`Moves.holdings`, where a usable row of this Mac whose vault record is missing says it needs a sign-in,
-        whatever the row's stored state says (`recordless`, P8-14)."""
+        whatever the row's stored state says (`recordless`, P8-14), unless the app here is signed in to that account
+        (`Moves.repairing`, §0A A40 point 1): then `Moves.holdings` says it."""
         holdings = self.moves.holdings()
         gone = {(row["provider"], row["identity"]) for row in self.engine.store.accounts() if self.recordless(row)}
         return [{**one, "health": "needs_signin"} if (one["provider"], one["identity"]) in gone else one

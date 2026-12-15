@@ -98,6 +98,38 @@ class DeckTests(RigTestCase):
             "fresh", [(False, "ok", "fresh", False, True), ("ok", "ok")],
             [(True, "needs_signin", "reauth_required", True, False), ("needs_signin", "needs_signin")]))
 
+    def test_a_row_whose_record_is_put_back_from_the_app_says_what_it_says(self):
+        """§0A A40 point 1's exception (REVIEW-CODE-2 R2-6, reports/P3.md 65): a `v2` row whose record is missing while
+        the app on that Mac is signed in to that account has its sign-in, as the record is being put back from it:
+        where the moves name the row as `repairing`, the deck, `dead`, rule 1 and the holdings say what the row says.
+        Where they don't, P8-14's second line holds. The moves here are a stand-in that names the rows given; P3's
+        walk runs the real `Moves.repairing`."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        work, codex = main.add("claude_cli", WORK_EMAIL), main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        rig.may_lose(work, codex)               # the test takes their records away
+        main.engine.vault.remove(main.account(work)["id"])
+        laptop.engine.vault.remove(laptop.account(codex)["id"])
+
+        def said(*names):
+            ids = {mac.account(one)["id"] for mac, one in names}
+            with mock.patch.object(SmallMoves, "repairing", lambda _moves, row: row["id"] in ids, create=True):
+                laptop.link.send_soon()
+                laptop.turn()
+                main.turn()
+                main.engine.bump()
+                main.engine.snapshot()
+                made = {one["provider"]: one
+                        for one in deck.build_deck(main.engine, main.engine.raw, laptop.id)["accounts"]}
+                held, = main.link.said[laptop.id]
+                return (main.link.dead(protocol.account_ref(*work.account)), made["claude_cli"]["health"],
+                        merge._healthy(made["claude_cli"], laptop.id), held["health"], made["codex"]["health"])
+        self.assertEqual((said((main, work), (laptop, codex)), said()), (
+            (False, "ok", True, "ok", "ok"), (True, "needs_signin", False, "needs_signin", "needs_signin")))
+
     def test_a_deck_says_who_brought_each_account_and_whether_the_main_mac_asks_first(self):
         """§0A A18, A19 point 7: an account another Mac brought carries `link.brought` in each deck; it is lent only to
         the Mac that brought it, and every other one is told "Accept … first."; `accept_new` is the Main Mac's own."""
