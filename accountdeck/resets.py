@@ -109,7 +109,7 @@ CODEX_EFFECTS = {"pro": "Its weekly limit goes back to full and its period start
 CODEX_EFFECT_BOTH = "Its 5-hour and weekly limits go back to full and their periods start again."
 
 CLAUDE_RESTORES = {"session": "the 5-hour limit", "weekly": "the weekly limits", "full": "the 5-hour and weekly limits",
-                   "fable": "the weekly allowance spent on Fable, plus its listed session limit if present"}
+                   "fable": "Fable’s weekly limit, and its session limit if it has one"}
 CLAUDE_EFFECT = ("The selected reset restores the allowance described above. A Fable reset returns only the weekly "
                  "allowance spent on Fable. The day the weekly limits reset stays the same.")
 CLAUDE_EXTRA_WARNING = "A limit reset does not refund extra usage already billed."
