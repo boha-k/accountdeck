@@ -199,7 +199,8 @@ class Engine:
             diagnostics.log("db.table_added", "info" if self.store.migrated["backup"] != "failed" else "warning",
                             **self.store.migrated)
         self.vault = vault or Vault(paths.data_dir / "vault", protect=vault_cipher(paths.data_dir))
-        stored = {key: value for key in SETTINGS_SCHEMA if (value := self.store.setting(key)) is not None}
+        unset = object()                # a setting saved as null is one (Quiet hours off); only one never saved isn't
+        stored = {key: value for key in SETTINGS_SCHEMA if (value := self.store.setting(key, unset)) is not unset}
         self.prefs = Settings(stored, save=self.store.set_setting, home=paths.home)
         if "log_level" in stored:
             diagnostics.set_level(self.prefs.get("log_level"))

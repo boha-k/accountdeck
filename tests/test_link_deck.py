@@ -1978,7 +1978,6 @@ class ClaimTests(RigTestCase):
         claimed = main.link.store.peer(laptop.id)["info"]["claimed"]
         main.link.store.note_peer(laptop.id, claimed={**claimed, protocol.account_ref(*spare.account): None})
         main.restart()
-        main.engine.update_settings({"quiet_hours": None})     # a start forgets that they are off (engine.py, 2.2.0 on)
         unlent = "Main has no record of lending it to Laptop. If Laptop shouldn’t have it, remove Laptop in Settings › Macs."
         main.engine.bump()
         self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label]}),
@@ -2083,6 +2082,24 @@ class ClaimTests(RigTestCase):
         rig.live(120)
         self.assertEqual(self.found(main), ([], [], said))
         self.assertEqual(deck._claimed(main.link), {})
+
+
+class SettingsTests(RigTestCase):
+    """What the Engine reads of its settings when it starts."""
+    service = LinkService
+
+    def test_quiet_hours_saved_as_off_are_off_after_a_restart(self):
+        """The lead, on P4's note of 20:58: Quiet hours off is saved as null, and the next Engine on the same data folder
+        read that as a setting never saved, so the hours were back at 22 to 8 after every start (2.2.0 and 2.3.0 did the
+        same). Off stays off now, and hours that were set stay those hours."""
+        rig = self.rig(moves=SmallMoves)
+        main = rig.mac("Main")
+        said = []
+        for hours in (None, [21, 7], None):
+            main.engine.update_settings({"quiet_hours": hours})
+            main.restart()
+            said.append(main.engine.prefs.get("quiet_hours"))
+        self.assertEqual(said, [None, [21, 7], None])
 
 
 class EngineAskTests(RigTestCase):
