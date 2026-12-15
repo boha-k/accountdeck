@@ -4234,9 +4234,9 @@ class Moves:
 
     def _stopping(self):
         """X2 to X4 (§6.8). X2: the relay deletes the group, one try in each run, not after `gone`. X3: first the
-        leftovers, and while one is left nothing after it runs; then what this Mac put away comes back where nobody has
-        the account any more (T7 for every account at once, as U4 does it: `_all_back`, a Codex one only into its own
-        account's row), and every row the link froze becomes `v2` without a record (`_end_rows`). X4: the one-time keys
+        leftovers, and while one is left nothing after it runs; then what this Mac put away comes back only where T7
+        would bring it back (`_all_back`, `_comes_back`, §0A A40 point 6), and every row the link froze becomes `v2`
+        without a record (`_end_rows`). X4: the one-time keys
         and what is left of `link-retired-*`, then Keyring.forget."""
         store = self.store
         if store.role() != "main" or store.meta("status") != "leaving":
@@ -4384,7 +4384,8 @@ class Moves:
         with the mark of a copied Mac, and a Codex one that names another account (§0A A28 point 6). Nor does one come
         back that a forgotten delivery carried (`sent_to`, §0A A40 point 4). An account that only a refused look leaves
         unsure (§0A A29 point 1), or whose usable row has no record that can be read (it is being repaired,
-        REVIEW-CODE-2 R2-6), keeps them all. True once nothing is left to do."""
+        REVIEW-CODE-2 R2-6), keeps them all. On the Main Mac (X3) one comes back only where T7 would bring it back
+        (`_comes_back`), and X4 deletes the rest. True once nothing is left to do."""
         done = True
         for (provider, identity), kept in self._put_aways().items():
             row = self.rows.find(provider, identity)
@@ -4397,10 +4398,22 @@ class Moves:
                     diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))
                 elif not one.get("sent_to"):
                     fits.append((name, one))
-            if fits and (is_frozen(row) or not self._works(row)):
+            if fits and (is_frozen(row) or not self._works(row)) and (
+                    self.store.role() != "main" or self._comes_back(provider, identity, row)):
                 if self._try(self._bring, *fits[0], row["id"], "adopted") is None:
                     done = False                # failed, or the row changed meanwhile: the next pass looks again
         return done
+
+    def _comes_back(self, provider, identity, row):
+        """X3 (§0A A40 point 6): on the Main Mac a sign-in put away here comes back only where T7 would bring it back
+        in a link: the account is nobody's (`signin`, a Claude Code one) or its sign-in is dead by the provider's word
+        (`LinkService.dead`; a Codex one only then). Never into a row another Mac kept or holds, never after
+        `conflict`, never while a claim on the account stands (`_claimed_until`)."""
+        link, ref = self.store.account(provider, identity), protocol.account_ref(provider, identity)
+        if link is None or link["status"] == "conflict" or link["holder"] not in (None, self.store.meta("mac")) or (
+                self._claimed_until(provider, identity) == float("inf")):
+            return False
+        return bool(self.service.dead(ref)) or provider == CLAUDE and link["status"] == "signin" and is_frozen(row)
 
     def _say_unlinked(self):
         """U5: this Mac's last word. From here on each ctl says `unlinked`, with `holdings` that name what this Mac keeps

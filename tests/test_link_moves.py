@@ -5311,6 +5311,33 @@ class StopTests(EpochTestCase):
                     self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists(), row["credential_state"],
                                       (provider, work.identity) in main.asks()), ("v2", False, "reauth_required", True))
 
+    def test_what_another_mac_kept_doesnt_come_back(self):
+        """§0A A40 point 6 (REVIEW-END-CODE F3, its walk `StopBringsBackTests`): the Main Mac was put back whole from
+        before a lend, so the Laptop's goodbye `kept` is a claim, and the Main Mac's own copy is put away. Stop Linking
+        brings it back only where T7 would: never into a row another Mac kept. X4 deletes it, and the row asks for a
+        sign-in; the Laptop goes on with Work alone."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                saved = main.copy()
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                main.stop()
+                main.put_back(saved, "whole")
+                GoodbyeTests.says_goodbye(laptop)
+                main.start()
+                rig.run()
+                for _ in range(2):
+                    main.tick()
+                    rig.run()
+                self.assertEqual(self.link_of(main, work, provider)["status"], "kept")
+                main.link.moves.stop()
+                main.tick()
+                self.assertStopped(main)
+                rig.check()
+                self.assertEqual((rig.where(work)["on"], (provider, work.identity) in main.asks()), (["Laptop"], True))
+
     def test_after_the_relay_deleted_the_link_every_mac_is_removed(self):
         """X1 after `gone`: the Laptop can't be told any more. It is removed here as M2 removes one, so Work, which it
         holds, asks for a sign-in here and stays there; Lambda, which it brought and nobody accepted, goes on waiting
