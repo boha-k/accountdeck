@@ -116,6 +116,7 @@ REACHABLE_WITHIN = 60.0          # an automatic return starts only if the Main M
 OWN_SETTLE = 120.0               # a Linked Mac's own sign-in leaves after this long without a session (§7.4)
 UNLINK_WAIT = 120.0              # Unlink waits this long for every return to close (§6.8)
 REMOVED_KEEP = 30 * 86400.0      # a removed Mac's relay member, until it has heard of its removal (§6.9 M4)
+REMOVED_SOON, REMOVED_ANSWERS = 600.0, 4         # for this long its moves are answered at once, so often at most (A51)
 LATELY_DAYS = 30                 # the plan of Remove This Mac lists what that Mac had in this time (§6.9)
 PLAN_TTL = 300.0                 # merge, remove and forget plans (§6.9, §7.4)
 IDLE_STEP_MAX = 10.0             # a tick adds at most this to a borrowed account's idle time (§6.10)

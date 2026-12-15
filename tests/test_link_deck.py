@@ -1722,6 +1722,54 @@ class NoteTests(RigTestCase):
         self.assertEqual((main.link.hellos[laptop.id], laptop.id in main.link.watchers, laptop.id in main.link.owed),
                          (f"{4:032x}", False, False))
 
+    def test_a_return_that_a_removal_overtakes_is_answered_before_unlink_anyway_is_offered(self):
+        """§0A A51: the Laptop unlinks and gives the account it borrowed back, and the Main Mac removes it before it has
+        read that. Its answer, `removed`, goes at once: the Laptop keeps the account, and never comes to offer Unlink
+        Anyway, which would give it up. A removed Mac that only makes moves up gets REMOVED_ANSWERS such answers at most;
+        after that, and once REMOVED_SOON is over, its answers come by the heartbeat (A41 point 3)."""
+        for provider in protocol.LINK_PROVIDERS:
+            with self.subTest(provider):
+                rig = self.rig(moves=Moves)
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                rig.link(main, laptop)
+                main.add(provider, "home@example.test", live=True)
+                work = main.add(provider, WORK_EMAIL)
+                rig.live(60)
+                self.assertIn("move", rig.lend(work, laptop))
+                rig.run()
+                laptop.add(provider, "own@example.test", live=True)
+                laptop.link.moves.unlink()
+                laptop.tick()
+                laptop.turn()
+                self.assertEqual((laptop.move_state(work), main.account(work)["owner"]), ("sent", "moved"))
+                main.link.moves.remove(laptop.id)
+                rig.live(protocol.UNLINK_WAIT / 2)
+                self.assertEqual((laptop.link.store.role(), rig.where(work)["on"]), ("standalone", ["Laptop"]))
+                rig.check()
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        with mock.patch.object(laptop.link.moves, "was_removed"):       # a thief's Mac doesn't leave
+            main.link.moves.remove(laptop.id)
+            rig.run()
+
+            def answers(tries, seconds):
+                since = len(rig.notes)
+                for n in range(tries):
+                    rig.pass_time(seconds)
+                    self.send(laptop, lambda note, n=n: {**note, "moves": [{
+                        "id": f"{since + n:032x}", "kind": "return", "provider": "codex", "identity": "made-up",
+                        "main_id": None, "epoch": 1, "swap_for": None, "fingerprint": None, "otk": "0a" * 8,
+                        "sealed": "eHh4eA=="}]})
+                    for _ in range(2):
+                        main.turn()
+                return sum(note.mac == "Main" for note in rig.notes[since:])
+            self.assertEqual(answers(12, 5), protocol.REMOVED_ANSWERS)
+            rig.pass_time(protocol.REMOVED_SOON)
+            main.link.answered_removed.clear()
+            main.turn()
+            self.assertEqual(answers(4, 5), 0)
+
     def test_a_mac_without_a_computer_name_or_host_name_calls_itself_mac(self):
         """The lead, after P1's c9f6912 (§0A A38 point 6): the name a Mac gives itself when it finds no computer name and
         no host name goes to the other Macs, where "This Mac" is no Mac's name and would get a number. It is "Mac". No

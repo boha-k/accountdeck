@@ -1426,15 +1426,17 @@ class Moves:
         if move is None:
             reason = self._refuses(peer, offer)
             # M3: a removed Mac's notes make no row (§0A A18 point 2); nor, but for an answer, do the new ones of a Mac
-            # that sends too many that aren't taken (§0A A34 point 4). A removed Mac gets its answers by the heartbeat
-            # alone: its notes make no ctl for every Mac (§0A A41 point 3).
+            # that sends too many that aren't taken (§0A A34 point 4). A removed Mac's make no ctl for every Mac either
+            # (§0A A41 point 3).
             removed = self.store.peer(peer)["removed"] is not None
             if removed or self._too_many(peer):
                 if name not in self._unwritten.setdefault(peer, {}):
                     if offer["kind"] == "return" and not self._own_out({**offer, "id": name}):
                         return
                     self._unwritten[peer][name] = (offer["epoch"], reason or "busy")
-                    if not removed:
+                    if removed:
+                        self.service.answer_removed(peer)
+                    else:
                         self._changed()
                 return
             if self._took_again(peer, offer):

@@ -200,6 +200,7 @@ class LinkService:
         # fresh holdings and readings. A Linked Mac: the deck it shows, its number, the number of the newest one the Main
         # Mac says it sent, and when it came (this Mac's clock).
         self.decks, self.said, self.readings = {}, {}, {}
+        self.answered_removed = {}          # how often each removed Mac was answered at once (`answer_removed`)
         self.deck = self.deck_number = self.deck_seq = self.deck_heard = None
         self._deck_kept = None
         self.unlinked = False               # from U5 on every ctl says so (§6.8)
@@ -2689,6 +2690,17 @@ class LinkService:
             for key in [key for key, at in self.ctls.items() if now - at > protocol.RECENT_FOLDER]:
                 del self.ctls[key]
             return sent
+
+    def answer_removed(self, mac):
+        """The moves decided a new move of a Mac that was removed here: it is told so (§6.9 M3). At once while that is
+        news, REMOVED_ANSWERS times at most: its Unlink may wait for just this answer, and after UNLINK_WAIT it offers
+        Unlink Anyway, which gives the sign-in on its way up (§0A A51). Else by the heartbeat, as a Mac that ignores
+        its removal could make the Main Mac send for nothing (§0A A41 point 3)."""
+        peer, times = self.store.peer(mac), self.answered_removed.get(mac, 0)
+        if times < protocol.REMOVED_ANSWERS and self.engine.clock() - peer["removed"] <= protocol.REMOVED_SOON:
+            self.answered_removed[mac] = times + 1
+            self.owed.add(mac)
+            self._kick.set()
 
     def _ctl_due(self, peer, now):
         mac = peer["mac"]
