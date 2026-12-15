@@ -55,36 +55,47 @@ every saved sign-in in an encrypted vault whose key lives in your login keychain
 Open **AccountDeck 2** from your Applications folder or with Spotlight. It has no Dock icon: the menu bar item
 is the app. Opening it again while it runs reaches the running copy and shows its dashboard.
 
-The menu bar item is a ring whose arc is the room left on the account your terminals use, with a dot when
-a reset is minutes away. It is drawn in the menu bar's own colour while all is well and turns amber or red
-only when the account needs attention. Beside it, the terminal room left in accounts' worth, for example
-`5h 4.2 · wk 5.6` (only `wk` while no account has a 5-hour limit). Its menu shows the account in use, the
-next reset, the best account and the totals (and, once `agy` is installed or an Antigravity account is
-saved, the account `agy` uses with its tightest limit), then **Open Dashboard** (⌘O, in the app's own
-window; hold ⌥ to open it in the browser), one **Switch … To** submenu per app (**Switch Claude To** for
-Claude Desktop, **Switch Codex To**, **Switch Claude Code (terminal) To**, **Switch Antigravity To**),
-**Refresh Now** (⌘R), **Turn On
-Notifications…** when macOS has them off, **Start at Login**, **Update to X…** while a newer release is
-offered, **Check for Updates…** (only in an installed copy, which is the one that checks) and **Quit
-AccountDeck 2** (⌘Q). A switch or an update from the menu shows
-what will happen and asks first, as the dashboard does.
+The dashboard shows one app at a time. The blue card is the app you picked and the account it uses: what is left
+of its tightest limit, its limits with their resets and, for Claude Code, what auto-switch does next ("Switches
+to Beta at 5% left"). Under it, each other app you have an account for has a small card; click it, or press ⌘1
+to ⌘4, to pick that app. **Needs you** lists what wants your attention, each item with its button. Under it the
+app's other accounts stand one per row, each with **Switch** (or **Sign In Again…**) and a ⋯ menu: **Show
+Details**, **Switch**, **Leave Out of Auto-Switch**, **Use a Limit Reset…**, **Sign In Again…**, **Rename…**,
+**Copy Email Address** and **Remove…**. Click an account's name for its details. Above the rows, **Sort** orders
+them, + adds an account (⌘N) and ⌘F filters a long list. At the top right are **Refresh Now** (⌘R),
+**Settings** (⌘,) and **More**: **Activity**, **Explain Last Switch**, **Diagnostics**, **Import from PC…**,
+**Keyboard Shortcuts** and **Quit AccountDeck 2…**. **Update to X…** stands beside them while a newer release is
+offered.
 
 ![The dashboard in light mode (demo mode, synthetic accounts)](images/dashboard-light.png)
 
-Closing the dashboard window or the browser leaves the service running. **Open at login** is in
-**Settings → Menu Bar & Login** (a per-user LaunchAgent, `local.accountdeck2`; **Start at Login** in the
-menu bar menu is the same switch); macOS lists it in System Settings › General › Login Items, where it can
-also be switched off.
+The menu bar item is a ring whose arc is the room left across the accounts auto-switch may use, the smaller of
+5-hour and weekly. macOS draws it in the menu bar's own colour: dimmed while the readings are over an hour old,
+with a dot while something needs you. Only while every Claude Code account is out is it red, with "Out until
+2:20 PM" beside it. Its menu starts with this Mac's name and what needs you, with a button for what can be done
+from there, such as **Sign In Again to Epsilon…**. Then comes a line for each app: the account it uses and that
+account's tightest limit, as `Claude Code: Alpha · 30% left (weekly)`. Its submenu (**Switch Terminals To**,
+**Switch Codex To**, **Switch Claude Desktop To**, **Switch Antigravity To**) checks the account in use and
+switches to another; a line that can't be chosen says why. Then the room across the accounts auto-switch may use,
+**Open AccountDeck** (⌘O, in the app's own window; hold ⌥ for **Open AccountDeck in Browser**), **Refresh Now**
+(⌘R), **Settings…** (⌘,), **Update to X…** while a newer release is offered or else **Check for Updates…** (only
+in an installed copy, which is the one that checks) and **Quit AccountDeck 2** (⌘Q). A switch from the menu
+shows what will happen and asks first, as the dashboard does. With [linked Macs](#linked-macs), the menu has
+such a part for each Mac.
+
+Closing the dashboard window or the browser leaves the service running. **Open at login** and **Show in the menu
+bar** are in **Settings → General**. Open at login is a per-user LaunchAgent, `local.accountdeck2`; macOS lists
+it in System Settings › General › Login Items, where it can also be switched off.
 
 ## Claude Code in terminals
 
 ### Adding and switching accounts
 
-The **Claude Code accounts** section saves your current terminal login by itself and mirrors later
-token rotations into the vault. **Add Account** opens a separate terminal for the sign-in; the login is
-saved only after that terminal closes (use a private browser window if the sign-in picks the wrong
-account). Switches and auto-switch go on while that terminal is open: its sign-in has its own folder and
-Keychain item. **Sign In Again** repairs an expired saved login the same way. For the account your
+AccountDeck saves your current terminal login by itself and mirrors later token rotations into the vault.
+**Add an Account…** (+ above the list, or ⌘N), then **Claude Code** and **Open Sign-In Page**, opens a separate
+Terminal window for the sign-in; the login is saved only after that window closes (use a private browser window if
+the sign-in picks the wrong account). Switches and auto-switch go on while that window is open: its sign-in has its
+own folder and Keychain item. **Sign In Again…** repairs an expired saved login the same way. For the account your
 terminals are using, the new login reaches them within seconds, under a switch's transaction and
 rollback, unless Claude Code holds a newer one; it waits while an interrupted terminal switch is settled.
 
@@ -112,8 +123,8 @@ Claude doesn't list are never shown or counted.
 **Auto-switch** is on at **95 % used**, watching the 5-hour (where the account has one), the weekly and the
 Fable weekly limits, and the weekly limit of a model you pinned (a name also matches its versions: "Fable" is
 "Fable 5.1" too). Fable's limit always counts, whatever is pinned: an account that is out of Fable is left, and
-is no target. Order: **Soonest reset first**, **Most
-room left first** or **My own order**; the same accounts always give the same pick. A target needs a reading under 15
+is no target. Order: **Soonest Reset First**, **Most
+Room Left First** or **My Own Order**; the same accounts always give the same pick. A target needs a reading under 15
 minutes old, 10 points of room below the threshold in every watched window, no limit locked by Claude and,
 once known, a login lasting 12 more hours. Accounts whose reads are paused or failing, or whose automatic
 switch failed for a reason about that account (retried after 10 minutes, doubling to an hour), wait. A
@@ -173,19 +184,25 @@ minutes after a failed read, and one alert says when it has been unreadable for 
 AccountDeck tracks when each terminal login ends (Claude Code logins end about 30 days after you sign
 in): it alerts 3 days before, on the last day and when the login has ended (not for accounts left out or
 on hold; never during quiet hours, it waits for them to end), and a week ahead when three or more logins
-end within 72 hours with at most two other accounts left. The dashboard lists the sign-ins due. It never
-switches to a login ending within 12 hours (except one with over 2 hours left when the terminals' account
-is out or needs sign-in and nothing else can take over), and moves terminals off a login in its last
-hour. If Claude refuses the terminals' own login twice in a row, at least 3 minutes apart, AccountDeck
-gives them a sign-in saved since, if any; otherwise it asks you to sign in again and moves them off. A
-login they renewed past never goes back. An account Claude has put on hold is not switched to, and you
-aren't asked to sign in for it; it shows **On hold** with Claude's message and isn't counted in the
+end within 72 hours with at most two other accounts left. **Needs you** lists the logins that end within
+the week. It never switches to a login ending within 12 hours (except one with over 2 hours left when the
+terminals' account is out or needs sign-in and nothing else can take over), and moves terminals off a login
+in its last hour. If Claude refuses the terminals' own login twice in a row, at least 3 minutes apart,
+AccountDeck gives them a sign-in saved since, if any; otherwise it asks you to sign in again and moves them
+off. A login they renewed past never goes back. An account Claude has put on hold is not switched to, and
+you aren't asked to sign in for it; it shows **On hold** with Claude's message and isn't counted in the
 totals.
+
+When Claude Code has lost its login while `~/.claude.json` still names the account, AccountDeck renews
+that account's saved login once before it asks for a new sign-in. When the renewal works, the login goes
+into Claude Code and the alert "Terminal login updated" says so; only when Claude refuses it does the
+account ask you to sign in again. The cost: a Claude Code session still running on the older login is
+refused at its next renewal.
 
 ### Things AccountDeck never does
 
 Never use `/login` or `/logout` in Claude Code to change accounts; use AccountDeck (the exceptions:
-when AccountDeck's banner about an interrupted switch asks for it, because the login can't be confirmed
+when **Needs you** asks for it about an interrupted switch, because the login can't be confirmed
 or belongs to another account, and on a Mac set up from another one, as [Known limits](#known-limits)
 says). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes terminal management
 read-only. AccountDeck never renews a token an app is using; inactive tokens are
@@ -199,18 +216,17 @@ records Claude's reason (for example "Refresh token expired"), never the token.
 
 ### Claude Desktop
 
-The **Claude Desktop accounts** section lists the accounts saved for Claude Desktop, with their usage.
-**Save Current Account** (or **Save Account** on its row) saves the account Claude is signed in to.
-**Add Desktop Account** saves that one, signs Claude out and reopens it on its sign-in screen: sign in
-there with the other account, then choose **Save Account** (**Cancel Sign-In** puts the previous sign-in
-back). A saved account whose sign-in is incomplete, or that Claude no longer accepts, offers **Sign In
-Again**, which goes through the same steps. Rename and remove an account from its **More** (⋯) menu.
-With Claude Desktop closed and no account to show, the section stays a single line. The menu bar item's
-**Switch Claude To** menu switches between the same accounts.
+Pick **Claude Desktop** (its card, or ⌘3) for the accounts saved for Claude Desktop, with their usage. An
+account Claude is signed in to that isn't saved shows **Not saved** and **Save**, which saves it. **Add an
+Account…**, then **Claude Desktop** and **Continue**, saves the current account first if it isn't saved, then
+reopens Claude on its sign-in screen: sign in there with the other account, then choose **Save Account**
+(**Stop…** puts the previous sign-in back). A saved account whose sign-in is incomplete, or that Claude no longer
+accepts, offers **Sign In Again…**, which goes through the same steps. Rename and remove an account from its ⋯
+menu. In the menu bar menu, **Switch Claude Desktop To** switches between the same accounts.
 
 Saving, adding and switching all close Claude, so each first shows what will happen. **Switch When Claude
-Is Idle** (**Continue When Claude Is Idle** for saving and adding; **Switch When Idle** in the menu bar)
-waits for Code sessions to finish; **Switch Now** names any work it will interrupt and asks once more.
+Is Idle** (**Save When Claude Is Idle** and **Continue When Claude Is Idle** for saving and adding) waits for
+Code sessions to finish; **Switch Now…** names any work it will interrupt and asks once more.
 AccountDeck quits Claude (SIGTERM,
 Claude's own quit), saves the outgoing sign-in, restores the target's, reopens Claude and checks the
 result. New or unidentifiable processes stop the switch before any file changes; until the files are
@@ -219,9 +235,9 @@ save that work yourself.
 
 ### Codex
 
-The **Codex accounts** section lists your ChatGPT sign-ins for Codex. **Save Current Account** saves the
-account Codex is signed in to; **Add Codex Account** signs in through an isolated Codex folder, so the
-current account stays signed in (use a private browser window if the browser picks another account,
+Pick **Codex** (⌘2) for your ChatGPT sign-ins for Codex. An account Codex is signed in to that isn't saved
+shows **Save**, which saves it. **Add an Account…**, then **Codex**, signs in through an isolated Codex folder,
+so the current account stays signed in (use a private browser window if the browser picks another account,
 then choose **Save Sign-In**). Adding an account does not switch to it.
 
 Codex switches wait for Codex sessions (terminals, ChatGPT.app and its bundled CLI) to close; only
@@ -233,7 +249,9 @@ doesn't hold a switch; anything AccountDeck can't tell apart does. A saved Codex
 while Codex is not using it and no interrupted switch could put it back. An encrypted record exists before
 the refresh token can be spent and holds the renewed login before the saved copy changes, so a crash
 recovers it. AccountDeck never asks twice with one refresh token: a renewal without a clear answer marks
-the account **Sign In Again**; offline it is simply retried.
+the account **Sign In Again**; offline it is simply retried. A saved Codex account that isn't in use and whose
+usage read is refused, although its token says more than an hour is left, is renewed at once: a renewal that
+works needs no new sign-in, and a refused one asks for it.
 
 ### Interrupted switches and Recover
 
@@ -242,7 +260,7 @@ overwriting anything an app changed afterwards; for terminals it puts back the a
 login, never one already renewed. AccountDeck settles an interrupted terminal switch by itself (at start,
 as a job ends, then every 30 s up to 15 minutes): it is put back, or, if Claude Code changed its login
 since, closed with that login kept for good. An interrupted update of the terminals' own login keeps what
-it gave them. Only an unconfirmed login or an unreadable record waits for you, and the banner says what
+it gave them. Only an unconfirmed login or an unreadable record waits for you, and **Needs you** says what
 to do; Recover sets an unreadable record aside, kept encrypted. Claude Desktop and Codex keep the manual
 Recover. Only an unsettled terminal switch, or a record that can't be read, holds terminal switches and
 auto-switch. **Explain Last Switch** shows the secret-free manifest.
@@ -251,63 +269,64 @@ Never use an app's own **Log out** to change accounts: it can invalidate a saved
 
 ## Antigravity
 
-![The Antigravity accounts section (demo mode, synthetic accounts)](images/antigravity.png)
+![Antigravity picked in the dashboard (demo mode, synthetic accounts)](images/antigravity.png)
 
 ### What AccountDeck manages
 
 For Antigravity, AccountDeck manages Google's command-line tool `agy`: the one sign-in `agy` keeps in your
 login keychain (the generic password `gemini`, account `antigravity`), for personal Google accounts. It
 looks for `agy` at `~/.local/bin/agy`, `/opt/homebrew/bin/agy` and `/usr/local/bin/agy`, then on your
-`PATH`. The **Antigravity accounts** section appears once `agy` is installed or an account is saved.
+`PATH`. Antigravity has a card in the dashboard once `agy` is signed in or an account is saved.
 
 Not covered: the Antigravity desktop app and the Antigravity IDE. AccountDeck does not see whether they
 run, and Google describes one sign-in shared by Antigravity's programs on a Mac, so a switch here may
 change their account too: quit them before you switch. Also not covered: work and Google Cloud sign-ins
 ("Antigravity is signed in with a work or Google Cloud sign-in. AccountDeck handles personal Google
 sign-ins only."), and the sign-in T3 Code keeps for its own Antigravity agent. When T3 Code's own
-Antigravity folder exists on the Mac, the section's last line says: "T3 Code keeps its own Antigravity
-sign-in. Switching here does not change it; to use another account there, add another Antigravity
-instance in T3 Code's settings." AccountDeck only checks that the folder exists; it reads nothing in it.
+Antigravity folder exists on the Mac, a switch says: "T3 Code keeps its own Antigravity sign-in. This doesn't
+change it." To use another account there, add another Antigravity instance in T3 Code's settings. AccountDeck
+only checks that the folder exists; it reads nothing in it.
 
 ### Antigravity usage
 
 AccountDeck reads Antigravity's usage with Antigravity's own usage command
 (`agy -p "/usage" --output-format json`), for the account `agy` is signed in to, and only when you ask:
-**Refresh Usage** in the section (once a minute at most; until then it says "Again in …"), and opening the
+**Refresh Usage** on Antigravity's card (once a minute at most; until then it says "Again in …"), and opening the
 menu bar menu or the dashboard while that account's last reading and last try are over 15 minutes old.
-**Read Antigravity usage when I open AccountDeck** in **Settings → General** turns the second off. It never
+**Read Antigravity usage when I open AccountDeck** in **Settings → Advanced** turns the second off. It never
 reads in the background or on a timer, the menu bar's **Refresh Now** does not read it, and paused usage
 checks pause it too. Each run has `agy`'s self-update turned off and starts in a folder of AccountDeck's
 own. After 60 seconds it is asked to end, and 5 seconds later it is stopped. `agy` writes its log for
 that run to `logs/agy-usage.log` in AccountDeck's data folder, readable only by you. An answer counts
 only when `agy` says no turn ran and was signed in to the same account before and after the run.
 
-Each row shows the account's plan and, for each model group, its limits with their resets (5-hour and
-weekly where given), and how old the reading is ("Usage read 4m ago"). A saved account that is not
-signed in can't be read: it shows its last reading with its age, and a percentage limit whose reset has
-passed since then shows full, with "Reset since this reading" (a limit given as an amount shows a dash
-then, and one that is not available stays so). A failed read keeps the last reading and says why.
+Each account shows what is left of each model group (Gemini, and Claude and GPT) with when it resets, and
+how old the reading is ("Read 3 h ago"); its details add the plan and every limit. A saved account that is not
+signed in can't be read: it shows its last reading with its age, and a limit whose reset has passed since then
+shows no number but "refill expected" (one that is not available stays so). A failed read keeps the last reading
+and says why.
 Antigravity's limits raise no alerts, have no forecast and are not counted in the totals or the menu bar
 ring.
 
 ### Saving, adding and switching
 
-**Save Current Account** (or **Save Account** on its row) keeps a copy of the sign-in `agy` holds in
+**Save**, beside an account `agy` is signed in to that isn't saved, keeps a copy of the sign-in `agy` holds in
 AccountDeck's encrypted vault; `agy` itself is not changed. While a saved account stays signed in, its
 copy follows a new sign-in or a new plan, not `agy`'s hourly renewals. **Rename…** and **Remove…** are in
-an account's **More** (⋯) menu. Remove forgets the saved copy: your Google account is not affected, and
+an account's ⋯ menu. Remove forgets the saved copy: your Google account is not affected, and
 `agy` stays signed in as it is.
 
-**Add Antigravity Account** saves the current sign-in first, then takes `agy`'s sign-in out of the
+**Add an Account…**, then **Antigravity** and **Open Sign-In Page**, saves the current sign-in first, then
+takes `agy`'s sign-in out of the
 keychain (on this Mac only; nothing is revoked at Google) and opens `agy` in a Terminal window, where it
 shows its sign-in screen: sign in with Google in the browser (use a private window if the browser picks the
 wrong account). When the new sign-in appears, AccountDeck saves it, and that account stays signed in.
 
-**Cancel** in the section, closing `agy`'s sign-in window, or 15 minutes without a sign-in ends the wait
+**Stop…** while you sign in, closing `agy`'s sign-in window, or 15 minutes without a sign-in ends the wait
 for a sign-in. Closing the window ends that wait at once. If there was an earlier sign-in, the Add waits
-until no `agy` runs and the keychain answers before putting it back. The section shows the Add as ending,
+until no `agy` runs and the keychain answers before putting it back. **Needs you** shows the Add as ending,
 with a message saying what it waits for; other Antigravity actions wait too. A Google sign-in that finishes
-meanwhile is saved and kept, even after Cancel. Writing `agy`'s sign-in while its window is open could
+meanwhile is saved and kept, even after Stop. Writing `agy`'s sign-in while its window is open could
 overwrite a sign-in that had just finished. With no earlier sign-in to put back, the Add ends without
 waiting for `agy` to close. If AccountDeck restarts during an Add, the Add goes on.
 
@@ -315,7 +334,7 @@ Add needs every `agy` closed, because a running session would be signed out. Add
 AccountDeck reads Antigravity's usage ("Antigravity's usage is being checked. Try again in a moment.").
 A work or school sign-in, or one whose form AccountDeck cannot read, is left alone and the Add ends
 with an explanation ([what to do](TROUBLESHOOTING.md#antigravity)). An account whose sign-in Google no
-longer accepts, or whose saved copy is missing, shows **Sign-in needed** and **Sign In Again**, which
+longer accepts, or whose saved copy is missing, shows **Signed out** and **Sign In Again…**, which
 is the same Add for that account; signing in there as someone else saves that sign-in too and leaves
 the account as it was.
 
@@ -324,13 +343,13 @@ saved one), writes an encrypted record of the switch, puts the other account's s
 keeps it, reads it back and checks the account. `agy` picks it up the next time it starts; AccountDeck
 renews nothing. A switch waits until no `agy` runs and never ends one: a running `agy` reads its sign-in
 again when it renews it, about once an hour, and would move to the other account in the middle of its
-work. With `agy` running, choose **Wait for agy to Finish** (**Switch When agy Closes** in the menu bar);
-**Switch Now** works only while none runs. If another `agy` starts while the switch waits, it stops with
+work. With `agy` running, choose **Switch When Antigravity Closes**, in the dashboard or the menu bar; a
+switch goes at once only while none runs. If another `agy` starts while the switch waits, it stops with
 nothing changed and shows itself again for you to confirm. A waiting switch gives up after 30 minutes, when
 its confirmation expires, with nothing changed.
 
-A switch that fails puts the earlier sign-in back. When it can't, or `agy` started in the meantime, the
-section shows "An Antigravity switch didn't finish" with **Recover…**, which asks which sign-in `agy`
+A switch that fails puts the earlier sign-in back. When it can't, or `agy` started in the meantime, **Needs
+you** shows "A switch didn't finish" with **Recover…**, which asks which sign-in `agy`
 keeps: the one from before the switch, the one it was moving to, or what is there now. The first two need
 every `agy` closed. Before putting a sign-in back, Recover reads what `agy` holds: the same account is
 left alone, another account is saved first, and an unreadable sign-in stops it with nothing changed.
@@ -387,12 +406,14 @@ how you use it. Read [Google's terms for Antigravity](https://antigravity.google
 
 ## Usage and alerts
 
-The Now band highlights the next reset; Resetting soon groups nearby refills. A passed reset reads
-**Resetting** until a reading confirms the refill. Last-known readings are labelled and missing usage is
-never shown as zero. A usage answer without the weekly limit counts as a failed check: the last reading
-is kept and the account shows the error. A limit Claude has locked reads **Locked by Claude** and counts
-as out until a reading clears it; a lock has no known end, so that account shows no reset countdown or
-refill. Alerts (low, limit reached, reset confirmed, switch result) respect quiet hours and use macOS
+Each limit shows what is left, or what is used if you choose so under **Show usage as** in Settings → General,
+and when it resets: "in 40m" when it is near, else the day and time. A reset that has passed reads "resetting…"
+until a reading confirms the refill ("refill expected" while the last reading is over an hour old), and a refill
+reads "refilled" with its time for an hour. A reading over an hour old says so under the account's name
+("Reading 3 h old"), and missing usage shows as "–", never as zero. A usage answer without the weekly limit
+counts as a failed check: the last reading is kept and the account shows the error. A limit Claude has locked reads
+**Locked by Claude** and counts as out until a reading clears it; a lock has no known end, so that account shows no
+reset countdown or refill. Alerts (low, limit reached, reset confirmed, switch result) respect quiet hours and use macOS
 notifications through the menu bar item. An alert is raised once per limit cycle. Five come through quiet hours:
 every Claude Code account is out; a switch failed; usage credits are being spent, from half the monthly limit on;
 the terminals go on with paid credits because no account can take over; and, with [linked Macs](#linked-macs), a
@@ -401,14 +422,16 @@ ends or is gone, the run-out, limits that can't be read, a new kind of limit, an
 was copied from another one waits for the end of quiet hours and is told then if it still holds. The rest is not
 sent later; what needs you stands under Needs you. Turning alerts or notifications off still silences them all.
 
-The total counts terminal accounts only: weekly over all counted accounts, 5-hour only over accounts
-that have that limit (nothing about 5-hour shows when none has). Left-out, needs-sign-in, on-hold and
-unread accounts are excluded and named.
+Above the Claude Code rows, **5-hour left** and **Weekly left** give the room across the accounts auto-switch may
+use: weekly over all of them, 5-hour only over those that have that limit ("–" when none has). Accounts left out
+of auto-switch, signed out, on hold or without a reading don't count.
 
 AccountDeck forecasts when the terminal accounts run dry at the pace of the last 6 hours, simulated up to
-7 days ahead to 99 %, each account's room returning at its weekly reset. A confident forecast under 24
-hours, with over an hour's wait for a refill, raises one warning, and once more under 3 hours; both wait
-for the end of quiet hours. Usage credits are real money: when the amount spent rises, AccountDeck alerts at once (at most
+7 days ahead to 99 %, each account's room returning at its weekly reset. The list says it under its title ("With
+Alpha, they last past the next weekly reset", or "they run out about Wed 7:00 PM"). A confident forecast under 24
+hours, with over an hour's wait for a refill, raises one warning, "Terminals may run out before a weekly reset",
+and once more under 3 hours; both wait for the end of quiet hours. Usage credits are real money: when the amount
+spent rises, AccountDeck alerts at once (at most
 hourly per account, critical from half the monthly limit), and when the terminals' account is out with
 credits still able to pay and nobody can take over, one critical alert says so. Credits never gate a
 switch.
@@ -426,11 +449,10 @@ Claude Desktop and Codex account holds, and can use one for you. Antigravity has
 
 ### What you see
 
-An account that holds any shows a chip, for example **2 limit resets**; the total card counts those of the
-terminal accounts. Click the chip, or choose **Limit Resets…** in the account's menu, for the list: each
-reset's name, what it refills, its use-by date and, when it cannot be used right now, why ("It can be used
-only once a limit it refills is reached.", "No limit is below 80% left, so there is nothing to reset right
-now.").
+An account that holds any shows a chip with their number, titled for example "2 limit resets". The account's
+details (click its name, or **Show Details** in its ⋯ menu) list them: each reset's name, what it refills, its
+use-by date and, when it cannot be used right now, why ("It can be used only once a limit it refills is
+reached.", "No limit is below 80% left, so there is nothing to reset right now.").
 
 - **Codex:** the count comes with every usage reading. Nothing more is asked.
 - **Claude:** Claude's usage answer leaves the resets out, so AccountDeck asks once more after a successful
@@ -439,8 +461,8 @@ now.").
   hours for that account and shows the earlier answer with its age. **Read Claude limit resets** in
   Settings → Advanced turns the read off: AccountDeck then shows no limit resets for Claude accounts and
   cannot use one, by your click or automatically. It is on by default. Enabling it queues an ordinary usage refresh; the reset read still
-  respects those intervals and any refusal backoff. Before a successful reset read, **Limit Resets…** says
-  the count is unknown, with the reason and any waiting time. A manual refresh may need to wait for the
+  respects those intervals and any refusal backoff. Before a successful reset read, the account shows no
+  limit resets. A manual refresh may need to wait for the
   15-minute interval even when ordinary usage has already changed.
 
 Anthropic decides where an account's resets are offered. When it answers that they are for claude.ai only,
@@ -449,7 +471,8 @@ claude.ai → Settings → Usage for that account instead.
 
 ### Using one
 
-**Use a Limit Reset…**, in the account's menu or in its list, opens a sheet with the account, the reset (a
+**Use a Limit Reset…** in the account's ⋯ menu, its chip, or **Use…** beside a reset in its details opens a
+sheet with the account, the reset (a
 choice when it holds several kinds), what will happen and what to know first. **Keep It** is the default
 button; **Use Limit Reset** sends it. Nothing is sent before that click, and a reset that is used cannot be
 had back.
@@ -469,10 +492,10 @@ had back.
 AccountDeck looks once more right before it sends: a reset that changed since the sheet was drawn, or that
 is gone, is not used, and the sheet is shown again. The outcome arrives as a report:
 
-- **Limit reset used.** The account's limits are scheduled for refresh, within the request limits.
+- **Used one … on ….** The account's limits are read again, within the request limits.
 - **No limit reset was used**, with the reason: nothing to reset, not available here, another one was just
   started, the sign-in did not work.
-- **Not known yet whether a limit reset was used.** The request went out and no answer came back. The
+- **It is not known whether the limit reset was used.** The request went out and no answer came back. The
   account shows "A limit reset may have been used at …" while AccountDeck reads it again; the next readings
   settle it. Using the same reset again meanwhile repeats the same request, which the provider counts
   once, so one reset can never be used twice by a lost answer.
@@ -484,7 +507,7 @@ that time still keeps the warning and blocks a new use until the matching count 
 refills Fable's weekly limit, and its session limit if it has one; it does not refill all weekly usage.
 
 A use needs a sign-in that works now and a reading under an hour old: an account that needs a sign-in, a
-Codex sign-in about to expire, or a stale reading is refused with what to do first (usually **Refresh**).
+Codex sign-in about to expire, or a stale reading is refused with what to do first (usually **Refresh Now**).
 
 ### Using one automatically
 
@@ -520,7 +543,7 @@ are narrow:
   out, AccountDeck uses no more limit resets by itself and raises the alert **Automatic limit
   resets stopped**. Turn the setting off and on to start again. A reset used before you turned the setting
   off is still checked by the account's next readings, so turning it on later starts afresh.
-- **Telling you.** Each automatic use shows as a report in the dashboard and a line in Recent activity:
+- **Telling you.** Each automatic use shows as a report in the dashboard and a line in **Activity** (in **More**):
   "AccountDeck used one Fable reset on work by itself: every terminal account had 3% left or less." Its
   notification says "Used a limit reset on work" and "It refilled the Fable weekly limit. 1 left on this
   account." A try that used nothing is reported once, with the reason.
@@ -551,6 +574,8 @@ you deploy yourself from this repository
 ([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how). The folder is the
 simplest; through the relay, changes arrive in seconds instead of minutes. AccountDeck still listens on 127.0.0.1
 only.
+
+![The Main Mac's dashboard with two Linked Macs in the picker (demo mode, synthetic accounts)](images/linked-macs.png)
 
 ### Linking a Mac
 
@@ -628,15 +653,15 @@ notification says which. Codex is never borrowed by itself.
 
 ### An account added on a Linked Mac
 
-**Add** on a Linked Mac signs in there and sends the new sign-in to the Main Mac, which keeps it. A new sign-in for an
-account that the Main Mac already has (**Sign In Again**) needs nothing more: the provider's answer shows whose sign-in
-it is. A new account waits at the Main Mac until you accept it there. Until then the Main Mac never switches to it,
-and lends it only to the Mac that added it. Needs you on the Main Mac lists each such account by its e-mail ("MacBook
-Pro added work@example.com") with **Use It Here**; `run.py --link-accept` on the Main Mac asks about each in the same
-way. With the Main Mac's own setting **Ask me here before this Mac uses an account that another Mac added** off
-(Settings → Macs there; it is on by default), such an account is used at once: turn it off only if nobody else can get
-at your other Macs. If an account shows up that you don't know, remove the Mac that added it (below): the accounts it
-added that you didn't accept go with it.
+**Add an Account…** on a Linked Mac signs in there and sends the new sign-in to the Main Mac, which keeps it. A new
+sign-in for an account that the Main Mac already has (**Sign In Again**) needs nothing more: the provider's answer shows
+whose sign-in it is. A new account waits at the Main Mac until you accept it there. Until then the Main Mac never
+switches to it, and lends it only to the Mac that added it. Needs you on the Main Mac lists each such account by its
+e-mail ("MacBook Pro added work@example.com") with **Use It Here**; `run.py --link-accept` on the Main Mac asks about
+each in the same way. With the Main Mac's own setting **Ask me here before this Mac uses an account that another Mac
+added** off (Settings → Macs there; it is on by default), such an account is used at once: turn it off only if nobody
+else can get at your other Macs. If an account shows up that you don't know, remove the Mac that added it (below): the
+accounts it added that you didn't accept go with it.
 
 ### Notifications and quiet hours
 
@@ -739,12 +764,12 @@ plan.
   that Mac. What a Linked Mac holds goes back by itself after the time you set, or with **Give Back** there.
 - **A Codex sign-in that stops working while Codex uses it**, for example after somebody typed another sign-in over it
   in Terminal (`codex login`). AccountDeck saves Codex's sign-in when it switches Codex to another account, when it
-  gives the account to another Mac and after a restore, not while Codex runs, so a sign-in typed over it loses a
-  renewal that Codex made since, as in 2.3. The account looks fine while Codex is on it. AccountDeck notices only
-  after Codex is on another account, at its own next renewal of that sign-in, or at the next sign-in; that can take
-  up to eight days. If another Mac has a working copy put away, the account then mends itself. A whole Mac put back
-  from a backup can show it too (below). Sign in to Codex accounts through AccountDeck (**Add**, **Sign In Again**),
-  and if Codex says an account's sign-in no longer works, choose **Sign In Again** for it: that always works.
+  gives the account to another Mac and after a restore, not while Codex runs, so a sign-in typed over it loses a renewal
+  that Codex made since, as in 2.3. The account looks fine while Codex is on it. AccountDeck notices only after Codex is
+  on another account, at its own next renewal of that sign-in, or at the next sign-in; that can take up to eight days.
+  If another Mac has a working copy put away, the account then mends itself. A whole Mac put back from a backup can show
+  it too (below). Sign in to Codex accounts through AccountDeck (**Add an Account…**, **Sign In Again**), and if Codex
+  says an account's sign-in no longer works, choose **Sign In Again** for it: that always works.
 - **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
   worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
   sign-in.
@@ -842,14 +867,14 @@ under Needs you.
 
 Every 5 minutes, and when you open its menu or its dashboard, an installed AccountDeck asks GitHub whether a
 newer release is out, so it hears of one within minutes. Each check is one small request that names only
-AccountDeck's version; after checks that fail it waits longer, up to an hour. When one is out, the dashboard
-shows "AccountDeck X is available. You have Y." with **Update…**, **What's New** and **Skip This Version**,
-the menu bar menu shows **Update to X…**, and one notification says so. **Update…** says what will happen,
-then opens a Terminal window that installs the release with the same installer as a manual update: it keeps
-every saved account, restarts only AccountDeck and puts the previous version back if the new one is not
-healthy. Open Claude, Codex and `agy` sessions are not touched. It is disabled while another action or a
-sign-in is in progress (an Antigravity Add counts until it has ended), and while an update started from
-AccountDeck is still running ("An update is already running in a Terminal window.").
+AccountDeck's version; after checks that fail it waits longer, up to an hour. When one is out, the dashboard's
+toolbar and the menu bar menu offer **Update to X…**, and one notification says so. **Update to X…** first says
+what will happen, with **What's New** and **Skip This Version**; **Update** then opens a Terminal window that
+installs the release with the same installer as a manual update: it keeps every saved account, restarts only
+AccountDeck and puts the previous version back if the new one is not healthy. Open Claude, Codex and `agy`
+sessions are not touched. **Update** is off, and says why, while another action or a sign-in is in progress (an
+Antigravity Add counts until it has ended), and while an update started from AccountDeck is still running ("An
+update is already running in a Terminal window.").
 
 **Settings → About** shows what the last check found, with **Check for updates automatically** (turn it off
 and AccountDeck never asks) and **Check Now**. `run.py` started straight from a git checkout does not check; a
@@ -887,7 +912,7 @@ confirmed.
 ## Accounts from the PC (optional)
 
 Most people never need this. AccountDeck 2 began on Windows; that build is retired, and this one keeps
-only the Mac's side of the move. **Settings → Advanced → Import from PC…** (or `run.py --import-from-pc
+only the Mac's side of the move. **Import from PC…** in the dashboard's **More** menu (or `run.py --import-from-pc
 BUNDLE --passphrase-file FILE` against the running service) imports an `.adeck` bundle exported by the
 Windows build and shows its confirmation code; `run.py --move-status` prints the import status. An
 account still signed in on the PC is listed without a sign-in and is never read or switched until its

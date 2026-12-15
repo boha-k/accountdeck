@@ -24,27 +24,27 @@ safety copy it makes first, and what to do in the rare case one goes wrong.
 
 Every 5 minutes, and when you open its menu or its dashboard, an installed AccountDeck asks GitHub whether a
 newer release is out ([what it sends](#is-there-a-newer-version)), so it hears of one within minutes. When one
-is, the dashboard shows it above your accounts:
+is, the dashboard's toolbar offers it:
 
-![The update prompt in the dashboard (demo mode)](images/update-prompt.png)
+![The dashboard's toolbar offering Update to 2.5.0… (demo mode)](images/update-prompt.png)
 
-- **Update…** first says what will happen: AccountDeck downloads the release from GitHub, checks its
-  SHA-256 and installs it in a Terminal window; every saved account is kept and only AccountDeck restarts,
-  so open Claude, Codex and `agy` sessions are not touched; if the new version does not start, the
-  installer puts the one you have back. Choose **Update** and a Terminal window opens. It runs the
-  installed `get.sh --version X`, which shows the steps [below](#what-an-update-does-step-by-step) as they
-  happen. AccountDeck stops while the new version goes in, so its dashboard window closes (a browser tab
-  loses its connection); when AccountDeck is back in the menu bar, choose **Open Dashboard**.
-- **What's New** opens the release's page on GitHub in your browser.
-- **Skip This Version** hides the prompt for that version. A later version is offered again, and
+- **Update to X…** first asks "Update to AccountDeck X?". **Update** goes ahead: AccountDeck downloads the
+  release from GitHub, checks its SHA-256 and installs it in a Terminal window; every saved account is kept
+  and only AccountDeck restarts, so open Claude, Codex and `agy` sessions are not touched; if the new version
+  does not start, the installer puts the one you have back. The Terminal window runs the installed
+  `get.sh --version X`, which shows the steps [below](#what-an-update-does-step-by-step) as they happen.
+  AccountDeck stops while the new version goes in, so its dashboard window closes (a browser tab loses its
+  connection); once its icon is back in the menu bar, choose **Open AccountDeck** there.
+- **What's New**, in the same sheet, opens the release's page on GitHub in your browser.
+- **Skip This Version**, there too, stops offering that version. A later version is offered again, and
   **Check Now** in **Settings → About** offers the skipped one again.
 
 The menu bar menu offers the same as **Update to X…**, whose confirmation also has **What's New** and
 **Skip This Version**, and one macOS notification says that the version is out (it waits for the end of
 quiet hours; none comes while notifications are off). While another action, such as a switch, or a
-sign-in is in progress, **Update…** is disabled and the banner says why: finish or cancel it first. While
-an update started from AccountDeck is running, **Update…** is disabled too, with "An update is already
-running in a Terminal window."
+sign-in is in progress, **Update** is off and the sheet says why: finish or cancel it first. While an update
+started from AccountDeck is running, **Update** is off too, with "An update is already running in a Terminal
+window."
 
 **Settings → About** shows what the last check found, with **Check for updates automatically** (on unless
 you turn it off; off, AccountDeck never asks GitHub) and **Check Now**. Only an installed copy asks, also one
@@ -160,6 +160,15 @@ rolls back like any other.
 AccountDeck 2.0 and 2.1 don't know Antigravity. If one of them runs on this data again, after a rollback
 for example, it opens it as before, doesn't show the Antigravity accounts and leaves them and their saved
 sign-ins alone; the next update finds them again.
+
+### Linked Macs' tables
+
+The first start of 2.4 adds four empty tables for [Linked Macs](GUIDE.md#linked-macs) to `accounts.sqlite3`
+(`link_meta`, `link_peers`, `link_accounts` and `link_moves`) in the same way: after a backup into `backups/`
+when the database holds data, and nothing else in it changes. It also writes the vault record `cli-live`, which
+says which account's login Claude Code holds, in a new form (`"v": 2`). Nothing goes into the Keychain until you
+link this Mac. If 2.3.0 runs on this data again, after a rollback for example, it opens it as before, with the same
+accounts and saved sign-ins, and leaves the new tables alone.
 
 ## The sign-in snapshot (`update-backups/`)
 

@@ -8,7 +8,7 @@ and switches Claude Code, Claude Desktop, Codex and Antigravity's `agy` between 
 [![macOS 14+ on Apple silicon](https://img.shields.io/badge/macOS-14%2B%20%C2%B7%20Apple%20silicon-lightgrey.svg)](#requirements)
 [![Latest release](https://img.shields.io/github/v/release/boha-k/accountdeck)](https://github.com/boha-k/accountdeck/releases/latest)
 
-![The AccountDeck dashboard in dark mode, showing synthetic demo accounts](docs/images/dashboard-dark.png)
+![The AccountDeck dashboard in dark mode (demo mode, synthetic accounts)](docs/images/dashboard-dark.png)
 
 ## What it does
 
@@ -129,44 +129,42 @@ What the installer does to your Mac:
 
 **Opening it.** The installer opens AccountDeck 2; later, open it from your Applications folder or with
 Spotlight. It has no Dock icon: a ring appears in the menu bar, and the dashboard opens in its own
-window. Closing the window leaves AccountDeck running; **Open Dashboard** in the menu bar item brings it
-back.
+window. Closing the window leaves AccountDeck running; **Open AccountDeck** in the menu bar item's menu
+brings it back.
 
 **What macOS asks.**
 
 - *"AccountDeck 2" would like to send you notifications.* Choose **Allow** to get alerts about low
-  limits, refills, switches and sign-ins due. You can change it later in System Settings ›
+  limits, refills, switches and sign-ins that end. You can change it later in System Settings ›
   Notifications.
 - *security wants to use your confidential information stored in "Claude Code-credentials" (or "Claude
   Safe Storage") in your keychain.* This can appear when AccountDeck first reads Claude Code's login or
   Claude Desktop's key. Choose **Allow**. **Always Allow** is not needed, and it would let any program
   that uses Apple's `security` tool read that item without asking. AccountDeck's own key is created
   without a prompt.
-- If you turn on **Open at login** (in **Settings → Menu Bar & Login**, or **Start at Login** in the
-  menu bar menu), macOS lists AccountDeck 2 in System Settings › General › Login Items, where you can also
-  switch it off.
+- If you turn on **Open at login** (in **Settings → General**), macOS lists AccountDeck 2 in System
+  Settings › General › Login Items, where you can also switch it off.
 
 **Claude Code in terminals.** Sign in to Claude Code once as usual. AccountDeck saves that login by itself
-and says "Saved Claude Code's current sign-in as …". To add another account, choose **Add Account** in
-**Claude Code accounts**, then **Open Terminal**: sign in there with the other account and close that
-window to finish. If the browser signs in with the wrong account, use a private window. Add as many
-accounts as you use; auto-switch needs at least two.
+and says "Saved Claude Code's current sign-in as …". To add another account, choose + (**Add an Account…**,
+⌘N), then **Claude Code** and **Open Sign-In Page**: sign in with the other account in the Terminal window
+that opens, and close that window to finish. If the browser signs in with the wrong account, use a private
+window. Add as many accounts as you use; auto-switch needs at least two.
 
-**Codex.** Sign in to Codex once. In **Codex accounts**, **Save Current Account** saves the account Codex
-uses. **Add Codex Account** starts Codex's own sign-in in a separate folder: choose **Open Sign-In Page**,
-sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in stays in place. Codex
-must keep its sign-in in `~/.codex/auth.json`, which is its default
+**Codex.** Sign in to Codex once. AccountDeck shows the account Codex uses as **Not saved**, and **Save**
+saves it. **Add an Account…**, then **Codex**, starts Codex's own sign-in in a separate folder: choose
+**Open Sign-In Page**, sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in
+stays in place. Codex must keep its sign-in in `~/.codex/auth.json`, which is its default
 ([details](docs/TROUBLESHOOTING.md#codex-codex-keeps-its-sign-in-in-the-macos-keychain)).
 
-**Claude Desktop.** Sign in to Claude Desktop once. In **Claude Desktop accounts**, **Save Current
-Account** saves the account Claude is signed in to. **Add Desktop Account** saves that one too, signs
-Claude out and reopens it on its sign-in screen: sign in there with the other account, then choose
-**Save Account**. Each of these closes and reopens Claude, so AccountDeck first shows what will happen
-and waits for your go-ahead; finish Chat and Cowork work first. With Claude Desktop closed and no account
-to show, the section stays a single line.
+**Claude Desktop.** Sign in to Claude Desktop once. The account Claude is signed in to shows **Not
+saved**, and **Save** saves it. **Add an Account…**, then **Claude Desktop**, saves that one too and reopens
+Claude on its sign-in screen: sign in there with the other account, then choose **Save Account**. Each of
+these closes and reopens Claude, so AccountDeck first shows what will happen and waits for your go-ahead;
+finish Chat and Cowork work first.
 
-**Antigravity.** Sign in to `agy` once. In **Antigravity accounts**, **Save Current Account** saves the
-account `agy` uses. **Add Antigravity Account** opens `agy` in a Terminal window, where you sign in with
+**Antigravity.** Sign in to `agy` once. The account `agy` uses shows **Not saved**, and **Save** saves it.
+**Add an Account…**, then **Antigravity**, opens `agy` in a Terminal window, where you sign in with
 another Google account; close every `agy` session first, since a running one would be signed out. Before
 the first of these, AccountDeck shows a note about Google's terms for Antigravity once
 ([what it says](docs/GUIDE.md#googles-terms)).
@@ -179,10 +177,10 @@ dashboard shows.
 
 ## Updating
 
-When a new release is out, the dashboard says "AccountDeck X is available. You have Y." with **Update…**,
-**What's New** and **Skip This Version**; the menu bar menu shows **Update to X…**, and one notification
-says so. **Update…** first says what will happen, then runs the installed updater in a Terminal window,
-where you can follow it. You can also run the updater yourself, or the install command again:
+When a new release is out, the dashboard's toolbar and the menu bar menu offer **Update to X…**, and one
+notification says so. **Update to X…** first says what will happen, with **What's New** and **Skip This
+Version**; **Update** then runs the installed updater in a Terminal window, where you can follow it. You can
+also run the updater yourself, or the install command again:
 
 ```sh
 bash "$HOME/Library/Application Support/AccountDeck2/app/get.sh"

@@ -21,7 +21,7 @@ for your problem below. Each entry says what you see and what to do.
 - [AccountDeck found damage in its database](#accountdeck-found-damage-in-its-database)
 - [Open at login does not start it](#open-at-login-does-not-start-it)
 - [No update prompt](#no-update-prompt)
-- [Update… is disabled](#update-is-disabled)
+- [Update is disabled](#update-is-disabled)
 - [An update was rolled back](#an-update-was-rolled-back)
 - [Linked Macs](#linked-macs)
 - [Reporting a problem](#reporting-a-problem)
@@ -43,7 +43,8 @@ or the folder, the other Macs, moves not yet confirmed and the versions. It only
 secret and no email address, and works whether AccountDeck is running or not.
 It exits 0 when healthy and 1 when something fails. Add `--json` for the same report as JSON.
 
-The dashboard runs the checks every 5 minutes and shows them under **Health**. For Antigravity, it uses
+The dashboard runs the checks every 5 minutes and shows them in **Diagnostics**, in its **More** menu. For
+Antigravity, it uses
 the remembered sign-in state and `agy` version; until the version is checked it says so. Opening
 AccountDeck or acting on Antigravity checks `agy --version` once per installed file during a service run.
 The report run by hand shows no `agy` version and does not run `agy`.
@@ -101,7 +102,7 @@ confidential information stored in … in your keychain".
 - "Open Claude Desktop on this Mac once, then try again" means Claude Desktop has not created its key
   yet. "macOS did not let AccountDeck read Claude Desktop's key" means the Keychain refused: unlock it or
   choose Allow when macOS asks.
-- For Antigravity the section says "The keychain is locked, or macOS did not let AccountDeck read
+- For Antigravity AccountDeck says "The keychain is locked, or macOS did not let AccountDeck read
   Antigravity's sign-in. Unlock it, or choose Allow, and try again." or "The keychain did not answer in time
   when AccountDeck read Antigravity's sign-in. If macOS is asking for permission, answer it and try again."
 
@@ -113,11 +114,12 @@ and you have to sign in to each account again. It never makes a new key over old
 
 macOS asks once, the first time AccountDeck starts, whether AccountDeck 2 may send notifications.
 
-- **You chose Don't Allow.** The menu bar menu shows **Turn On Notifications…**, which opens System
-  Settings › Notifications. Allow AccountDeck 2 there. Until you do, **Settings → Notifications** in the
-  dashboard says "Mac notifications are off".
-- **The menu shows "Notifications Unavailable — Reinstall AccountDeck 2".** macOS refused this copy's
-  identity. Run the installer again; it rebuilds and re-signs the app.
+- **You chose Don't Allow.** **Settings → Notifications** in the dashboard says "macOS blocks them. Allow
+  AccountDeck 2 in System Settings › Notifications." **Open System Settings…** opens that page: allow
+  AccountDeck 2 there.
+- **"macOS doesn't accept them from this copy of AccountDeck 2."** macOS refused this copy's identity. Run the
+  installer again; it rebuilds and re-signs the app.
+- **"They come from the menu bar item."** Turn on **Show in the menu bar** in **Settings → General**.
 - **Nothing arrives.** **Settings → Notifications → Send Test** sends one. Quiet hours hold back all but
   critical alerts, and an alert is raised once per limit cycle.
 
@@ -152,8 +154,8 @@ terminals you want it to manage).
 
 ## Antigravity
 
-The **Antigravity accounts** section says what is wrong in a note above its accounts, on a row, or as the
-reason a button can't be used (hold the pointer over it). Each row below gives the words and what to do.
+With Antigravity picked, AccountDeck says what is wrong under **Needs you**, on an account, or as the reason
+a button can't be used (hold the pointer over it). Each row below gives the words and what to do.
 In the messages, `{email}` is the earlier account's address (or "the earlier sign-in"), `{label}` is its
 saved name, and `{message}` is the explanation the Add shows while it waits.
 
@@ -170,25 +172,25 @@ saved name, and `{message}` is the explanation the Add shows while it waits.
 | agy started again. Nothing was changed. | An `agy` started just before the switch would have changed its sign-in. Quit it and choose **Switch** again. |
 | agy's sign-in changed. Review the switch again. | `agy` was signed in to another account after you confirmed. Nothing was changed; choose **Switch** again. |
 | agy's sign-in did not read back as the selected account. The earlier sign-in is back. | The keychain item did not hold the selected account after the switch wrote it, so AccountDeck put the earlier sign-in back. Try again; if it keeps happening, [report it](#reporting-a-problem). |
-| Quit agy first: adding an account signs agy out, and AccountDeck never stops it. | Add takes `agy`'s sign-in out while you sign in, so a running session would be signed out. Quit every `agy`, then choose **Add Antigravity Account** again. |
+| Quit agy first: adding an account signs agy out, and AccountDeck never stops it. | Add takes `agy`'s sign-in out while you sign in, so a running session would be signed out. Quit every `agy`, then choose **Add an Account…** and **Antigravity** again. |
 | Close every agy session first: while you add an account agy has no sign-in on this Mac, so a running session would be signed out. / Close every agy session first: a running session would move to the account put back. | An `agy` session is running: it was there when you chose the action, or it started just before AccountDeck would have written. Nothing was changed. Quit every `agy` yourself, then choose the action again. |
 | agy's sign-in changed just now, so AccountDeck changed nothing. Try again. | `agy`'s sign-in changed in the moment between AccountDeck's look at it and its write for a Switch, an Add or a Recover. Nothing was changed; choose the action again. |
-| Antigravity's usage is being checked. Try again in a moment. | Let AccountDeck's usage read finish, then choose **Add Antigravity Account** again. |
-| Close agy's sign-in window. AccountDeck puts {email} back as soon as agy has closed. | The Add is ending. Close its Terminal sign-in window; the earlier sign-in comes back only once no `agy` runs. A Google sign-in that finishes meanwhile is saved and kept, even after **Cancel**. |
+| Antigravity's usage is being checked. Try again in a moment. | Let AccountDeck's usage read finish, then choose **Add an Account…** and **Antigravity** again. |
+| Close agy's sign-in window. AccountDeck puts {email} back as soon as agy has closed. | The Add is ending. Close its Terminal sign-in window; the earlier sign-in comes back only once no `agy` runs. A Google sign-in that finishes meanwhile is saved and kept, even after **Stop Signing In**. |
 | Close every agy session. AccountDeck puts {email} back as soon as none runs. | The sign-in window has closed, but another `agy` still runs. End those sessions to let the Add finish putting the earlier sign-in back. |
 | The keychain is locked or did not answer, so AccountDeck cannot put {email} back yet. Unlock it, or choose Allow when macOS asks: AccountDeck tries again in a moment. | The Add stays open while AccountDeck waits for the keychain. Unlock it, or choose **Allow** when asked; AccountDeck tries again by itself. |
 | AccountDeck could not put {email} back yet. It tries again in a moment. | The earlier sign-in could not be written or did not read back as expected. AccountDeck keeps the Add open and tries again. |
 | Wait until the Add has ended. {message} | Another Antigravity action must wait. Follow the explanation after the first sentence; cancelling the Add does not end this wait while `agy` still runs. |
-| Nobody signed in within 15 minutes, so the Add ended. The earlier sign-in is back. | Nothing is lost. Choose **Add Antigravity Account** again and finish the Google sign-in in the Terminal window within 15 minutes. |
+| Nobody signed in within 15 minutes, so the Add ended. The earlier sign-in is back. | Nothing is lost. Choose **Add an Account…** and **Antigravity** again and finish the Google sign-in in the Terminal window within 15 minutes. |
 | agy's sign-in window closed before anyone signed in, so the Add ended. The earlier sign-in is back. | Closing the window ends the Add without waiting for 15 minutes. The earlier sign-in has been restored after every `agy` closed. |
-| Cancelled. The earlier sign-in is back. | The Add has ended after **Cancel**, and `agy` has its earlier sign-in again. |
+| Cancelled. The earlier sign-in is back. | The Add has ended after **Stop Signing In**, and `agy` has its earlier sign-in again. |
 | The sign-in had finished, so it stays and the earlier one was not put back. | This follows the saved sign-in's message when a Google sign-in finishes before the cancelled Add ends. The new sign-in is saved and kept; the earlier one stays saved too. |
 | AccountDeck cannot save a work or school sign-in, so it left the one in agy alone. | The Add has ended and that sign-in stays in `agy`. AccountDeck handles personal Google sign-ins only. If an earlier account was saved, the message below says how to return to it. |
 | {label} is saved: to go back to it, sign out of the other account in agy first, then choose Switch. | This follows an Add that ends with a sign-in AccountDeck cannot save. To return to the saved account, sign out of that unsupported sign-in in `agy`, close every `agy`, then choose **Switch** in AccountDeck. |
 | You signed in as …, not …. | During **Sign In Again** the browser signed in with another Google account. That sign-in is saved as an account of its own; choose **Sign In Again** once more and use the right account (a private browser window helps). |
 | An Antigravity switch didn't finish | The switch could neither finish nor put the earlier sign-in back. Choose **Recover…** and pick the sign-in `agy` keeps: the one from before, the one the switch was moving to, or what it has now. Putting one back needs every `agy` closed. Recover leaves the same account alone, saves another account first, and writes nothing if the sign-in cannot be read. |
 | Recover changes nothing until AccountDeck can read agy's sign-in. | The message before this sentence says why the current sign-in cannot be read. Resolve that first, then choose **Recover…** again. Keeping what `agy` has needs no write. |
-| Sign-in needed | Google no longer accepts the account's sign-in ("Google no longer accepts this account's Antigravity sign-in. Sign in again."), or its saved copy is missing. Choose **Sign In Again**. |
+| Signed out | Google no longer accepts the account's sign-in ("Google no longer accepts this account's Antigravity sign-in. Sign in again."), or its saved copy is missing. Choose **Sign In Again…**. |
 | Open the dashboard and read the note about Google's terms for Antigravity first. | The menu bar says this when you switch before you have read [the note](GUIDE.md#googles-terms). Choose **Switch** in the dashboard once; it shows the note first. |
 | Again in 42s | Usage can be read once a minute; **Refresh Usage** works again when the countdown ends. |
 | Usage checks are paused. Turn them back on in Settings. | Paused usage checks pause Antigravity's too. |
@@ -196,7 +198,7 @@ saved name, and `{message}` is the explanation the Add shows while it waits.
 | Couldn't read usage: agy did not answer in time. | `agy` took over 60 seconds and was stopped. The last reading stays; try again later. |
 | Couldn't read usage: AccountDeck could not read agy's answer. | `agy` gave no usage answer AccountDeck could accept: the command failed, or its answer is in a form AccountDeck does not know (perhaps after an update of `agy`). The last reading stays. Try `/usage` in `agy` itself; [report it](#reporting-a-problem) if it keeps happening, without posting `agy-usage.log`. |
 | Couldn't read usage: agy could not be started. Check that it is installed. | Install `agy` again, or check that it runs in a terminal. |
-| Usage read 3h ago / No usage reading yet | Only the account `agy` is signed in to can be read: on **Refresh Usage**, and when you open AccountDeck over 15 minutes after its last reading and the last try (unless **Read Antigravity usage when I open AccountDeck** is off in **Settings → General**). A saved account that is not signed in shows its last reading; switch to it to read it again. |
+| Read 3 h ago / no reading yet | Only the account `agy` is signed in to can be read: on **Refresh Usage**, and when you open AccountDeck over 15 minutes after its last reading and the last try (unless **Read Antigravity usage when I open AccountDeck** is off in **Settings → Advanced**). A saved account that is not signed in shows its last reading; switch to it to read it again. |
 
 Change Antigravity accounts in AccountDeck, never with `/logout` in `agy`: it deletes the sign-in `agy`
 keeps. The exception is an Add whose message asks you to sign out of an unsupported sign-in before
@@ -215,18 +217,17 @@ Antigravity account, and the accounts saved before stay as they are.
 
 ## Limit resets
 
-What the **Limit Resets** list, the **Use a Limit Reset…** sheet or its report can say
+What an account's details, the **Use a Limit Reset…** sheet or its report can say
 ([the guide](GUIDE.md#limit-resets) explains the feature):
 
 | It says | What to do |
 |---|---|
-| No chip and no **Limit Resets…** in a Claude account's menu | Check **Read Claude limit resets** in Settings → Advanced. It is on by default; frozen imported accounts are also excluded. |
-| The number of limit resets is not known yet. | No reset read has succeeded. The list explains the last refusal or waiting time. Reads follow ordinary usage, at most hourly or every 15 minutes after Refresh; a refusal pauses them for six hours. |
+| No chip and no **Use a Limit Reset…** in a Claude account's ⋯ menu | Check **Read Claude limit resets** in Settings → Advanced. It is on by default; frozen imported accounts are also excluded. Or no reset read has succeeded yet: reads follow ordinary usage, at most hourly or every 15 minutes after Refresh; a refusal pauses them for six hours. |
 | Anthropic offers this account's limit resets on claude.ai only. | Anthropic's answer for this account. Nothing can be used from AccountDeck: open claude.ai → Settings → Usage, signed in to that account. Other sentences in this place (the plan gets none, the seat gets none, turned off for now) are Anthropic's reasons too. |
 | It can be used only once a limit it refills is reached. / Anthropic offers another of this account's limit resets first. / Anthropic has paused this limit reset for now. | That reset cannot be used now. The first two change by themselves; a paused one is Anthropic's to release. |
 | No limit is below 80% left, so there is nothing to reset right now. | Codex applies a reset only when a limit it covers has less than 80% left. Nothing would be used, so AccountDeck does not ask. |
-| Codex did not list this limit reset just now, so it cannot be chosen here. | Codex gave the count without the details. **Refresh** the account and try again. |
-| Its last reading is over an hour old. Refresh it first. / Its limit resets were last read too long ago. Refresh it first. | A use starts from a recent reading. **Refresh** the account, wait for the reading, then choose **Use a Limit Reset…** again. |
+| Codex did not list this limit reset just now, so it cannot be chosen here. | Codex gave the count without the details. Choose **Refresh Now** and try again. |
+| Its last reading is over an hour old. Refresh it first. / Its limit resets were last read too long ago. Refresh it first. | A use starts from a recent reading. Choose **Refresh Now**, wait for the reading, then choose **Use a Limit Reset…** again. |
 | Its Codex sign-in is about to expire… / Its saved sign-in token has expired… / This account needs a new sign-in first. | AccountDeck never renews a sign-in to use a reset. Do what the sentence says (refresh the account, open it in its app once, or **Sign In Again**), then try again. |
 | Anthropic refused the last read of this account's limit resets. AccountDeck reads them again later. | After a refusal (or three failed reads) AccountDeck waits 6 hours for that account. The usage readings are not affected. |
 | This plan has expired. Review it again. / This limit reset changed. Review it again. | The sheet was open over 5 minutes, or the account's resets changed meanwhile. The sheet is drawn again; nothing was sent. |
@@ -236,7 +237,7 @@ What the **Limit Resets** list, the **Use a Limit Reset…** sheet or its report
 | Automatic limit resets stopped | With **Use a limit reset when every terminal account is out** on, a reading taken 10 minutes or more after a reset AccountDeck used by itself still showed that limit out (or what AccountDeck remembered of its last automatic reset could not be read). No further reset is used automatically. Look at the account's usage on claude.ai, then turn the setting off and on in Settings → Auto-Switch to start again. |
 | A limit reset could not be used automatically | Every terminal account was out and the try used nothing; the reason follows, as in "No limit reset was used: …". AccountDeck tries again by itself after 10 minutes, then later each time (an hour at most), and takes another account's reset first after two tries. |
 | Limit reset on …: outcome not known | An automatic use got no answer. As with your own use, the account is read again; until a reading settles it, AccountDeck uses no other limit reset by itself. |
-| Every terminal account is out and no limit reset is used by itself | Check, in this order: the setting, **Switch accounts automatically** and **Read Claude limit resets** are on; every account auto-switch could use has 3 % or less left of its weekly or Fable weekly limit (the account in use: your switch point, if you set that below 3 % left) in a reading under 15 minutes old (one with room, or one that cannot be read, holds it back, and so does a reading from before a limit reset used on that account or from the 10 minutes after it); no such limit refills by itself within 10 minutes; an account that is out holds a reset its list would let you use now and that refills the limit that is out (a reset that needs a limit reached first shows as usable only after the next hourly read; accounts left out of auto-switch are never reset); the last automatic reset was over an hour ago and a reading has shown its refill; no other action is running. The health report says whether automatic limit resets are on or stopped. |
+| Every terminal account is out and no limit reset is used by itself | Check, in this order: the setting, **Switch terminals automatically** and **Read Claude limit resets** are on; every account auto-switch could use has 3 % or less left of its weekly or Fable weekly limit (the account in use: your switch point, if you set that below 3 % left) in a reading under 15 minutes old (one with room, or one that cannot be read, holds it back, and so does a reading from before a limit reset used on that account or from the 10 minutes after it); no such limit refills by itself within 10 minutes; an account that is out holds a reset its list would let you use now and that refills the limit that is out (a reset that needs a limit reached first shows as usable only after the next hourly read; accounts left out of auto-switch are never reset); the last automatic reset was over an hour ago and a reading has shown its refill; no other action is running. The health report says whether automatic limit resets are on or stopped. |
 
 ## Port 53157 is busy
 
@@ -251,19 +252,20 @@ lsof -nP -iTCP:53157 -sTCP:LISTEN
 
 ## "Sign In Again"
 
-An account shows **Sign In Again** (or "Needs sign-in") when its saved login can no longer be used:
+An account shows **Signed out** and **Sign In Again…** when its saved login can no longer be used:
 
-- a Claude Code login ended (they end about 30 days after you sign in; the **Sign-ins due** card lists
-  the ones ending soon);
+- a Claude Code login ended (they end about 30 days after you sign in; **Needs you** lists the ones that
+  end within the week);
 - Claude or OpenAI refused the saved login when AccountDeck tried to renew it;
 - a renewal got no clear answer: AccountDeck never sends the same refresh token twice, so it asks you to
   sign in instead;
 - Google refused an Antigravity account's sign-in when its usage was read, or its saved copy is missing.
 
-For a Claude Code account, choose **Sign In Again**: a Terminal window opens, you sign in with that
-account and close the window. For a Codex account, add it again with **Add Codex Account**. For an
-Antigravity account, quit every `agy`, choose **Sign In Again** and sign in with Google from the Terminal
-window that opens. Use a private browser window if the sign-in picks the wrong account.
+For a Claude Code account, choose **Sign In Again…**: a Terminal window opens, you sign in with that
+account and close the window. For a Codex account, choose **Sign In Again…**, sign in to ChatGPT as that
+account, then **Save Sign-In**. For an Antigravity account, quit every `agy`, choose **Sign In Again…** and
+sign in with Google from the Terminal window that opens. Use a private browser window if the sign-in picks
+the wrong account.
 
 An account Claude has put **On hold** is different: signing in again does not help, and AccountDeck does
 not ask you to.
@@ -284,9 +286,9 @@ nothing; report it.
 
 ## Open at login does not start it
 
-If the menu bar says "macOS has AccountDeck 2 switched off in System Settings › General › Login Items",
-switch it on there. **Open at login** in **Settings → Menu Bar & Login** (or **Start at Login** in the
-menu bar menu) adds or removes the LaunchAgent itself.
+If **Diagnostics** (in the dashboard's **More** menu) or `run.py --doctor` says "macOS has AccountDeck's login
+item switched off.", switch it on in System Settings › General › Login Items. **Open at login** in **Settings →
+General** adds or removes the LaunchAgent itself.
 
 ## No update prompt
 
@@ -307,20 +309,20 @@ installed copy. **Settings → About** says what the last check found:
   version is offered by itself.
 - **"Not checked yet".** The first check runs 30 seconds after AccountDeck starts, or as soon as you open
   the menu or the dashboard.
-- **"AccountDeck X is up to date".** There is no newer release. Commits on `main` between releases are not
+- **"AccountDeck is up to date."** There is no newer release. Commits on `main` between releases are not
   offered.
 
 The notification comes once per version, waits for the end of quiet hours and is not sent while
-notifications are off; the banner and the menu bar item still show the update.
+notifications are off; the dashboard's toolbar and the menu bar menu still offer **Update to X…**.
 
-## Update… is disabled
+## Update is disabled
 
-The banner says why, after "You have Y." (and so does the button's tooltip):
+The sheet that **Update to X…** opens says why, under "This can't start yet.":
 
 - "Finish or cancel the current action first." or "Finish or cancel the sign-in first.": a switch, another
   action or a sign-in is in progress, and restarting AccountDeck now would cut it short. Let it finish or
   cancel it, and the button comes back. An Antigravity Add that is ending says "Wait until the Antigravity
-  Add has ended."; the Antigravity section says what it waits for ([Antigravity](#antigravity)).
+  Add has ended."; **Needs you** says what it waits for ([Antigravity](#antigravity)).
 - "An update is already running in a Terminal window.": an update you started from AccountDeck is still
   running. Follow it in that window and let it finish.
 - "This copy has no get.sh to update with. …": the installed app folder lacks the updater. Install the

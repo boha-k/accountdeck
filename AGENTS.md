@@ -169,7 +169,8 @@ copy that is running offers it in its update prompt. Push one only when the main
   the record of the use (`last` in `limit_resets`) is saved before the request is sent, as the request key is. A
   reading taken 10 minutes or more after a reset that still shows its limit at the bar stops automatic resets,
   with an alert, until the user turns the setting off and on; so does a record that cannot be read back. Every
-  automatic use writes an event and an alert that name the account, the reset and the reason. Nothing else uses
+  automatic use writes an event that names the account, the reset and the reason, and an alert that names the
+  account, what the reset refilled and, when known, how many limit resets it has left. Nothing else uses
   a reset: the scheduler, auto-switch, the limit-error watch, the runway, alerts and the recommender never reach
   it. Never two resets for one click or one decision: the request key
   (Codex's `idempotencyKey`, Claude's `request_id`, a UUID 4) is saved before the request is sent and sent again

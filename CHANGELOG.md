@@ -57,6 +57,14 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   one blue card and every other account in a list below. **Needs you** says what needs you, the same in the
   window, the menu and the picker. Settings have a pane for each topic and are about the Mac you sit at, and
   every clock time follows this Mac's 12- or 24-hour setting. The menu bar menu shows one section per Mac, the Main Mac first.
+- Usage now shows what is **left** where you never chose; it showed what is used. The setting is **Show usage as** in
+  Settings → General; a choice you made before stays.
+- **A saved login is renewed once before you are asked to sign in again.** When Claude Code has lost its login while
+  `~/.claude.json` still names the account, AccountDeck renews that account's saved login once. When that works, the
+  login goes into Claude Code (the alert "Terminal login updated"); only when Claude refuses it does the account ask
+  for a sign-in, where 2.3.0 asked at once. A saved Codex account that isn't in use, whose usage read is refused
+  although its token says more than an hour is left, is renewed at once; 2.3.0 waited until 48 hours or less were
+  left. The cost: a Claude Code session still running on the older login is refused at its next renewal.
 - **Quiet hours.** Five alerts come through them: every Claude Code account is out; a switch failed; usage
   credits are being spent, from half the monthly limit on; the terminals go on with paid credits because no
   account can take over; and, with linked Macs, a swap that can't be made. An alert about a sign-in that ends or
