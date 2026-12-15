@@ -101,8 +101,8 @@ CLAIM_UNLENT = "{mac} says it has {label}. This Mac has no record of lending it.
 NOT_BELIEVED = "{mac} said as it left that it has {labels} ({app}). This Mac has no record of lending them, so nothing " \
                "was put away."
 NEWER_BACK = "{label} came back from {mac}. It is newer than the sign-in here, which was put away."     # §4.9, §6.4
-# What became of a delivery from another Mac: one line each in the Main Mac's history (§0A A34 point 5). A new account
-# has its own ("{mac} added {e-mail}.", LinkService.added).
+# What became of a delivery from another Mac: one line each in the Main Mac's history (§0A A34 point 5), in that Mac's
+# lines an hour (A38 point 5). A new account has its own ("{mac} added {e-mail}.", LinkService.added).
 DELIVERED = {"taken": "{mac} sent a new sign-in for {label}. This Mac uses it now.",
              "kept": "{mac} sent a sign-in for {label}. The one on this Mac is newer, so it stays.",
              "put_away": "{mac} sent a new sign-in for {label}. The one on this Mac works, so the new one was put away.",
@@ -111,6 +111,8 @@ DELIVERED = {"taken": "{mac} sent a new sign-in for {label}. This Mac uses it no
              "same": "{mac} sent {label}’s sign-in, which this Mac already has.",
              "declined": "{mac} sent a new sign-in for {label}. It wasn’t taken."}
 DELIVERED_UNKNOWN = "{mac} sent a sign-in of an account this Mac doesn’t have. It wasn’t taken."
+# Once a day for a Mac that sends more than CLOSED_A_DAY moves in a day that end here untaken (§0A A34 point 4).
+TOO_MANY = "{mac} sent many sign-ins today that weren’t taken. Until a day has passed, the rest are turned down."
 # What the other Mac's answer means for the one who asked for a lend.
 DECLINED = {"capacity": FULL, "unusable": "This sign-in didn’t work on {mac}.",
             "unverified": "{mac} could not check this sign-in with Claude just now.",
@@ -142,6 +144,7 @@ MEMBER_EVERY = 60.0                             # M4: a relay member that couldn
 UNLINKED_SENT = 10.0                            # U5: Unlink waits this long at most for its last ctl to leave (§6.8)
 RENEWED_BY = 60.0                               # T5: a sign-in whose access token ends this much apart was renewed
 WRONG_KEPT = 32                                 # the sign-ins of another account that a Mac offered, remembered for each
+CLOSED_A_DAY = 64                               # moves of one Mac that may end here untaken in a day, each with its row
 SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
 
 
@@ -1351,10 +1354,15 @@ class Moves:
         move = self.store.move(name)
         if move is None:
             reason = self._refuses(peer, offer)
-            if self.store.peer(peer)["removed"] is not None:    # M3: its notes make no row (§0A A18 point 2)
+            # M3: a removed Mac's notes make no row (§0A A18 point 2); nor, but for an answer, do the new ones of a Mac
+            # that sends too many that aren't taken (§0A A34 point 4). A removed Mac gets its answers by the heartbeat
+            # alone: its notes make no ctl for every Mac (§0A A41 point 3).
+            removed = self.store.peer(peer)["removed"] is not None
+            if removed or self._too_many(peer):
                 if name not in self._unwritten.setdefault(peer, {}):
-                    self._unwritten[peer][name] = (offer["epoch"], reason)
-                    self._changed()
+                    self._unwritten[peer][name] = (offer["epoch"], reason or "busy")
+                    if not removed:
+                        self._changed()
                 return
             if reason is None:
                 try:
@@ -1375,7 +1383,7 @@ class Moves:
                     if reason == "stale_epoch":     # the giver goes again above it: this note's floor tells it (§6.2)
                         self.store.raise_epoch_floor(self._known_epoch(provider, identity))
                 diagnostics.log("link.declined", kind=offer["kind"], move=protocol.short_ref("mv", name), reason=reason)
-                self._delivery_line({**fields, "id": name}, "same" if reason == "taken" else "declined")
+                self._delivery_line({**fields, "id": name}, "same" if reason == "taken" else "declined", at_once=True)
                 self._changed()
                 return
             self.store.add_move(name, state="taking", **fields)
@@ -1383,6 +1391,23 @@ class Moves:
             self.engine.bump()
         if (move["state"], move["giver"]) == ("taking", peer):
             self._take(move)
+
+    def _too_many(self, peer):
+        """§0A A34 point 4 (REVIEW-SECURITY-2 V4): more than CLOSED_A_DAY moves of Mac `peer` ended here without a take in
+        the last day, which a Mac in the wrong hands makes with made-up ids, a row each, kept DECIDED_DAYS. Its new ones
+        are answered without a row then, as a removed Mac's (M3), and the history says so once a day, with its name."""
+        now = self.engine.clock()
+        if self.store.declined_since(peer, now - DAY) <= CLOSED_A_DAY:
+            return False
+        told = self.store.peer(peer)["info"].get("too_many")
+        if not _number(told) or not now - DAY < told <= now:
+            self.store.note_peer(peer, too_many=now)
+            diagnostics.log("link.too_many", lvl="warning", mac=protocol.short_ref("mac", peer))
+            try:
+                self.engine.store.event("link", TOO_MANY.format(mac=self._name(peer)))
+            except Exception as exc:            # noqa: BLE001 - a history line never breaks a move
+                diagnostics.log("link.history_failed", error=type(exc).__name__)
+        return True
 
     def _newer_back(self, peer, offer, row):
         """R2 of a return that meets a usable row here, above its epoch (§6.4, §0A A11): this Mac got another sign-in of
@@ -1824,14 +1849,18 @@ class Moves:
         """A Claude Code sign-in of this account that Claude hasn't named lies put away here already (§0A A34 point 5)."""
         return any(one.get("unnamed") for _name, one in self._put_aways().get((CLAUDE, identity), ()))
 
-    def _delivery_line(self, move, outcome, key=None):
-        """The Main Mac's history line for a delivery from another Mac: what became of it (§0A A34 point 5)."""
+    def _delivery_line(self, move, outcome, key=None, *, at_once=False):
+        """The Main Mac's history line for a delivery from another Mac: what became of it (§0A A34 point 5), in that
+        Mac's count of lines an hour (A38 point 5, `LinkService._line`). `at_once`: it was refused before anything was
+        taken; for an account this Mac doesn't have that changed nothing, and leaves no line."""
         if move["kind"] != "deliver" or move["giver"] == self.store.meta("mac"):
             return
         row = self.rows.account(key) if key is not None else self.rows.find(move["provider"], move["identity"])
+        if row is None and at_once:
+            return
         text = DELIVERED[outcome] if row is not None else DELIVERED_UNKNOWN
         try:
-            self.engine.store.event("link", text.format(mac=self._name(move["giver"]), label=row and row["label"]))
+            self.service._line(move["giver"], text.format(mac=self._name(move["giver"]), label=row and row["label"]))
         except Exception as exc:                # noqa: BLE001 - a history line never breaks a move
             diagnostics.log("link.history_failed", error=type(exc).__name__)
 

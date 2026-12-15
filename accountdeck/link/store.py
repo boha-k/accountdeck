@@ -411,6 +411,11 @@ class LinkStore:
         gone = {move["fingerprint"] for move in moves if move["state"] in ("sent", "took", "forgotten", "retired")}
         return gone.union(*(move["spent"] for move in moves)) - {None}
 
+    def declined_since(self, giver, since):
+        """How many moves of Mac `giver` ended here without a take (`declined`) since `since` (§0A A34 point 4)."""
+        return self._rows("SELECT COUNT(*) FROM link_moves WHERE giver=? AND side='receiver' AND state='declined' "
+                          "AND closed >= ?", (giver, since))[0][0]
+
     def taken(self, fingerprint):
         """True when a move this Mac took carried the sign-in with this fingerprint (§6.5 R1)."""
         return bool(self._rows("SELECT 1 FROM link_moves WHERE side='receiver' AND state='took' AND fingerprint=?",

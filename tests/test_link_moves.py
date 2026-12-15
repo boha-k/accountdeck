@@ -2,7 +2,9 @@
 all along, and fails as soon as two Macs could use one sign-in or an older login is used once there is a newer one."""
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
 
+import base64
 import copy
+import os
 import threading
 import types
 import unittest
@@ -12,7 +14,8 @@ from accountdeck import cli_accounts, diagnostics
 from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
-from accountdeck.link.moves import Moves, _Queue
+from accountdeck.link.moves import CLOSED_A_DAY, Moves, _Queue
+from accountdeck.link.service import AFAR_LINES
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.providers import codex
@@ -727,6 +730,39 @@ class NeverTests(TwoMacsTestCase):
         self.assertEqual([(answer["outcome"], answer["reason"]) for answer in main.link.moves.answers(laptop.id)
                           if answer["reason"] == "removed"], [("declined", "removed")])
 
+    def test_a_removed_macs_new_moves_send_nothing_to_the_other_macs(self):
+        """§0A A41 point 3 (REVIEW-END-SECURITY E3, walk_amp.py): a removed Mac that ignores its removal and goes on
+        listing new moves makes the Main Mac send nothing to the other Macs; it gets its answers by the heartbeat."""
+        rig = self.rig(moves=Moves)
+        main, air, hostile = rig.mac("Main"), rig.mac("Air"), rig.mac("Hostile")
+        main.add("claude_cli", HOME, live=True)
+        rig.link(main, air, hostile)
+        for mac in (main, air, hostile):
+            mac.tick()
+        rig.run()
+        rig.partition(main, hostile)
+        main.link.moves.remove(hostile.id)
+        for _ in range(3):
+            main.tick()
+            rig.run()
+        rig.partition(main, hostile, on=False)
+        made_up = iter(range(1, 1000))
+
+        def offered(_peer):
+            n = next(made_up)
+            return [{"id": f"{n:032x}", "kind": "lend", "provider": "claude_cli", "identity": f"made-up-{n}",
+                     "main_id": None, "epoch": 1, "swap_for": None, "fingerprint": None, "otk": f"{n:016x}",
+                     "sealed": base64.b64encode(b"x" * 64).decode()}]
+        since = len(rig.notes)
+        with mock.patch.object(hostile.link.moves, "was_removed"), mock.patch.object(hostile.link.moves, "offered",
+                                                                                     offered):
+            for _ in range(20):
+                hostile.link.send_soon()
+                hostile.turn()
+                main.turn()
+                main.turn()
+        self.assertEqual(sum((note.mac, note.recipient) == ("Main", air.id) for note in rig.notes[since:]), 0)
+
     def test_a_power_cut_right_after_the_note_left(self):
         """N11: the note with the sign-in has left, and the power goes. What made it `sent` is on the disk before
         (core.full_sync), so the Main Mac doesn't start with its own copy back."""
@@ -1225,6 +1261,48 @@ class UnnamedDeliveryTests(DeliverTestCase):
         self.assertEqual((rig.where(evil)["on"], record.get("verified") == record["fingerprint"]), (["Main"], False))
         self.assertEqual(self.lines(main), [f"Laptop sent a new sign-in for {label}. This Mac uses it now."])
 
+    def test_made_up_deliveries_leave_an_earlier_line_in_the_history(self):
+        """§0A A38 point 5 (REVIEW-SECURITY-3 W1, its `x_delivery_lines.py`), with A34 point 4: the Laptop sends a Codex
+        sign-in of Work, put away here with its line; then, in the wrong hands, 40 notes of 16 made-up deliveries each,
+        new ids for accounts nobody has, sealed to nothing. Before, each left a line straight in the history, around
+        that Mac's lines an hour, and the 500 lines it keeps lost the first one; and each made a row. Now their lines
+        count in the Laptop's hour, and once 64 ended untaken in a day the rest make no row; one refused at once for an
+        account this Mac doesn't have leaves no line."""
+        rig, main, laptop, work = self.two_macs("codex")
+        label = main.account(work, "codex")["label"]
+        self.signed_in(laptop, WORK, "codex")
+        rig.run()
+        laptop.tick()
+        rig.run()
+        first = f"Laptop sent a new sign-in for {label}. The one on this Mac works, so the new one was put away."
+        self.assertEqual(self.lines(main), [first])
+
+        def offered(_peer):
+            return [{"id": os.urandom(16).hex(), "kind": "deliver", "provider": "codex", "identity": os.urandom(16).hex(),
+                     "main_id": None, "epoch": 1, "swap_for": None, "fingerprint": os.urandom(4).hex(),
+                     "otk": os.urandom(8).hex(), "sealed": base64.b64encode(os.urandom(64)).decode()}
+                    for _ in range(protocol.MOVES_MAX)]
+        with mock.patch.object(laptop.link.moves, "offered", offered):
+            for _ in range(40):
+                laptop.link.send_soon()
+                rig.run()
+                main.tick()
+                rig.run()
+        lines = [event["message"] for event in main.engine.store.events(1000)]
+        unknown = "Laptop sent a sign-in of an account this Mac doesn’t have. It wasn’t taken."
+        rows = len([move for move in main.tables().moves if move["giver"] == laptop.id])
+        self.assertEqual((first in lines, lines.count(unknown), rows), (True, AFAR_LINES - 1, 1 + CLOSED_A_DAY + 1))
+        self.assertEqual(len([line for line in lines if line.startswith("Laptop sent many sign-ins today")]), 1)
+        refused = {"id": "c" * 32, "kind": "deliver", "provider": "codex", "identity": "nobody", "main_id": None,
+                   "epoch": 1, "swap_for": None, "fingerprint": None, "otk": None}
+        rig.pass_time(86400 + 60)
+        with mock.patch.object(main.link.moves, "_refuses", lambda _peer, _offer: "capacity"):
+            main.link.moves.on_moves(laptop.id, [refused])
+        self.assertEqual(([move["reason"] for move in main.tables().moves if move["id"] == "c" * 32],
+                          [event["message"] for event in main.engine.store.events(1000)].count(unknown)),
+                         (["capacity"], AFAR_LINES - 1))
+        rig.nothing_lost()
+
     def test_a_codex_one_beside_one_that_works_is_put_away_with_a_line(self):
         """Codex as before (§0A A18 point 3 c), now with its line."""
         rig, main, laptop, work = self.two_macs("codex")
@@ -1281,7 +1359,8 @@ class DeliverMoreTests(DeliverTestCase):
                 rig.nothing_lost(*[again] * (not dead))
 
     def test_a_removed_mac_s_delivery_is_never_written_down(self):
-        """§6.9 M3, §0A A18 point 2: the Main Mac answers `removed` and keeps no row of it; the Laptop keeps it."""
+        """§6.9 M3, §0A A18 point 2: the Main Mac answers `removed` and keeps no row of it; the Laptop keeps it. The
+        answer goes with the heartbeat (§0A A41 point 3)."""
         rig, main, laptop, _work = self.two_macs()
         main.link.store.update_peer(laptop.id, removed=main.clock())
         lam = self.signed_in(laptop, LAMBDA)
@@ -1289,6 +1368,7 @@ class DeliverMoreTests(DeliverTestCase):
             rig.run()
             laptop.tick()
             rig.run()
+            rig.live(protocol.HEARTBEAT + 60)
         self.assertEqual(main.tables().moves, [])
         self.assertEqual([(move["state"], move["reason"]) for move in laptop.tables().moves], [("returned", "removed")])
         self.assertEqual(rig.where(lam)["on"], ["Laptop"])
@@ -2089,6 +2169,47 @@ class StaleEpochTests(TwoMacsTestCase):
                 first, again = [move for move in main.tables().moves if move["kind"] == "lend"]
                 self.assertEqual((again["otk"], again["epoch"]), (first["otk"], 10))
                 rig.nothing_lost()
+
+
+class TooManyTests(TwoMacsTestCase):
+    def test_a_mac_whose_moves_end_untaken_makes_no_more_rows(self):
+        """§0A A34 point 4 (REVIEW-SECURITY-2 V4, its `x_move_rows.py`): a Laptop in the wrong hands sends made-up moves,
+        each declined here with a row kept DECIDED_DAYS. Once more than 64 ended so in a day, its new ones are answered
+        as a removed Mac's are, without a row, and the history says so once a day with its name; a day later they make
+        rows again."""
+        rig, main, laptop, work = self.two_macs()
+        moves, laptop_id, number = main.link.moves, laptop.id, iter(range(1, 1000))
+
+        def offer():
+            return {"id": f"{next(number):032x}", "kind": "lend", "provider": "claude_cli", "identity": work.identity,
+                    "epoch": 1, "main_id": None, "fingerprint": None, "otk": None, "swap_for": None}
+
+        def send(count):
+            sent = [offer() for _ in range(count)]
+            moves.on_moves(laptop_id, sent)
+            return sent
+
+        def rows():
+            return [move for move in main.tables().moves if move["giver"] == laptop_id]
+
+        for _ in range(4):
+            send(16)
+        send(1)
+        self.assertEqual((len(rows()), {move["reason"] for move in rows()}), (65, {"not_linked"}))
+        sent = send(3)
+        self.assertEqual(len(rows()), 65)
+        self.assertEqual([(answer["id"], answer["outcome"]) for answer in moves.answers(laptop_id)],
+                         [(one["id"], "declined") for one in sent])
+        lines = [event["message"] for event in main.engine.store.events(20) if "sent many" in event["message"]]
+        self.assertEqual(lines, ["Laptop sent many sign-ins today that weren’t taken. Until a day has passed, the rest "
+                                 "are turned down."])
+        send(2)
+        self.assertEqual((len(rows()), len([event for event in main.engine.store.events(20) if "sent many" in event[
+            "message"]])), (65, 1))
+        rig.pass_time(86400 + 60)
+        send(1)
+        self.assertEqual(len(rows()), 66)
+        rig.nothing_lost()
 
 
 class QueueTests(TwoMacsTestCase):
