@@ -4515,3 +4515,155 @@ class UnlinkTests(EpochTestCase):
             self.assertEqual(len(rig.where(self.work)["on"]), 1 - (asked and rig.where(self.work)["lost"]))
             rig.nothing_lost(*[self.work] * asked)
         self.assertGreater(crash_everywhere(make, act, then, on="Laptop"), 8)
+
+
+class RemoveTests(EpochTestCase):
+    """§6.9 Remove This Mac on the Main Mac, M1 to M4, and what the removed Mac does with it; §0A A34 point 7 and V9."""
+
+    unanswered = ForgetTests.unanswered
+    signed_in = DeliverTestCase.signed_in
+
+    @staticmethod
+    def settle_all(rig, rounds=3):
+        for _ in range(rounds):
+            for mac in rig.macs:
+                mac.tick()
+            rig.run()
+
+    def test_what_it_holds_is_nobody_s_and_it_leaves_with_it(self):
+        """M2: Work, which the Laptop holds, is nobody's at its epoch, and its ref is in `info.had`, so M3's accounts
+        leave it out. The Laptop, told `removed`, leaves the link as Unlink does and keeps Work (§6.9); its last word
+        lets the Main Mac delete its relay member (M4)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                laptop_id, epoch = laptop.id, self.link_of(main, work, provider)["epoch"]
+                row = main.engine.store.find(provider, work.identity)
+                entry = {"account": row["id"], "label": row["label"], "provider": provider}
+                self.assertEqual(main.link.moves.remove_plan(laptop_id), {
+                    "mac": protocol.short_ref("mac", laptop_id), "holds": [entry], "back": [], "lately": [],
+                    "brought": [], "moves": []})
+                main.link.moves.remove(laptop_id)
+                link, ref = self.link_of(main, work, provider), protocol.account_ref(provider, work.identity)
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (None, "signin", epoch))
+                self.assertEqual(main.link.store.peer(laptop_id)["info"]["had"], [ref])
+                self.assertNotIn(ref, [one["ref"] for one in main.link.moves.accounts_for(laptop_id)])
+                self.settle_all(rig)
+                self.assertEqual((laptop.link.store.role(), laptop.link.store.meta("left")["why"]),
+                                 ("standalone", "removed"))
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Laptop"], work.identity))
+                self.assertIn("gone", main.link.store.peer(laptop_id)["info"])
+                self.assertIn(work.account, main.asks())
+                rig.nothing_lost(work)
+
+    def test_lately_names_what_it_had(self):
+        """The plan's `lately`: Work went there and came back within LATELY_DAYS, so a session there may still remember
+        it; `until` is when it came back."""
+        rig, main, laptop, work = self.lent()
+        rig.give_back(work)
+        rig.run()
+        (back,) = [move for move in main.tables().moves if move["kind"] == "return"]
+        plan = main.link.moves.remove_plan(laptop.id)
+        row = main.engine.store.find("claude_cli", work.identity)
+        self.assertEqual((plan["holds"], plan["lately"]), ([], [{"account": row["id"], "label": row["label"],
+                                                                 "provider": "claude_cli", "until": back["closed"]}]))
+        rig.nothing_lost()
+
+    def test_a_lend_still_sent_is_forgotten(self):
+        """M2: a lend the Laptop never answered is `forgotten`, Work is nobody's at the lend's epoch, and its `link-out`
+        goes: the Laptop may have it."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, move = self.unanswered(provider)
+                laptop_id = laptop.id
+                rig.may_lose(work)
+                main.link.moves.remove(laptop_id)
+                moved, link = main.link.store.move(move["id"]), self.link_of(main, work, provider)
+                self.assertEqual((moved["state"], link["holder"], link["status"], link["epoch"]),
+                                 ("forgotten", None, "signin", move["epoch"]))
+                self.assertEqual(main.link.moves._ids("link-out-"), [])
+                rig.nothing_lost(work)
+
+    def test_what_it_only_claimed_comes_back(self):
+        """M2: the Laptop named itself the holder of Work above its epoch with no lend on record, and the Main Mac put its
+        own sign-in away (a claim, §0A A34 point 3). Removed, a Claude Code one comes back here; a Codex one is deleted,
+        as that Mac may go on using the very same one, and Work asks for a sign-in."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                laptop_id = laptop.id
+                main.link.moves.on_holdings(laptop_id, [UnexplainedHoldingTests.says(provider, work.identity, 6)])
+                main.tick()
+                self.assertEqual((self.link_of(main, work, provider)["holder"],
+                                  len(main.link.moves._ids("link-retired-"))), (laptop_id, 1))
+                row = main.engine.store.find(provider, work.identity)
+                entry = {"account": row["id"], "label": row["label"], "provider": provider}
+                plan = main.link.moves.remove_plan(laptop_id)
+                self.assertEqual((plan["holds"], plan["back"]),
+                                 ([], [entry]) if provider == "claude_cli" else ([entry], []))
+                if provider == "codex":
+                    rig.may_lose(work)
+                main.link.moves.remove(laptop_id)
+                link = self.link_of(main, work, provider)
+                self.assertEqual(main.link.moves._ids("link-retired-"), [])
+                if provider == "claude_cli":
+                    self.assertEqual((link["holder"], link["status"], rig.where(work)["on"]), (main.id, "held", ["Main"]))
+                    rig.nothing_lost()
+                else:
+                    self.assertEqual((link["holder"], link["status"]), (None, "signin"))
+                    rig.nothing_lost(work)
+
+    def test_what_it_brought_and_nobody_accepted_goes_with_it(self):
+        """M2, first (§0A A18, A21): Lambda, which the Laptop brought and the owner never accepted, goes with it."""
+        rig, main, laptop, _work = self.two_macs()
+        laptop_id = laptop.id
+        lam = self.signed_in(laptop, LAMBDA)
+        rig.run()
+        laptop.tick()
+        rig.run()
+        row = main.engine.store.find("claude_cli", lam.identity)
+        self.assertEqual(main.link.moves.remove_plan(laptop_id)["brought"], [
+            {"account": row["id"], "label": row["label"], "provider": "claude_cli", "accepted": False}])
+        rig.may_lose(lam)
+        main.link.moves.remove(laptop_id)
+        self.assertIsNone(main.engine.store.find("claude_cli", lam.identity))
+        rig.nothing_lost(lam)
+
+    def test_a_goodbye_read_twice_changes_nothing_more(self):
+        """V9 (§0A A34 point 6): `Moves.left` again, after the goodbye is through, changes nothing."""
+        rig, main, laptop, work = self.lent()
+        laptop_id = laptop.id
+        GoodbyeTests.says_goodbye(laptop)
+        holdings = laptop.link.moves.holdings()
+        rig.run()
+        main.tick()
+        before = (main.tables().moves, main.link.store.accounts(), main.link.store.peer(laptop_id))
+        self.assertIsNotNone(before[2]["removed"])
+        main.link.moves.left(laptop_id, holdings, [])
+        main.tick()
+        self.assertEqual((main.tables().moves, main.link.store.accounts(), main.link.store.peer(laptop_id)), before)
+        rig.nothing_lost()
+
+    def test_a_removal_cut_short_anywhere(self):
+        """The crash column of M1 and M2: before its transaction the owner removes the Mac again; after it a pass does
+        the rest. Work, which the Laptop only claimed, is back here."""
+        def make():
+            rig, main, laptop, self.work = self.two_macs()
+            self.laptop_id = laptop.id
+            main.link.moves.on_holdings(self.laptop_id, [UnexplainedHoldingTests.says("claude_cli", self.work.identity,
+                                                                                         6)])
+            main.tick()
+            return rig
+
+        def then(rig, _last):
+            main = rig["Main"]
+            if main.link.store.peer(self.laptop_id)["removed"] is None:
+                main.link.moves.remove(self.laptop_id)
+            main.tick()
+            rig.run()
+            link = self.link_of(main, self.work)
+            self.assertEqual((link["holder"], link["status"], rig.where(self.work)["on"]), (main.id, "held", ["Main"]))
+            self.assertEqual(main.link.moves._ids("link-retired-"), [])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].link.moves.remove(self.laptop_id), then,
+                                            on="Main"), 3)

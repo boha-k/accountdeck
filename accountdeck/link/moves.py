@@ -2222,10 +2222,15 @@ class Moves:
     def accounts_for(self, peer):
         """The Main Mac: who has each account with a link row, as ctl.accounts items (protocol.ACCOUNT_STATE). Nobody is
         named while a move of it is open, as a "took" may be on its way (§6.11), and this Mac names itself only while its
-        own sign-in works."""
-        items, me = [], self.store.meta("mac")
+        own sign-in works. To a removed Mac not the accounts it had when it was removed (`info.had`, §6.9 M3): with
+        them in, a sign-in made here since would name this Mac at a higher epoch, and that Mac would put away what it
+        was told it keeps."""
+        items, me, known = [], self.store.meta("mac"), self.store.peer(peer)
+        had = set((known["info"].get("had") or ()) if known is not None and known["removed"] is not None else ())
         for link in self.store.accounts():
             provider, identity, holder, status = link["provider"], link["identity"], link["holder"], link["status"]
+            if protocol.account_ref(provider, identity) in had:
+                continue                        # M3: what it had when it was removed is not named to it (§0A A12)
             move = self.store.open_move(provider, identity)
             if move is not None and move["kind"] != "retire":
                 holder, status = None, "moving"
@@ -3734,7 +3739,10 @@ class Moves:
             info = peer["info"]
             if peer["removed"] is None and isinstance(info.get("goodbye"), dict):
                 self._try(self._goodbye, peer["mac"])
-            elif peer["removed"] is not None and "gone" not in info and (
+                continue
+            if peer["removed"] is not None and "had" in info:      # removed by the owner: M2's end, after a crash too
+                self._try(self._claims_back, peer["mac"])
+            if peer["removed"] is not None and "gone" not in info and (
                     "unlinked" in info or now - peer["removed"] >= protocol.REMOVED_KEEP):
                 self._try(self._drop_member, peer["mac"])
 
@@ -3776,12 +3784,7 @@ class Moves:
         with self.store.transaction():
             self.store.remove_peer(mac)
             self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock())
-        with self._lock:
-            for name in self._listed.pop(mac, {}):
-                self._offers.pop(name, None)
-                self._since.pop(name, None)
-        self._heard.pop(mac, None)
-        self._held_there.pop(mac, None)
+        self._forget_peer(mac)
         diagnostics.log("link.goodbye", mac=protocol.short_ref("mac", mac), kept=len(kept))
         self._changed()
         self._drop_member(mac)
@@ -3851,13 +3854,155 @@ class Moves:
         diagnostics.log("link.member_gone", mac=protocol.short_ref("mac", mac))
 
     def remove_plan(self, mac: str) -> dict:
-        """The plan of Remove This Mac: {"plan_id", "expires", "mac", "holds", "lately", "moves"} (§6.9, §8.3).
-        `lately`: what that Mac had in the last LATELY_DAYS and has no more."""
-        raise NotImplementedError("Moves.remove_plan: P3")
+        """The plan of Remove This Mac (§6.9, §8.3), but for its id and end, which are the service's: what that Mac holds
+        (`holds`); what comes back here because that Mac only claimed it (`back`, not in `holds`); what it had in the
+        last LATELY_DAYS and has no more (`lately`, `until` its newest `closed`; an account removed here since is left
+        out); what it brought (`brought`: those not accepted go with it); and its open moves (`moves`, refs). An account
+        is {"account": its row here, "label", "provider"}."""
+        self._removable(mac)
+        now = self.engine.clock()
+        back = {who for who, _name, _one in self._back_from(mac) if who[0] == CLAUDE}
+        held = {(link["provider"], link["identity"]) for link in self.store.accounts() if link["holder"] == mac}
+        lately = {}
+        for move in self.store.moves(peer=mac):
+            who = move["provider"], move["identity"]
+            if move["state"] in ("took", "forgotten") and who not in held and move["closed"] is not None and (
+                    now - move["closed"] < protocol.LATELY_DAYS * DAY):
+                lately[who] = max(lately.get(who, move["closed"]), move["closed"])
+        rows = {who: row for who in held | back | set(lately) if (row := self.rows.find(*who)) is not None}
+        return {
+            "mac": protocol.short_ref("mac", mac),
+            "holds": [self._entry(rows[who]) for who in sorted(held - back) if who in rows],
+            "back": [self._entry(rows[who]) for who in sorted(back) if who in rows],
+            "lately": [{**self._entry(rows[who]), "until": until} for who, until in sorted(lately.items())
+                       if who in rows],
+            "brought": [{**self._entry(row), "accepted": bool(row["flags"][BROUGHT].get("accepted"))}
+                        for row in self._brought_by(mac)],
+            "moves": [protocol.short_ref("mv", move["id"]) for move in self.store.moves(open_only=True, peer=mac)
+                      if move["kind"] in protocol.MOVE_KINDS]}
+
+    @staticmethod
+    def _entry(row):
+        return {"account": row["id"], "label": row["label"], "provider": row["provider"]}
+
+    def _removable(self, mac):
+        peer = self.store.peer(mac) if self.store.role() == "main" else None
+        if peer is None or peer["removed"] is not None:
+            raise DeckError("That Mac isn't linked any more.", "not_found")
+
+    def _brought_by(self, mac):
+        """The rows of the accounts that Mac brought (`flags.brought`), accepted or not."""
+        return [row for row in self.rows.accounts() if isinstance(mark := row["flags"].get(BROUGHT), dict) and (
+            mark.get("mac") == mac)]
 
     def remove(self, mac: str) -> None:
-        """Remove This Mac, M1-M4 (§6.9)."""
-        raise NotImplementedError("Moves.remove: P3")
+        """Remove This Mac (§6.9), on the move thread: M1 and M2 here; M3 is the service's next ctl to it (its
+        `accounts` by `accounts_for`, which leaves out `info.had`), M4 the pass's (`_goodbyes`)."""
+        self._removable(mac)
+        if self.queue.ask(lambda tell: tell(self._remove(mac) or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def _remove(self, mac):
+        """M1: each take from that Mac with a `link-in` is finished, any other is declined `removed`. M2: first each
+        account it brought that waits for the owner goes, as Remove does, wherever its sign-in is (§0A A18, A21); then one
+        transaction: the peer `removed`, each lend still `sent` to it `forgotten`, each account it held, and each of
+        those, nobody's (`signin`; those at the move's epoch; a row that only showed one of its own goes, as at its
+        goodbye), and their refs in `info.had` (§0A A12); `ledger` + 1, then the ledger item. Then those lends'
+        `link-out`, and what this run knew of that Mac (§0A A34 point 7: the service drops its own). Last, what this
+        Mac put away on that Mac's word alone comes back (`_claims_back`). A crash: the pass does the rest."""
+        if self.store.peer(mac)["removed"] is not None:
+            return
+        for move in self.store.moves(open_only=True, peer=mac):
+            if (move["side"], move["state"], move["giver"]) == ("receiver", "taking", mac):
+                if self.vault.path(IN + move["id"]).exists():
+                    self._try(self._take, move)
+                else:
+                    self._try(self._decline, move, "removed")
+        for row in self._brought_by(mac):
+            if _waits(row) and row["identity"] != self.engine.active_identity.get(row["provider"]):
+                self._try(self._remove_row, row["id"])  # one in use waits, as Remove refuses it (engine.py)
+        sent = [move for move in self.store.moves(open_only=True, peer=mac)
+                if (move["kind"], move["side"], move["state"], move["receiver"]) == ("lend", "giver", "sent", mac)]
+        shown, refs = [], set()
+        with self._step():
+            self.store.remove_peer(mac)
+            for move in sent:
+                self.store.set_move(move["id"], "forgotten")
+                who = move["provider"], move["identity"]
+                row, link = self.rows.find(*who), self.store.account(*who)
+                if (row is None or is_frozen(row)) and (link is None or link["epoch"] <= move["epoch"]):
+                    self.store.set_account(*who, holder=None, status="signin", epoch=move["epoch"], **NEW_HOLDING)
+                refs.add(protocol.account_ref(*who))
+            for link in self.store.accounts():
+                who = link["provider"], link["identity"]
+                if link["holder"] != mac:
+                    continue
+                row = self.rows.find(*who)
+                if link["status"] == "adopted" and row is not None and is_frozen(row) and (
+                        row["flags"].get(SHOWS) == mac and not self.vault.path(row["id"]).exists()):
+                    self.store.drop_account(*who)
+                    shown.append(row["id"])
+                else:
+                    self.store.set_account(*who, holder=None, status="signin")
+                refs.add(protocol.account_ref(*who))
+            self.store.note_peer(mac, had=sorted(refs))
+        for key in shown:
+            self.rows.remove(key)
+        for move in sent:
+            self._drop_sent(self.store.move(move["id"]))
+        self._forget_peer(mac)
+        diagnostics.log("link.removed", mac=protocol.short_ref("mac", mac), had=len(refs), forgotten=len(sent))
+        self._changed()
+        self._claims_back(mac)
+
+    def _remove_row(self, key):
+        """An account goes as Remove does it: the record and the row, or only the row of a frozen one (engine.py)."""
+        with self._account(key):
+            row = self.rows.account(key)
+            if row is None:
+                return
+            if is_frozen(row):
+                self.rows.remove(key)
+            else:
+                self.engine.accounts.remove(key)
+        self.engine.scheduler.forget(key)
+        self.engine.resets.forget(key)
+
+    def _forget_peer(self, mac):
+        """What this run knew of a Mac that is no longer in the link: its offers, its answers, its holdings."""
+        with self._lock:
+            for name in self._listed.pop(mac, {}):
+                self._offers.pop(name, None)
+                self._since.pop(name, None)
+        self._heard.pop(mac, None)
+        self._held_there.pop(mac, None)
+
+    def _back_from(self, mac):
+        """[(account, move id, record)]: each `link-retired` that this Mac put away on Mac `mac`'s word alone (its `retire`
+        names that Mac as receiver) while the account's link row still has that move's epoch and nobody else holds it,
+        and no leftover `link-out` holds it (§6.9 M2, §0A A26 point 1)."""
+        found = []
+        for who, kept in self._put_aways().items():
+            link, row = self.store.account(*who), self.rows.find(*who)
+            if link is None or row is None or link["holder"] not in (None, mac) or self._left_out(*who):
+                continue
+            for name, one in kept:
+                move = self.store.move(name)
+                if move is not None and (move["kind"], move["receiver"], move["epoch"]) == ("retire", mac, link["epoch"]):
+                    found.append((who, name, one))
+        return found
+
+    def _claims_back(self, mac):
+        """The end of M2, also at each pass after it (`_goodbyes`): a Claude Code sign-in put away on a removed Mac's word
+        comes back, as T7 brings one (§6.14): the record first, then `held` here at next_epoch(). A Codex one is deleted
+        instead: nothing renews a Codex sign-in on its way, so if the claim was true that Mac goes on using the very
+        same one, and two Macs would have it. The account then asks for a sign-in (§0A A12)."""
+        for (provider, _identity), name, one in self._back_from(mac):
+            if provider == CODEX:
+                self.vault.remove(RETIRED + name)
+                diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))
+            elif (row := self.rows.find(provider, one["identity"])) is not None and is_frozen(row):
+                self._try(self._bring, name, one, row["id"])
 
     def stop_plan(self) -> dict:
         """The plan of Stop Linking with Linked Macs left: {"plan_id", "expires", "macs", "moves"} (§6.8, §8.3)."""
