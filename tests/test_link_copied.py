@@ -16,19 +16,10 @@ from accountdeck.platform.credstore import SERVICE
 WORK, HOME, CODEX = "work@example.test", "home@example.test", "codex@example.test"
 
 
-class AskedMoves(Moves):
-    """The real Moves, with the one thing reports/P3-copied.md still asks of moves.py and a copied Mac's join needs: ask
-    5, `end_rows(copied=True)`, which Pairing._start_link calls when the copy joins. Until it is there it does nothing
-    here."""
-
-    def end_rows(self, *, copied=False):
-        pass
-
-
 class CopiedLink(RigLink):
     """RigLink, with what link/service.py does around a copied Mac and RigLink leaves out: a start that finds rows with
     the mark and no `link_meta.copied` does J3 first (`_recover`), and the mirror's `frozen_live` is the service's own
-    while this Mac is a copy, so that the service's ask 8 reaches these tests once it is in."""
+    while this Mac is a copy (ask 8 of reports/P3-copied.md: it gives the login to `Moves.turned_up`)."""
 
     def recover(self):
         standing = self.standing()
@@ -51,7 +42,7 @@ class CopiedTestCase(RigTestCase):
     service = CopiedLink
 
     def linked(self, **options):
-        rig = self.rig(moves=AskedMoves, **options)
+        rig = self.rig(moves=Moves, **options)
         main, laptop = rig.mac("Main"), rig.mac("Laptop")
         rig.link(main, laptop)
         for mac in (main, laptop):
@@ -486,8 +477,8 @@ class ByHandTests(CopiedTestCase):
         return rig, laptop, air, work, codex
 
     def test_one_made_here_is_its_own(self):
-        """A login typed by hand on the copy is this Mac's own. The test gives it to the seam itself, as the mirror will
-        once the service's ask 8 is in (reports/P3-copied.md)."""
+        """A login typed by hand on the copy is this Mac's own. The test gives it to the seam itself, as the mirror does
+        (the test below)."""
         rig, laptop, air, work, codex = self.copy()
         mine = air.type_login("claude_cli", WORK)               # /login in a terminal of the Air
         self.assertTrue(air.link.moves.turned_up("claude_cli", air.engine.cli.adapter.current()))
@@ -513,7 +504,7 @@ class ByHandTests(CopiedTestCase):
         self.assertSignedOut(air, work, codex)
 
     def test_one_made_here_is_saved_by_itself(self):
-        """What the test above does by hand, once mirror() gives the login to `Moves.turned_up` through
+        """What the test above does by hand, done by mirror(): it gives the login to `Moves.turned_up` through
         LinkService.frozen_live (reports/P3-copied.md, ask 8)."""
         rig, laptop, air, work, codex = self.copy()
         air.type_login("claude_cli", WORK)
