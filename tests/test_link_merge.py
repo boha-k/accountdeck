@@ -89,6 +89,11 @@ class MergeTestCase(RigTestCase):
     def notices(mac):
         return [(one["kind"], one["args"].get("outcome")) for one in mac.engine.snapshot()["link"]["notice"]]
 
+    @staticmethod
+    def said_linked(mac):
+        """K5's event, "Linked.", is in the Mac's events."""
+        return "Linked." in [event["message"] for event in mac.engine.store.events()]
+
 
 class BeforeTests(MergeTestCase):
     def test_nothing_moves_before_the_owner_confirms(self):
@@ -455,6 +460,54 @@ class LaterTests(MergeTestCase):
                                               "It goes to Main once no session uses it here.")])
         rig.nothing_lost()
 
+    def test_one_without_a_sign_in_here_ends_once_the_main_mac_has_it(self):
+        """The plan kept Solo here (`signin`: its sign-in here ended, and no other Mac had Solo), and the Laptop asks
+        for it. Then the owner signs in to Solo on the Main Mac instead. Rule 1 holds and nothing here works: within a
+        deck and a turn, well before OWN_SETTLE, the Laptop ends Solo (the link row `retired`, the row `moved`), keeps
+        nothing of it, tells nothing, as nobody signed in there, and no longer asks for it."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(SOLO, provider=provider)
+                mine[SOLO].ended = "by its owner"
+                try:
+                    laptop.renew(mine[SOLO])    # refused: Claude Code's renewal raises, Codex's says so in the row
+                except DeckError:
+                    pass
+                laptop.engine.bump()
+                self.assertEqual(self.outcomes(laptop), {"solo": ("signin", False, False)})
+                self.over(rig, laptop)
+                rig.live(600, step=60)
+                self.assertEqual((self.link_row(laptop, mine[SOLO])["status"], laptop.asks(), laptop.tables().moves),
+                                 ("adopted", {(provider, mine[SOLO].identity)}, []))
+                theirs[SOLO] = main.add(provider, SOLO)
+                main.engine.bump()
+                rig.live(protocol.DECK_GAP + 30)
+                link = self.link_row(laptop, mine[SOLO])
+                self.assertEqual((link["status"], link["holder"], laptop.account(mine[SOLO])["owner"], laptop.asks()),
+                                 ("retired", None, "moved", set()))
+                self.assertEqual(([move["kind"] for move in laptop.tables().moves], self.put_away_on(rig, mine[SOLO]),
+                                  rig.where(theirs[SOLO])["on"], self.told(laptop), self.notices(laptop)),
+                                 (["retire"], [], ["Main"], [], []))
+                rig.nothing_lost()
+
+    def test_one_that_works_here_is_not_ended_at_once(self):
+        """The other side of the test above. Work, typed here by hand after the plan, works here, and the Main Mac has
+        Work: rule 1 as before. It is told at once, stays usable here until no session has used it for OWN_SETTLE, and
+        is then put away and kept (§6.14)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(provider=provider)
+                self.over(rig, laptop)
+                work = laptop.type_login(provider, WORK)
+                rig.live(protocol.OWN_SETTLE - 30)
+                self.assertEqual((rig.where(work)["on"], self.notices(laptop), self.told(laptop)), (
+                    ["Laptop"], [("by_hand", "retired")], [("work was signed in on Laptop", "Main already has work, so "
+                                                            "this sign-in is put away once no session uses it here.")]))
+                rig.live(SETTLE)
+                self.assertEqual((rig.where(work)["on"], self.put_away_on(rig, work), self.notices(laptop)),
+                                 ([], ["Laptop"], []))
+                rig.nothing_lost()
+
 
 class PutBackTests(MergeTestCase):
     """The Laptop's database alone, or its whole data folder, put back from a copy while its plan runs (§6.12, §0A
@@ -523,8 +576,8 @@ class PutBackTests(MergeTestCase):
         plan is the owner's again, and Solo's row says what is true. K4 sends nothing of Solo and keeps it here, Work is
         put away, Other goes to the Main Mac, and the plan is done. In the hour after that the merge queues nothing, and
         nothing moves, alerts or shows a notice. Once the owner signs in to Solo again here, the two rules take it as a
-        later sign-in, told once: it goes to the Main Mac (rule 2). Signed in on the Main Mac first, the Laptop tells
-        nothing, as nobody signed in there; signed in here too, it is put away here (rule 1)."""
+        later sign-in, told once: it goes to the Main Mac (rule 2). Signed in on the Main Mac instead, rule 1 ends Solo
+        here at once and tells nothing: nothing here works, and nobody signed in here."""
         for provider, first in [(app, first) for app in ("claude_cli", "codex") for first in ("Laptop", "Main")]:
             with self.subTest(provider=provider, signed_in_first_on=first):
                 rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, OTHER, provider=provider, live=OTHER)
@@ -564,44 +617,108 @@ class PutBackTests(MergeTestCase):
                 if first == "Main":
                     theirs[SOLO] = main.add(provider, SOLO)
                     main.engine.bump()
-                    rig.live(protocol.DECK_GAP + 60)
-                    self.assertEqual((self.told(laptop), self.notices(laptop)), ([], []))
+                    rig.live(protocol.DECK_GAP + 30)
+                    link = self.link_row(laptop, mine[SOLO])
+                    self.assertEqual((link["status"], link["holder"], laptop.asks(), self.told(laptop),
+                                      self.notices(laptop), rig.where(theirs[SOLO])["on"]),
+                                     ("retired", None, set(), [], [], ["Main"]))
+                    rig.nothing_lost()
+                    continue
                 again = laptop.sign_in(SOLO, provider=provider)
                 rig.live(60)
-                self.assertEqual((rig.where(again)["on"], self.notices(laptop)),
-                                 (["Laptop"], [("by_hand", "coming" if first == "Laptop" else "retired")]))
+                self.assertEqual((rig.where(again)["on"], self.notices(laptop)), (["Laptop"], [("by_hand", "coming")]))
                 rig.live(SETTLE)
-                if first == "Laptop":
-                    self.assertEqual(rig.where(again)["on"], ["Main"])
-                    self.assertIn(again.identity, main.link.waiting(provider))
-                    said = "It goes to Main once no session uses it here."
-                else:
-                    self.assertEqual((self.put_away_on(rig, again), rig.where(theirs[SOLO])["on"]),
-                                     (["Laptop"], ["Main"]))
-                    said = "Main already has solo, so this sign-in is put away once no session uses it here."
-                self.assertEqual((self.told(laptop), laptop.asks()), ([("solo was signed in on Laptop", said)], set()))
+                self.assertEqual(rig.where(again)["on"], ["Main"])
+                self.assertIn(again.identity, main.link.waiting(provider))
+                self.assertEqual((self.told(laptop), laptop.asks()),
+                                 ([("solo was signed in on Laptop", "It goes to Main once no session uses it here.")],
+                                  set()))
                 rig.nothing_lost()
 
     def test_one_adopted_here_without_a_sign_in_that_the_main_mac_has_now(self):
         """As above, but before the owner confirms again they sign in to Solo on the Main Mac. Rule 1 holds, and nothing
-        here can be put away: the plan ends all the same, and the Laptop no longer asks for Solo. Today Moves.retire
-        answers `waiting` ("This account's saved sign-in is missing") at each try, K4 tries again each RETRY, and the
-        plan stays `running`."""
+        here can be put away: K4's retire goes as a dead one's (`adae37f`), keeping nothing, the plan ends all the same,
+        and the Laptop no longer asks for Solo."""
         for provider in ("claude_cli", "codex"):
-            rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, provider=provider)
-            rig.live(SETTLE)
-            saved = laptop.copy()
-            self.confirm(laptop)
-            rig.may_lose(mine[SOLO])
-            self.put_back(laptop, saved, "data")
-            theirs[SOLO] = main.add(provider, SOLO)
-            main.engine.bump()
-            rig.live(protocol.DECK_GAP + 60)
-            self.assertEqual(self.outcomes(laptop)["solo"], ("retired", False, False))
-            self.confirm(laptop)
-            rig.live(SETTLE + 60)
-            self.assertEqual((self.plan(laptop)["state"], laptop.asks()), ("done", set()))
-            rig.nothing_lost()
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = self.linked(WORK, SOLO, provider=provider)
+                rig.live(SETTLE)
+                saved = laptop.copy()
+                self.confirm(laptop)
+                rig.may_lose(mine[SOLO])
+                self.put_back(laptop, saved, "data")
+                theirs[SOLO] = main.add(provider, SOLO)
+                main.engine.bump()
+                rig.live(protocol.DECK_GAP + 60)
+                self.assertEqual(self.outcomes(laptop)["solo"], ("retired", False, False))
+                self.confirm(laptop)
+                rig.live(SETTLE + 60)
+                link = self.link_row(laptop, mine[SOLO])
+                self.assertEqual((self.plan(laptop)["state"], laptop.asks(), link["status"], link["holder"],
+                                  laptop.account(mine[SOLO])["owner"], self.put_away_on(rig, mine[SOLO])),
+                                 ("done", set(), "retired", None, "moved", []))
+                rig.nothing_lost()
+
+    def offered_again(self, provider):
+        """REVIEW-CODE-2 R2-3's walk up to the restore: (rig, Main, Laptop, the Laptop's Solo, K4's give, Other). K4
+        gives Solo to the Main Mac, and the give is sent but never arrives: from its `link-out` on, the two Macs can't
+        reach each other. The Laptop's data folder from then is put back after a later sign-in, Other, raised the item;
+        the restore offers the give again, and writes Solo's link row from the item, naming the Main Mac (§6.11)."""
+        rig, main, laptop, theirs, mine = self.linked(SOLO, provider=provider, main_has=())
+        rig.live(SETTLE)
+        laptop.at(after="vault:link-out-" + "?" * 32, do=lambda: rig.partition(main, laptop))
+        self.confirm(laptop)
+        rig.live(SETTLE + 90)
+        give, = [move for move in laptop.tables().moves if move["side"] == "giver"]
+        self.assertEqual((give["state"], rig.where(mine[SOLO])["on"]), ("sent", []))
+        saved = laptop.copy()
+        other = laptop.add(provider, OTHER)
+        rig.may_lose(other)                     # the folder put back over it doesn't have it
+        rig.live(120)
+        self.put_back(laptop, saved, "data")
+        return rig, main, laptop, mine[SOLO], give, other
+
+    def test_the_plan_waits_for_a_give_that_a_restore_offers_again(self):
+        """While the give that the restore offered again has no answer, the plan doesn't take the link row naming the
+        Main Mac for its end: it stays `running`, and nothing says "Linked.". Once the two Macs reach each other and
+        the Main Mac takes Solo, the plan is done."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, solo, give, other = self.offered_again(provider)
+                rig.live(120)
+                self.assertEqual((self.plan(laptop)["state"], self.said_linked(laptop), rig.where(solo)["on"]),
+                                 ("running", False, []))
+                self.assertIsNotNone(laptop.link.store.open_move(provider, solo.identity))
+                rig.partition(main, laptop, on=False)
+                rig.live(SETTLE)
+                self.assertEqual((rig.where(solo)["on"], self.plan(laptop)["state"], self.said_linked(laptop)),
+                                 (["Main"], "done", True))
+                rig.nothing_lost(other)
+
+    @unittest.expectedFailure   # REVIEW-CODE-2 R2-3: Moves._close makes Solo `held` here, as if it had been lent
+    def test_a_give_that_the_main_mac_declines_after_a_restore_is_given_again(self):
+        """REVIEW-CODE-2 R2-3: as above, but the Main Mac declines the give that the restore offered again (Claude
+        Code's unreachable, Codex's look refused). Solo is the Laptop's own again, `adopted` at the give's epoch, and
+        the plan is not done. Once the Main Mac can take it, the plan gives it again, and is done, "Linked.", only when
+        Solo has arrived. Today `_close` makes Solo `held` here, as if the Main Mac had lent it, and the plan ends at
+        the decline."""
+        for provider in ("claude_cli", "codex"):
+            rig, main, laptop, solo, give, other = self.offered_again(provider)
+            rig.authority.refuse(solo.identity, "Main", step="unreachable" if provider == "claude_cli" else "refused")
+            rig.partition(main, laptop, on=False)
+            rig.live(600)
+            link = self.link_row(laptop, solo)
+            self.assertEqual((link["status"], link["holder"], link["epoch"], self.plan(laptop)["state"],
+                              self.said_linked(laptop), rig.where(solo)["on"]),
+                             ("adopted", laptop.id, give["epoch"], "running", False, ["Laptop"]))
+            rig.authority.accept(solo.identity, "Main")
+            for _minute in range(int(protocol.RETURN_RETRY_MAX + SETTLE) // 60):
+                rig.live(60)
+                if self.said_linked(laptop):
+                    break
+            self.assertEqual((rig.where(solo)["on"], self.plan(laptop)["state"], self.said_linked(laptop)),
+                             (["Main"], "done", True))
+            rig.nothing_lost(other)
 
 
 class CrashTests(MergeTestCase):

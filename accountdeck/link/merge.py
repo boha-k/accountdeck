@@ -17,7 +17,9 @@ Every other sign-in this Mac holds as its own (`adopted`, and not the plan's) go
 anybody: one made here by hand since the plan was confirmed, which the moves adopt; a plan's `signin` once Sign In Again
 gave it a working login; a declined delivery. They are judged against the current deck, where the Main Mac is always
 known to be there and another Mac when the deck's `macs[].there` is true; the alert and the notice `by_hand` say what
-will happen. Nothing that came with a copied Mac is ever one of them, nor of the plan (keyring.came_along).
+will happen. One without a working login here waits for Sign In Again; once such a Mac has the account, rule 1 ends it
+at once and says nothing, as nobody signed in here. Nothing that came with a copied Mac is ever one of them, nor of the
+plan (keyring.came_along).
 
 `rows`, `by_hand` and `confirm` run on the caller's thread. `step` runs once per engine tick: it counts the time
 without a session there, and puts the rest on the moves' thread (Moves.queue) as one job, as a give back or a retire can
@@ -109,7 +111,10 @@ def _row(service, deck, row, outcomes, main, ticks):
 
 def _plan(service, merge):
     """[(row, link)], in the order of this Mac's account rows: the accounts the plan is about (see the top). `link` is
-    None for one made here by hand before the first confirm that has no link row yet. Empty once the plan is done."""
+    None for one made here by hand before the first confirm that has no link row yet. One the owner confirmed stays the
+    plan's while a move of it is open, whatever its link row says meanwhile: a restore writes that row from the ledger
+    item, naming the receiver of a give it offers again (§6.11 step 4), and the plan waits for the answer (REVIEW-CODE-2
+    R2-3). Empty once the plan is done."""
     store = service.store
     if not isinstance(merge, dict) or merge.get("state") == "done":
         return []
@@ -125,7 +130,8 @@ def _plan(service, merge):
             if not asked and not is_frozen(row):
                 found.append((row, None))
         elif link["holder"] == me and (link["status"] == "unmerged" or link["status"] == "adopted" and (
-                not asked or protocol.account_ref(*who) in outcomes)):
+                not asked or protocol.account_ref(*who) in outcomes)) or (
+                protocol.account_ref(*who) in outcomes and store.open_move(*who) is not None):
             found.append((row, link))
     return found
 
@@ -198,7 +204,7 @@ def by_hand(service, deck: dict) -> list[dict]:
         found = []
         for row, _link in _later(service, store.meta("merge")):
             outcome, waits, mac = _judge_later(service, deck, row)
-            if waits is None and outcome != "signin" and not _under_way(service, row):
+            if waits is None and outcome != "signin" and _works(row) and not _under_way(service, row):
                 found.append({"provider": row["provider"], "account": row["id"], "outcome": outcome, "main": mac,
                               "label": _label(_entry(deck, protocol.account_ref(row["provider"], row["identity"])),
                                               row)})
@@ -232,14 +238,15 @@ def _later(service, merge):
 
 def _judge_later(service, deck, row):
     """(outcome, waits, mac) of a sign-in that isn't the plan's, by the two rules against `deck`, with no owner to ask
-    (§7.4, "Later"). One without a working login here waits for Sign In Again (`signin`), whoever else has the account:
-    nothing here can be put away or sent, and nobody signed in here (a plan's `signin`, or what §0A A31 point 2 leaves).
-    Rule 1 when the Main Mac has a healthy one, or another Mac whose `macs[].there` is true. While that is null, or a
-    move of the account is open, it waits ("mac"). One the deck doesn't list isn't known to be there: rule 2, which
-    loses nothing. `mac`: the name of the Mac that has it for rule 1, else the Main Mac's."""
+    (§7.4, "Later"). Rule 1 when the Main Mac has a healthy one, or another Mac whose `macs[].there` is true. While
+    that is null, or a move of the account is open, it waits ("mac"). Otherwise rule 2, which loses nothing, for one
+    that works here; one that doesn't waits for Sign In Again (`signin`). One the deck doesn't list isn't known to be
+    there. `mac`: the name of the Mac that has it for rule 1, else the Main Mac's.
+
+    Rule 1 holds also for a row without a working login here (a plan's `signin`, or what §0A A31 point 2 leaves) once
+    another Mac has the account: then nothing here is kept, and the row is ended at once and said nowhere, as nobody
+    signed in here (`_later_turn`)."""
     store, main = service.store, service.main_name() or MAIN
-    if not _works(row):
-        return "signin", None, main
     entry = _entry(deck, protocol.account_ref(row["provider"], row["identity"])) or {}
     link = entry.get("link") or {}
     if link.get("status") in ("moving", "unknown"):
@@ -251,7 +258,22 @@ def _judge_later(service, deck, row):
                     if isinstance(one, dict) and one.get("mac") == link["holder"]), None)
         if mac is not None and mac.get("there") is not False:
             return "retired", None if mac.get("there") is True else "mac", mac.get("name") or main
-    return "coming", None, main
+    return ("coming" if _works(row) else "signin"), None, main
+
+
+def _decides(service, row, link):
+    """The later rules decide this one now: no move of it is open, and nobody asked for its give back, the owner, a swap
+    or the Main Mac (`back`, `recall`): then it is the moves' own."""
+    return not _under_way(service, row) and link["back"] in (None, "own", "retire") and link["recall"] is None
+
+
+def _ends(service, row, link):
+    """Rule 1 ends this later one at once: it has no working login here, and a Mac known to be there has a healthy
+    one. Only then has the job anything to do for one that doesn't work here."""
+    if _works(row) or not isinstance(service.deck, dict) or not _decides(service, row, link):
+        return False
+    outcome, waits, _mac = _judge_later(service, service.deck, row)
+    return outcome == "retired" and waits is None
 
 
 # ---- K3: the owner confirms ----
@@ -324,15 +346,17 @@ def step(service, now: float, machine=None) -> None:
             merge = _open(service)
         elif merge["state"] == "done":
             merge = _close(service, merge, now)
-        # One without a working login has no clock and no turn: once Sign In Again gives it one, it has OWN_SETTLE as
-        # any other.
-        ticks, later = _ticks(service), [(row, link) for row, link in _later(service, merge) if _works(row)]
-        _count(service, machine, [*_plan(service, merge), *later], ticks)
+        # One without a working login has no clock, and a turn only when rule 1 ends it (`_ends`): once Sign In Again
+        # gives it one, it has OWN_SETTLE as any other.
+        ticks, later = _ticks(service), _later(service, merge)
+        working = [(row, link) for row, link in later if _works(row)]
+        _count(service, machine, [*_plan(service, merge), *working], ticks)
         _forget(service, ticks)
         if merge is not None and merge["state"] == "waiting" and service.deck is not None and service.fresh(
                 store.meta("main")):
             _write(service, {**merge, "state": "ready"})
-        elif later or merge is not None and merge["state"] == "running":
+        elif working or merge is not None and merge["state"] == "running" or any(
+                _ends(service, row, link) for row, link in later):
             with ticks.lock:
                 if ticks.queued:
                     return
@@ -462,27 +486,32 @@ def _plan_turn(service, merge, ticks):
 def _later_turn(service, merge, ticks):
     """The two rules for the sign-ins that aren't the plan's, with nobody asked (§7.4, "Later"). Each one is told once
     (`by_hand`) as soon as its outcome is known; the first that may go now goes, judged again against the current deck.
-    One whose give back was asked for, by the owner, a swap or the Main Mac (`back`, `recall`), is the moves' own; one
-    that asks for a sign-in waits for Sign In Again."""
+    One whose give back was asked for, by the owner, a swap or the Main Mac (`back`, `recall`), is the moves' own. One
+    without a working login here waits for Sign In Again, unless rule 1 ends it: then it goes at once, and nothing is
+    told, as nobody signed in here."""
     if not isinstance(service.deck, dict):
         return
     current = None
     for row, link in _later(service, merge):
-        if _under_way(service, row) or link["back"] not in (None, "own", "retire") or (
-                link["recall"] is not None):
+        if not _decides(service, row, link):
             continue
         outcome, waits, mac = _judge_later(service, service.deck, row)
         if waits is not None or outcome == "signin":
             continue
-        _tell(service, row, outcome, mac, ticks)
-        if not _due(service, row, outcome, ticks):
+        works = _works(row)
+        if works:
+            _tell(service, row, outcome, mac, ticks)
+        if not _due(service, row, outcome, ticks, settle=works):
             continue
         if current is None:
             current = service.deck_is_current()
         if not current:
             return
+        row = service.engine.store.account(row["id"])     # as it is now: Sign In Again may have saved one meanwhile
+        if row is None or is_frozen(row) or _works(row) != works:
+            continue
         outcome, waits, _mac = _judge_later(service, service.deck, row)
-        if waits is None and outcome != "signin" and _due(service, row, outcome, ticks):
+        if waits is None and outcome != "signin" and _due(service, row, outcome, ticks, settle=works):
             _go(service, row, outcome, ticks)
             return
 
@@ -503,16 +532,18 @@ def _tell(service, row, outcome, mac, ticks):
         diagnostics.log("link.alert_failed", window="by_hand", error=type(exc).__name__)
 
 
-def _due(service, row, outcome, ticks):
+def _due(service, row, outcome, ticks, *, settle=True):
     """Whether this account may go now, as far as this Mac can tell without the deck. Not before its pause after a step
     that had to wait. Both rules wait for OWN_SETTLE without a session, and a sign-in that Claude put on hold stays
     until it is healthy again. One that goes to the Main Mac waits as §6.2 says after a "declined" (`Moves.rest`:
-    `capacity`, `unusable`, `busy`...), and never goes by itself while a look at it was refused (§0A A29 point 1)."""
+    `capacity`, `unusable`, `busy`...), and never goes by itself while a look at it was refused (§0A A29 point 1).
+    `settle` False: a later one without a working login here, which rule 1 ends, waits for its pause alone. No session
+    can start with a login here that doesn't work, and the retire's own T1 holds back one that the app is on."""
     provider, identity = who = row["provider"], row["identity"]
     with ticks.lock:
         if ticks.paused.get(who, float("-inf")) > service.engine.real_monotonic():
             return False
-        settled = ticks.idle.get(who, 0.0) >= protocol.OWN_SETTLE
+        settled = not settle or ticks.idle.get(who, 0.0) >= protocol.OWN_SETTLE
     if outcome == "signin":
         return True                             # nothing leaves this Mac
     if not settled or row["flags"].get("health") == "on_hold":
