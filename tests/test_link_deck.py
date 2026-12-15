@@ -1429,6 +1429,30 @@ class NoteTests(RigTestCase):
         main.link._run_asked()
         self.assertEqual((main.account(CODEX)["label"], len(main.link.asked)), (f"Name {cap - 1}", 0))
 
+    def test_for_an_account_nobody_holds_only_the_main_mac_s_own_row_says_refused_or_dead(self):
+        """REVIEW-SECURITY-2 V8, §0A A34 point 6: while the Laptop holds the account, its holdings say whether the
+        provider refused it or it needs a new sign-in. Once the link row names no holder (as for one that is `signin`,
+        `retired` or in `conflict`), the same words from it count for nothing, and the Main Mac's own row says. What
+        the moves make of such a holding is theirs (V3), so they don't read these notes here."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        ref, epoch = protocol.account_ref(*codex.account), main.link.store.account(*codex.account)["epoch"]
+
+        def says(health):
+            with mock.patch.object(main.link.moves, "on_holdings"):
+                self.send(laptop, lambda note: {**note, "holdings": [{**one, "health": health}
+                                                                     for one in note["holdings"]]})
+                self.take(main)
+            self.assertEqual([one["health"] for one in main.link.said[laptop.id]], [health])
+            return main.link.refused(ref), main.link.dead(ref)
+        self.assertEqual((says("refused"), says("needs_signin")), ((True, False), (False, True)))
+        main.link.store.set_account(*codex.account, holder=None, epoch=epoch)
+        self.assertEqual((says("refused"), says("needs_signin")), ((False, False), (False, False)))
+        main.engine.store.update(main.account(CODEX)["id"], credential_state="reauth_required")
+        self.assertEqual((main.link.refused(ref), main.link.dead(ref)), (False, True))
+
 
 class SleepTests(RigTestCase):
     """§0A A10 and A11 on the real service, with the clock that goes on while a Mac sleeps (Engine.real_uptime, which

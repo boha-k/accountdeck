@@ -2214,34 +2214,39 @@ class LinkService:
         that Mac's own auth.json while its access token had more than an hour left (§0A A29 point 1): its own usable
         Codex row (`flags.refused`, accounts.py), or the `health` `refused` in the newest fresh holdings of the Linked
         Mac that has it. Never `dead`: nothing is retired, deleted, sent or brought back on its strength. What a
-        removed Mac says doesn't count."""
+        removed Mac says doesn't count. For an account that its link row says nobody has, only this Mac's own row
+        says (§0A A34 point 6)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
-            if not is_frozen(row):
+            holder = (self.store.account(*who) or {}).get("holder") if is_frozen(row) else None
+            if holder is None:
                 return row["provider"] == "codex" and row["flags"].get("refused") is not None
-            holder = (self.store.account(*who) or {}).get("holder")
-            return any(one.get("health") == "refused" for mac, said in self.said.items()
-                       if holder in (None, mac) and (self.store.peer(mac) or {}).get("removed") is None
-                       for one in said if (one["provider"], one["identity"]) == who)
+            return any(one.get("health") == "refused" for one in self._holdings_of(holder, who))
         return False
 
     def dead(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says itself that its sign-in no longer works (§5.1):
         its own usable row (Claude Code: health `needs_signin`; Codex: credential `reauth_required`), or the `health` in
-        the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count."""
+        the newest fresh holdings of the Linked Mac that has it. What a removed Mac says doesn't count. For an account
+        that its link row says nobody has, only this Mac's own row says (§0A A34 point 6)."""
         for row in self.engine.store.accounts():
             who = row["provider"], row["identity"]
             if row["provider"] not in protocol.LINK_PROVIDERS or protocol.account_ref(*who) != ref:
                 continue
-            if not is_frozen(row):
+            holder = (self.store.account(*who) or {}).get("holder") if is_frozen(row) else None
+            if holder is None:
                 return row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin"
-            holder = (self.store.account(*who) or {}).get("holder")
-            return any(one["health"] == "needs_signin" for mac, said in self.said.items()
-                       if holder in (None, mac) and (self.store.peer(mac) or {}).get("removed") is None
-                       for one in said if (one["provider"], one["identity"]) == who)
+            return any(one["health"] == "needs_signin" for one in self._holdings_of(holder, who))
         return False
+
+    def _holdings_of(self, holder, who):
+        """What the newest fresh holdings of Linked Mac `holder` say of account `who` (provider, identity): nothing of
+        a removed Mac, nor of the Main Mac itself."""
+        if (self.store.peer(holder) or {}).get("removed") is not None:
+            return []
+        return [one for one in self.said.get(holder, []) if (one["provider"], one["identity"]) == who]
 
     def sure(self, holder, mac):
         """`link.sure` in the deck for Linked Mac `mac` (§7.4): True when the Mac that has the account is the Main Mac,
