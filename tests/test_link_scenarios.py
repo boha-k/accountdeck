@@ -1422,12 +1422,12 @@ class S27Tests(ScenarioTestCase):
         (§0A A25 point 2, a Linked Mac's own `wrong_account`). Codex below."""
         self.lent("claude_cli")
 
-    @unittest.expectedFailure
     def test_s27_lent_codex_p8_13(self):
-        """Finding P8-13 (the moves', of the second kind): the same with Codex. The Laptop declines it, tells it once, and
-        never uses it, but the alert says "Main sent a sign-in for stranger that belongs to another account": the
-        Laptop has no row of Work, so `Moves._label` names the account from the record itself, whose id token is the
-        stranger's. §6.3 names the account the move was for ("a sign-in for Work"), which the Main Mac's deck tells."""
+        """Finding P8-13 (the moves', of the second kind), fixed in `183f028`: the same with Codex. The Laptop declines
+        it, tells it once, and never uses it. Until `183f028` the alert said "Main sent a sign-in for stranger that
+        belongs to another account": the Laptop has no row of Work, so `Moves._label` named the account from the record
+        itself, whose id token is the stranger's. Now it names the account the move was for ("a sign-in for work"), as
+        §6.3 says."""
         self.lent("codex")
 
     def lent(self, provider):
@@ -2199,7 +2199,6 @@ DEFAULT_WALKS = (2, 3)                                # Claude Code on two Macs,
 END_WALKS = os.environ.get("ACCOUNTDECK_RIG_END_WALKS")  # the same for `EndingWalk`
 RELINK_WALKS = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALKS")  # and for `RelinkingWalk`
 FAILING_WALKS = {                                     # each with the shortest run that fails, an expected failure
-    18: (1, 7, 36, 69),                                                                                 # P8-10
     19: (22, 53, 55, 90, 95),                                                                           # P8-11
     47: (4, 9, 15, 22, 32, 34, 43, 49),                                                                 # P8-8
 }
@@ -2585,13 +2584,18 @@ class S19Tests(ScenarioTestCase):
         if failed is not None:
             raise AssertionError(walk.told(list(steps), failed)) from failed[1]
 
-    @unittest.expectedFailure
     def test_s19_walk_18_p8_10(self):
-        """Walk 18's shortest failing run (Claude Code): P8-10 (the moves', §0A A35 point 2). The Laptop holds Work; the person signs in to Work by
-        hand on the Main Mac (§7.4: left in Claude Code, not saved); the provider ends that new sign-in; Work comes back
-        from the Laptop into the row, and the Main Mac asks for a new sign-in of Work all the same: the row is
-        `reauth_required` from the dead login in Claude Code, while the sign-in that came back works."""
-        self.failing(18)
+        """Walk 18's shortest run that failed (Claude Code): P8-10 (the moves', §0A A35 point 2), fixed in `7d9580f`. The
+        Laptop holds Work; the person signs in to Work by hand on the Main Mac (§7.4: left in Claude Code, not saved);
+        the provider ends that new sign-in; Work comes back from the Laptop into the row. Until `7d9580f` the Main Mac
+        asked for a new sign-in of Work all the same: the row was `reauth_required` from the dead login in Claude Code,
+        while the sign-in that came back worked. Now a sign-in that comes from another Mac goes in as one that Claude
+        Code here has not held, and replaces only a refused login."""
+        steps = (1, 7, 36, 69)
+        walk = Walk(self, 18)
+        failed = walk.play(set(steps))
+        if failed is not None:
+            raise AssertionError(walk.told(list(steps), failed)) from failed[1]
 
     @unittest.expectedFailure
     def test_s19_walk_19_p8_11(self):
@@ -2614,17 +2618,16 @@ class S19Tests(ScenarioTestCase):
         if failed is not None:
             raise AssertionError(walk.told(list(FAILING_WALKS[19]), failed)) from failed[1]
 
-    @unittest.expectedFailure
     def test_s19_walk_7_three_steps_p8_15(self):
         """Three steps of walk 7 that the shrink of its ending walk came on (Codex, three Macs): the Main Mac's Codex is
         on Work, and the provider ends Work's sign-in; then the Air signs in to Work by hand. Finding P8-15
         (`P8FifteenTests` plays it on two Macs): the Air's plan sees the Main Mac's sign-in `refused`, which is no
         working copy (§0A A29 point 1), and gives its own to the Main Mac (rule 2). Until `f3da244` (§0A A39) it was put
         away there, as the stored one counted as one that works (§0A A18 point 3 c), and Work's only working sign-in lay
-        put away while Codex was on Work. Since then the one that came takes the row and the stored one is put away,
-        and the walk stops at the rig's look for ghosts: Codex on the Main Mac keeps the stored one's login, put away
-        now (§6.1 rule 3). It waits for §0A A39 point 4 as changed (P3): Codex gets the row's sign-in by R7's switch as
-        soon as no Codex runs there."""
+        put away while Codex was on Work. From then until `7da1e3a` the one that came took the row and the stored one
+        was put away, and the walk stopped at the rig's look for ghosts: Codex on the Main Mac kept the stored one's
+        login, put away by then (§6.1 rule 3). Since `7da1e3a` (§0A A39 point 4 as changed) Codex there gets the one
+        that came."""
         walk = Walk(self, 7)
         failed = walk.play({2, 67, 92})
         if failed is not None:
@@ -3215,14 +3218,13 @@ class P8FifteenTests(ScenarioTestCase):
         self.assertEqual([move["kind"] for move in main.tables().moves], ["return"])
         return rig, main, laptop, work, came
 
-    @unittest.expectedFailure
     def test_p8_15_a_working_sign_in_that_comes_takes_the_row(self):
         """§0A A39: R4b's look answered for the sign-in that came, and the stored one is `refused`, so the one that came
         takes the row (`taken`) and the stored one is put away, never deleted; then Codex on the Main Mac gets the
         row's sign-in by R7's switch as soon as no Codex runs there (A39 point 4 as changed). Until `f3da244` the one
         that came was put away (§0A A18 point 3 c), and while Codex was on Work no Mac could use Work's only working
-        sign-in. Since then the take is right, and the rig's look for ghosts stops the walk while Codex keeps the stored
-        one's login, put away now: an expected failure until P3's commit of point 4."""
+        sign-in. From then until `7da1e3a` the take was right, and the rig's look for ghosts stopped the walk while
+        Codex kept the stored one's login, put away by then. It passes since `7da1e3a` (point 4)."""
         rig, main, laptop, work, came = self.given()
         self.assertEqual(rig.where(came)["on"], ["Main"])
         rig.nothing_lost()
