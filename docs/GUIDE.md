@@ -792,6 +792,9 @@ plan.
 - **A new sign-in that a Linked Mac sends for a Codex account while OpenAI refuses the Main Mac's look at the one it
   has**, at a moment when the Main Mac can't check the new one with OpenAI, is kept beside the old one, and used only
   once the old one is known to have ended.
+- **A new sign-in that comes from another Mac for the Codex account a Mac is on, after the one there had ended**: a
+  Codex that is still running on that Mac keeps the old one, and AccountDeck gives Codex the new one by itself as soon
+  as the last Codex there is closed.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.
