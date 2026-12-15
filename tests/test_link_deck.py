@@ -2448,14 +2448,17 @@ class NoticeWordsTests(unittest.TestCase):
 
     def test_a_linked_mac_the_relay_no_longer_knows_may_have_been_removed(self):
         """§0A A40 point 10 (REVIEW-END-CODE F9): a Linked Mac removed while it was off for more than 30 days finds that
-        the relay doesn't know the link, though the Main Mac's relay is fine. Its notice names both ways out. The Main
-        Mac's own words stay."""
+        the relay doesn't know the link, though the Main Mac's relay is fine. Its notice names both ways out, and opens
+        Settings › Macs, where it says to unlink (`open_macs`, §0A A45 point 3). The Main Mac's own words stay."""
         def text(role):
             return words.notice("relay_lost", role=role, me="Laptop", now=0, main="Studio", deleted=False)["text"]
         self.assertEqual((text("linked"), text("main")), (
             "The relay doesn’t know this link any more. Every account stays where it is. If you removed this Mac on "
             "Studio, unlink it in Settings › Macs. If not, set the relay up again on Studio.",
             "The relay doesn’t know this link any more. Every account stays where it is until the relay is set up again."))
+        buttons = [words.notice("relay_lost", role=role, me="Laptop", now=0, main="Studio", deleted=gone)["actions"]
+                   for role in ("linked", "main") for gone in (False, True)]
+        self.assertEqual(buttons, [["open_macs"], ["open_macs"], ["relay_again"], ["stop"]])
 
 
 class MergeWordsTests(RigTestCase):

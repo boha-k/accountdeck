@@ -349,7 +349,8 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
                          *(f"{APPS[app]} is still signed in with a copied sign-in." for app in args["signed_in"])])
     elif kind == "relay_lost":
         gone, stays = args["deleted"], "Every account stays where it is"
-        level, actions = "warn", (["open_macs"] if gone else []) if linked else ["stop" if gone else "relay_again"]
+        # A Linked Mac's says to unlink it in Settings › Macs either way, so it opens that (§0A A45 point 3).
+        level, actions = "warn", ["open_macs"] if linked else ["stop" if gone else "relay_again"]
         text = ("This link was deleted at the relay. "
                 + (f"Set linking up again on {main}, then unlink this Mac and link it again. " if linked
                    else "Stop linking, then set it up again. ") + f"{stays}." if gone else

@@ -1010,7 +1010,7 @@ def _check_link_notices(block, role, connection, r):
             allowed = ("bad",) if args["waiting"] is True else ("warn",)
         elif kind == "relay_lost":
             gone = args["deleted"] is True
-            buttons = (("stop",) if gone else ("relay_again",)) if role == "main" else ("open_macs",) if gone else ()
+            buttons = (("stop",) if gone else ("relay_again",)) if role == "main" else ("open_macs",)     # A45 point 3
         elif kind == "keeping" and args["pays"] is True and args["leave"] != "out":
             r.add(f"{path}.args.pays", "only an account that is out goes on with paid credits")
         elif kind == "recall" and notice["account"] is None:
