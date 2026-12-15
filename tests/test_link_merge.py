@@ -695,7 +695,6 @@ class PutBackTests(MergeTestCase):
                                  (["Main"], "done", True))
                 rig.nothing_lost(other)
 
-    @unittest.expectedFailure   # REVIEW-CODE-2 R2-3: Moves._close makes Solo `held` here, as if it had been lent
     def test_a_give_that_the_main_mac_declines_after_a_restore_is_given_again(self):
         """REVIEW-CODE-2 R2-3: as above, but the Main Mac declines the give that the restore offered again (Claude
         Code's unreachable, Codex's look refused). Solo is the Laptop's own again, `adopted` at the give's epoch, and

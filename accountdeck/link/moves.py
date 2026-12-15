@@ -1191,7 +1191,9 @@ class Moves:
 
         After a "declined" the sign-in goes back into its row, and the account is this Mac's again: where a restore
         wrote its link row from the ledger item, that row names the receiver at the move's epoch (§6.11 step 4), so it
-        becomes this Mac's at that epoch, beside the sign-in first. Else nobody would have the account, and the next
+        becomes this Mac's at that epoch, beside the sign-in first: `held`, or `adopted` again for a give of this Mac's
+        own sign-in (a return without `main_id`: the merge's K4), which the plan then gives again (REVIEW-CODE-2
+        R2-3). Else nobody would have the account, and the next
         restore would call it `old` (§6.11 step 3; reports/P3-restore.md, ask 3). A `link-out` that a restore wrote
         from the row's record (`rebuilt`) never goes back: it is put away, a Codex one with the mark, and the account is
         nobody's until T7 decides (§6.11; §0A A14, A15, A16; ask 2)."""
@@ -1221,8 +1223,8 @@ class Moves:
                 elif out is not None:
                     self.store.update_account(key, owner="v2")
                     if named:
-                        self.store.set_account(provider, identity, holder=self.store.meta("mac"), status="held",
-                                               epoch=move["epoch"], **NEW_HOLDING)
+                        self.store.set_account(provider, identity, holder=self.store.meta("mac"), status="held" if (
+                            move["main_id"] is not None) else "adopted", epoch=move["epoch"], **NEW_HOLDING)
                 elif ours:                      # its `link-out` is damaged: nobody has this sign-in any more
                     self.store.set_account(provider, identity, holder=None, status="signin")
                 self.store.set_move(move["id"], "took" if outcome == "took" else "returned", reason=reason)
