@@ -17,7 +17,7 @@ from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
 from accountdeck.platform.credstore import SERVICE
 from accountdeck.switch_cli import CLISwitch
-from tests import test_link_copied
+from tests import test_link_copied, test_link_merge
 from tests.test_link_rig import CODEX, SmallMoves
 
 WORK_EMAIL = test_link_copied.WORK
@@ -2122,6 +2122,79 @@ class ClaimTests(RigTestCase):
         rig.live(120)
         self.assertEqual(self.found(main), ([], [], said))
         self.assertEqual(deck._claimed(main.link), {})
+
+
+class HolderWordTests(test_link_merge.MergeTestCase):
+    """§0A A42 point 1 (A38 point 3 on a third Mac, after `1707339`): the deck says `link.refused` for a holder that
+    is neither the Main Mac nor the one `speaker` names. Its sign-in is then nobody's word, so the Air's own sign-in of
+    the account is not put away on it, by the plan's rule 1 or by hand, nor does T1 let it go: it goes to the Main Mac
+    by rule 2, which loses nothing."""
+
+    def three(self):
+        """(rig, Main, Laptop, Air, Work): the Main Mac has Work; both other Macs are linked, their plans done."""
+        rig = self.rig(moves=Moves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        main.add("claude_cli", test_link_merge.HOME, live=True)
+        work = main.add("claude_cli", test_link_merge.WORK)
+        main.engine.update_settings({"quiet_hours": None})
+        rig.link(main, laptop, air, review=True)
+        for mac in (main, laptop, air):
+            mac.tick()
+        rig.run()
+        self.over(rig, laptop)
+        self.over(rig, air)
+        return rig, main, laptop, air, work
+
+    def judged(self, air, who):
+        """The Air's deck on account `who` (holder, status, refused), and what its rules say of its own sign-in: the
+        plan's, the one by hand, and T1's healthy one elsewhere."""
+        link = self.entry(air, who)["link"]
+        row, = [one for one in air.engine.store.accounts() if one["identity"] == who.identity]
+        return ((link["holder"], link["status"], link["refused"]), merge._judge(air.link, air.link.deck, row)[0],
+                merge._judge_later(air.link, air.link.deck, row)[:2],
+                air.link.moves._healthy_elsewhere("claude_cli", who.identity))
+
+    def test_a_claimers_word_puts_no_other_macs_sign_in_away(self):
+        """The Laptop claims Work, which the Main Mac believes: it puts its own away (A38 point 2). The Air's own Work,
+        signed in by hand, goes to the Main Mac, which holds the account again; without `refused` it was put away too,
+        and no Mac had a working one."""
+        rig, main, laptop, air, work = self.three()
+        rig.may_lose(work)                      # the Laptop has no sign-in of it: the claim is false (S22)
+        held = laptop.link.moves.holdings
+        claim = {"provider": "claude_cli", "identity": work.identity, "main_id": main.account(work)["id"], "epoch": 5,
+                 "status": "held", "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        with mock.patch.object(laptop.link.moves, "holdings", lambda: [*held(), claim]):
+            laptop.link.send_soon()
+            rig.run()
+            rig.live(60)
+            typed = air.type_login("claude_cli", test_link_merge.WORK)
+            air.tick()
+            rig.live(30)
+            self.assertEqual(self.judged(air, work), ((laptop.id, "lent", True), "coming", ("coming", None), False))
+            rig.live(test_link_merge.SETTLE + 60)
+        self.assertEqual((rig.where(typed)["on"], self.link_row(main, work)["holder"]), (["Main"], main.id))
+
+    def test_an_adopted_holders_word_puts_no_other_macs_sign_in_away_either(self):
+        """The Laptop's own Solo (`adopted`, which the Main Mac shows) has no give either. While a session on the Laptop
+        uses it, the Air's own Solo goes to the Main Mac; once that session has ended for OWN_SETTLE, the Laptop's is put
+        away by rule 1, as the Main Mac has a working one now."""
+        rig, main, laptop, air, work = self.three()
+        theirs = laptop.type_login("claude_cli", test_link_merge.SOLO)
+        session = laptop.session()
+        laptop.tick()
+        rig.live(30)
+        typed = air.type_login("claude_cli", test_link_merge.SOLO)
+        air.tick()
+        rig.live(30)
+        self.assertEqual(self.judged(air, theirs), ((laptop.id, "adopted", True), "coming", ("coming", None), False))
+        rig.live(test_link_merge.SETTLE + 60)
+        self.assertEqual((rig.where(typed)["on"], rig.where(theirs)["on"], self.link_row(main, theirs)["holder"]),
+                         (["Main"], ["Laptop"], main.id))
+        session.end()
+        rig.live(test_link_merge.SETTLE + 60)
+        self.assertEqual((rig.where(typed)["on"], rig.where(theirs)["on"], self.put_away_on(rig, theirs)),
+                         (["Main"], [], ["Laptop"]))
+        rig.nothing_lost()
 
 
 class EndOfLinkTests(RigTestCase):

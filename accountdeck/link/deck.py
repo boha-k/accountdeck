@@ -197,7 +197,9 @@ def _timeless(account, now):
 
 def _account_link(link, row, account, *, me, to, mac, now, held, brought, claimed, marked=frozenset()):
     """`link` of one Claude Code or Codex account in the deck for Linked Mac `mac` (§5.1). `marked`: the apps whose
-    sign-ins from here didn't work on that Mac (§7.2)."""
+    sign-ins from here didn't work on that Mac (§7.2). `refused` also says that the holder's word doesn't count: neither
+    this Mac nor the one `speaker` names (§0A A42 point 1). Its sign-in is then nobody's word, as after a refused look
+    (A29 point 1): no Mac counts it as a working copy elsewhere (rule 1, T1) or sends one back for it (T6)."""
     provider, identity = row["provider"], row["identity"]
     ref, known = protocol.account_ref(provider, identity), link.store.account(provider, identity)
     if known is None:                               # a row the link never moved: the Main Mac's while it works
@@ -216,7 +218,8 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
     return {"ref": ref, "holder": holder, "status": status, "epoch": epoch,
             "sure": None if move is not None else link.sure(holder, mac), "dead": link.dead(ref), "keep": keep,
             "recall": recall, "returns_at": returns_at(link, provider, identity, holder, me, keep, recall),
-            "lend_block": block, "brought": brought, "claimed": claimed.get(ref), "refused": link.refused(ref)}
+            "lend_block": block, "brought": brought, "claimed": claimed.get(ref),
+            "refused": link.refused(ref) or holder not in (None, me) and link.speaker((provider, identity)) != holder}
 
 
 def returns_at(link, provider, identity, holder, me, keep, recall):
