@@ -94,6 +94,10 @@ CHECK_ASKS_FOR_EPOCHS = len(inspect.signature(Keyring.check).parameters) > 2
 BARRIER = "link-sync"           # the file the disk is flushed by before a note leaves (§6.1)
 # The records of F3's and F4's switches on a copied Mac (link/copied.py, TAKE_OUT): fixed names, `link_move` "copied".
 COPIED_SWITCHES = ("transaction-copy-out-claude", "transaction-copy-out-codex")
+# How many ticks such a record that isn't over may hold up the look for a ghost in Claude Code. A start or the next pass
+# rolls it back, so it is gone within one in the ordinary way; one that stays (its roll back fails at every pass) leaves
+# the copied login in the app for good (REVIEW-CODE-2 R2-2).
+COPY_OUT_TICKS = 3
 
 
 def _stamp(path):
@@ -382,6 +386,7 @@ class Mac:
         self._ticked = 0.0              # `awake` at its last tick, or when AccountDeck started
         self._hooks, self._failing, self._stores = [], set(), []
         self._seen, self._rows, self._cipher, self._ghosts = {}, None, None, {}
+        self._copy_out = 0              # ticks in a row with F3's or F4's own record not over (COPY_OUT_TICKS)
 
     def __repr__(self):
         return f"Mac({self.name!r})"
@@ -486,11 +491,14 @@ class Mac:
         """A login is in Claude Code that has no business there: a session wrote back one of an account this Mac gave
         away, or it is one that rests here (`_resting`), which may be in Codex too. AccountDeck has two ticks to take it
         out (SPEC §6.1, rule 3; §0A A12, point 1); then this fails. An unfinished switch, a locked keychain,
-        `rig.excused` and, for Codex, a running one hold that up."""
+        `rig.excused` and, for Codex, a running one hold that up. The switch of F3 or F4 on a copied Mac holds it up for
+        COPY_OUT_TICKS ticks at most (REVIEW-CODE-2 R2-2)."""
         copies, given = self.copies(), {sign_in for sign_in, _move in self.rig._given(self)}
         resting = self._resting(copies)
-        waits = self.keychain in self.rig.keychains.locked or any(
-            one.kind == "transaction" and one.usable for one in copies)
+        switches = self._switches()
+        self._copy_out = self._copy_out + 1 if any(switches.values()) else 0
+        waits = self.keychain in self.rig.keychains.locked or not all(switches.values()) or (
+            self._copy_out and self._copy_out <= COPY_OUT_TICKS)
         for app, provider, ghosts, held in (
                 ("Claude Code", "claude_cli", given | resting, waits),
                 ("Codex", "codex", resting, any(session.provider == "codex" for session in self.sessions))):
@@ -514,6 +522,19 @@ class Mac:
                     and (found := self.rig.authority.by_fingerprint(move["fingerprint"]))}
         return (put_away | {one.sign_in for one in copies if one.kind in ("waiting", "put away")}) - {
             one.sign_in for one in copies if one.kind == "record" and one.usable}
+
+    def _switches(self):
+        """{key: own} of the switch records here that hold a login and are not over (`copies`' usable "transaction"
+        ones): `own` for F3's and F4's while the Mac is still a copied Mac (§0A A32 point 1)."""
+        found, copied = {}, None
+        for path in sorted(self.paths.data_dir.glob("vault/transaction-*" + VAULT_SUFFIX)):
+            logins, status = self._logins(path, record=True)
+            if logins and status in UNFINISHED:
+                key = path.name.removesuffix(VAULT_SUFFIX).partition(".")[0]
+                if copied is None:
+                    copied = "copied" in self.tables().meta
+                found[key] = key in COPIED_SWITCHES and copied
+        return found
 
     def turn(self):
         """One turn of its link thread: what is due goes out, what came is taken. True when there was something."""

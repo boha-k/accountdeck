@@ -1,7 +1,7 @@
 """The rig of made-up Macs (tests/link_rig.py), proven against itself: each thing it is there to catch is planted,
 caught and named, and a run in which nothing is wrong stays quiet. The plants go past AccountDeck's own guards."""
 from tests.link_rig import (        # first: it turns safe mode on
-    CARRIERS, KEYRING_KNOWS_THE_HARDWARE, Mac, NoMoves, Rig, RigLink, RigTestCase, crash_everywhere)
+    CARRIERS, COPY_OUT_TICKS, KEYRING_KNOWS_THE_HARDWARE, Mac, NoMoves, Rig, RigLink, RigTestCase, crash_everywhere)
 
 import base64
 import contextlib
@@ -1438,6 +1438,31 @@ class LinkTests(RigTestCase):
         with self.assertRaisesRegex(AssertionError, "work's Claude Code sign-in 1 can be used on two Macs(?s:.*)"
                                                     "Air: the record of a switch"):
             rig.check()
+
+    def test_a_switch_record_on_a_copied_mac_that_is_never_over(self):
+        """REVIEW-CODE-2 R2-2: F3's switch whose roll back fails at every pass would keep the copied login in Claude
+        Code for good while its record holds up the look for a ghost. It holds it up for COPY_OUT_TICKS ticks; then the
+        login still in the app fails the look, as it does without a record. Another switch that isn't over holds the
+        look up as before."""
+        rig, laptop, air, work, codex = self.copied()
+        with self.assertRaisesRegex(AssertionError, "can be used on two Macs"):
+            air.start()
+        self.freeze(air, work, codex)                               # what F1 does
+        air.link.store.set_meta(copied={"mac": laptop.id, "at": 0, "hw": air.hardware, "cleaned": False,
+                                        "live": {}, "decided": False})
+        (air.paths.codex_home / "auth.json").unlink()               # F4 is over: only Claude Code's look counts here
+        switch = {"status": "prepared", "kind": "cli_switch", "link_move": "copied", "before": air.item()}
+        air.plant("transaction-copy-out-claude", switch)           # F3 began, and its roll back never works
+        for _ in range(COPY_OUT_TICKS + 2):
+            air.tick()
+        with self.assertRaisesRegex(AssertionError, "Claude Code on Air has login .* of work's Claude Code sign-in 1, "
+                                                    "which came with a copy of Laptop"):
+            air.tick()
+        air.engine.vault.remove("transaction-copy-out-claude")
+        own = air.add("claude_cli", HOME)                           # the Air's own, made there
+        air.plant("transaction-of-another-switch", {**switch, "link_move": None, "before": air.record(own)})
+        for _ in range(COPY_OUT_TICKS + 4):
+            air.tick()                                              # not F3's: it holds the look up while it lasts
 
     def test_a_copied_mac_is_silent_in_the_link_it_came_with(self):
         """SPEC §6.11: its database names that link until a join is through, and a join opens a carrier before that."""
