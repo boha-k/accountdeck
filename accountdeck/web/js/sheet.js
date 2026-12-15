@@ -42,6 +42,7 @@
     const node = el('dialog', {
       on: {
         keydown: onKey,
+        pointerdown: () => { node.dataset.pointer = ''; },          // the ring follows the keyboard, not the mouse (F6)
         cancel: (event) => { if (event.target === node) { event.preventDefault(); close(); } },      // a file chooser's Cancel comes by here too
         close: () => { if (open && open.node === node) close(); },
       },

@@ -54,11 +54,16 @@
         return false;
       }
     };
+    // An account another Mac added and the owner hasn't accepted: the bigger step, once (DESIGN §0 point 28).
+    const ctx = AD.app.context;
+    const brought = AD.model.waits(one) && ctx.mine.link && ctx.mine.link.role === 'main' && !away
+      ? (ctx.mine.link.macs || []).find((mac) => mac.ref === one.brought.mac && !mac.this) : null;
     const show = () => AD.sheet.open(() => {
       const blocked = plan.blockers.length > 0;
       return {
         view: 'remove', size: 'alert', title: t(W.title, { label: mask(one.label) }),
-        body: [note && callout(note), blocked ? callout([el('p', null, S.blocked), plan.blockers.map((blocker) => el('p', null, mask(blocker.message)))]) : el('p', null, mask(plan.effects.join(' ')))],
+        body: [note && callout(note), blocked ? callout([el('p', null, S.blocked), plan.blockers.map((blocker) => el('p', null, mask(blocker.message)))]) : el('p', null, mask(plan.effects.join(' '))),
+          !blocked && brought ? el('p', null, t(W.addedBy, { mac: brought.name })) : null],
         actions: blocked ? [{ text: S.ok, default: true }] : [{ text: S.cancel, default: true }, { text: W.ok, kind: 'destructive', arm: true, run: send }],
       };
     });

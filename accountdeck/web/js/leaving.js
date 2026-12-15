@@ -56,12 +56,21 @@
 
   // ---- Remove a Mac -------------------------------------------------------------------------------------
 
-  /** What the owner can do at the provider if that Mac is lost: one sentence per app, Claude's first (SPEC §0A A20). */
+  /** What the owner can do at the provider if that Mac is lost: one sentence per app, Claude's first, each naming the
+   * accounts it is about (SPEC §0A A20; DESIGN §0 point 28). A Codex account never gets Claude's sentence. */
   function ifLost(items, about) {
     const L = words();
-    const of = (provider) => items.filter((item) => item.provider === provider).length;
-    const said = (n, one, many) => (n ? t(n === 1 ? one : many, about) : null);
-    return [said(of('claude_cli'), L.lostClaude, L.lostClaudeMany), said(of('codex'), L.lostCodex, L.lostCodexMany)].filter(Boolean);
+    const of = (provider) => [...new Set(items.filter((item) => item.provider === provider).map((item) => item.label))];
+    return [some(of('claude_cli'), L.lostClaude, L.lostClaudeMany, about), some(of('codex'), L.lostCodex, L.lostCodexMany, about)].filter(Boolean);
+  }
+
+  /** What can't come back from that Mac by itself: what it has, and what was on its way there. Accounts that share a fate
+   * share a sentence (DESIGN §0 point 28). */
+  function gone(held, going, about) {
+    const L = words();
+    if (!going.length) return some(held, L.removeHeld, L.removeHeldMany, about);
+    if (!held.length) return some(going, L.removeMoving, L.removeMovingMany, about);
+    return t(held.length + going.length === 2 ? L.removeHeldMoving : L.removeHeldMovingMany, { ...about, held: list(held), moving: list(going) });
   }
 
   /** Accounts another Mac added, by the e-mail the provider showed (the deck's own row has it): never by a label alone,
@@ -93,17 +102,17 @@
         const about = { mac: one.name };
         const { holds = [], lately = [], back = [], brought = [] } = plan;
         const going = open(plan.moves, ctx).filter((move) => move.kind === 'lend' && !holds.some((held) => held.account === move.account));
-        const lost = [
-          some(labels(holds), L.removeHeld, L.removeHeldMany, about),
-          ...going.map((move) => t(L.removeMoving, { ...about, label: move.label })),
-          ...ifLost(holds, about),
-        ].filter(Boolean);
+        const fate = gone(labels(holds), labels(going), about);
+        // What to do at the provider stands once, after the last sentence that names an account it is about.
+        const advice = ifLost([...holds, ...going, ...lately], about).join(' ');
+        const said = (...parts) => parts.filter(Boolean).join(' ');
         return {
           view: 'remove-mac', title: t(L.removeTitle, about),
           body: [
             line(t(L.removeLead, about)),
-            lost.length ? callout(lost.join(' '), 'bad', 'alert') : null,
-            lately.length ? line([t(L.removeLately, { ...about, names: list(labels(lately)) }), ...ifLost(lately, about)].join(' ')) : null,
+            fate ? callout(said(fate, !lately.length && advice), 'bad', 'alert') : null,
+            lately.length ? line(said(t(L.removeLately, { ...about, names: list(labels(lately)) }), advice)) : null,
+            fate || lately.length ? null : line(advice),
             line(some(labels(back), L.removeBackOne, L.removeBack, about)),
             ...added(brought, about, ctx),
           ],
@@ -215,7 +224,7 @@
         const macs = (plan.macs || []).map((one) => ({ ...one, name: named(one.mac, ctx) }));
         // What each Mac holds, and what the owner can do at the provider if that Mac is lost (DESIGN §0 point 20).
         const held = (one) => [some(labels(one.holds), L.stopHeldOne, L.stopHeld, { mac: one.name }), ...ifLost(one.holds || [], { mac: one.name })];
-        const lost = [...macs.flatMap(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: move.to }))].filter(Boolean);
+        const lost = [...macs.flatMap(held), ...open(plan.moves, ctx).filter((move) => move.kind === 'lend').map((move) => t(L.removeMoving, { label: move.label, mac: named(move.to, ctx) }))].filter(Boolean);
         const names = macs.map((one) => one.name);
         const carrier = ctx.mine.link.setup.carrier === 'folder' ? L.stopFolder : L.stopRelay;
         const waits = plan.waiting || [];

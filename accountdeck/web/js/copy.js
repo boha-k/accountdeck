@@ -194,9 +194,9 @@
       damagedDetail: 'Quit it and open it again: it goes back to its newest good backup.',
       healthTitle: 'AccountDeck needs attention',
       diagnostics: 'Diagnostics',
-      agyMissingTitle: 'agy isn’t on {mac}',
+      agyMissingTitle: 'Antigravity isn’t on {mac}',
       agyMissingDetail: 'Switching and reading usage need it. The saved accounts stay here.',
-      agyStoreTitle: 'AccountDeck can’t read agy’s sign-in',
+      agyStoreTitle: 'AccountDeck can’t read Antigravity’s sign-in',
       agyStoreDetail: 'Saving and switching wait until it can.',
       appDownTitle: 'AccountDeck 2 isn’t responding',
       appDownDetail: 'These are its last readings. Quit it from the menu bar, then open it again.',
@@ -284,19 +284,20 @@
       importOne: '1 account came from your PC', importOneDetail: '1 needs a look before it can be used.',
       removedHere: 'This Mac was removed from the link',
       copiedTitle: 'This AccountDeck was copied from {mac}',
-      copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, link this Mac in Settings › Macs. If it’s gone, use them here.',
-      stillSignedIn: '{app} is still signed in with a sign-in that came along.',
+      copiedDetail: 'A sign-in works on one Mac at a time, so the ones from {mac} are off here. If {mac} still runs AccountDeck, choose Link to a Main Mac. If it’s gone, choose Use Them Here.',
+      stillSignedIn: '{app} is still signed in with a sign-in that came with the copy.',
       useHere: 'Use Them Here…',
       claimedTitle: '{mac} says it has {names}',
       claimedOne: '{main} put its own sign-in for it away. If that’s wrong, remove {mac} in Settings › Macs.',
       claimedMany: '{main} put its own sign-ins for them away. If that’s wrong, remove {mac} in Settings › Macs.',
       claimedHere: '{main} put its own sign-in for {label} away. If that’s wrong, open Settings › Macs on {main}.',
       claimedHereMany: '{main} put its own sign-ins for {names} away. If that’s wrong, open Settings › Macs on {main}.',
+      claimedLeft: '{main} put its own sign-in for it away when {mac} was unlinked. To use it on {main}, sign in again.',
+      claimedLeftMany: '{main} put its own sign-ins for them away when {mac} was unlinked. To use them on {main}, sign in again.',
       // E4, from P9's hand-over (P9-contract §9): an account a Linked Mac brought waits for the owner (SPEC §0A A18).
       addedTitle: '{mac} added {email}',
-      addedDetail: '{main} doesn’t use it until you accept it. If you don’t know this account, remove {mac} in Settings › Macs.',
-      // With no Mac left to remove (SPEC §0A A21 point 4).
-      addedDetailAlone: '{main} doesn’t use it until you accept it. If you don’t know this account, remove it.',
+      // The bigger step, Remove {mac}, is in the account's Remove sheet (DESIGN §0 point 28): remove.addedBy.
+      addedDetail: '{main} doesn’t use it until you accept it. If you don’t know this account, remove it.',
       someMac: 'Another Mac', someAccount: 'an account',
       useItHere: 'Use It Here'
     },
@@ -310,7 +311,7 @@
       noMoreLead: 'Add one to switch to when {label} runs out.',
       with: 'With {label}, they last past the next weekly reset',
       withOut: 'With {label}, they run out about {when}',
-      withOnly: 'Counting {label}',
+      withOnly: 'With {label}',
       together: 'Together they last past the next weekly reset',
       togetherOut: 'Together they run out about {when}',
       togetherOnly: 'Together',
@@ -334,7 +335,7 @@
 
     row: {
       next: 'Next up',
-      leftOut: 'Left out of auto-switch',
+      leftOut: 'Not in auto-switch',
       signedOut: 'Signed out',
       onHold: 'On hold',
       ends: 'Sign-in ends {when}',
@@ -357,7 +358,7 @@
       noLimitHelp: 'Claude gives this account no 5-hour limit. Only its weekly limits apply.',
       switch: 'Switch',
       switchSay: 'Switch {what} to {label}',
-      signIn: 'Sign In…',
+      signIn: 'Sign In Again…',
       signInSay: 'Sign in to {label} again',
       save: 'Save',
       details: 'Details for {label}',
@@ -473,8 +474,8 @@
       switchAgy: 'Switch Antigravity to {label}?',
       switchAgyOn: 'Switch Antigravity on {mac} to {label}?',
       agyHow: 'agy is running. The switch waits until it ends; AccountDeck never stops agy.',
-      agyWhen: 'Switch When agy Closes',
-      agyWhenOn: 'Switch on {mac} When agy Closes',
+      agyWhen: 'Switch When Antigravity Closes',
+      agyWhenOn: 'Switch on {mac} When Antigravity Closes',
       agyT3: 'T3 Code keeps its own Antigravity sign-in. This doesn’t change it.',
       sessionsRunning: 'Running now',
       working: 'working', idle: 'idle',
@@ -610,7 +611,9 @@
       title: 'Remove {label}?',
       effect: 'AccountDeck forgets this sign-in. The account itself isn’t affected, and you can add it again later.',
       changed: 'Something changed since you opened this. Check it and confirm again.',
-      ok: 'Remove'
+      ok: 'Remove',
+      // An account another Mac added, at the Main Mac: the bigger step, said once here (DESIGN §0 point 28).
+      addedBy: 'If you didn’t add it, someone else may be using {mac}. Remove {mac} in Settings › Macs too.'
     },
 
     recover: {
@@ -618,11 +621,11 @@
       claude: 'Claude closes and opens again with the sign-in it had before the switch.',
       claude_cli: 'Your terminals get back the sign-in they had before the switch, unless Claude Code has changed it since. No terminal is closed.',
       codex: 'Codex gets back the sign-in it had before the switch.',
-      agy: 'Which sign-in should agy keep?', agyOn: 'Which sign-in should agy on {mac} keep?',
+      agy: 'Which sign-in should Antigravity keep?', agyOn: 'Which sign-in should Antigravity on {mac} keep?',
       agyRunning: 'agy is running. Quit it first to put a sign-in back; keeping what it has now works at any time.',
-      choose: 'The sign-in agy keeps',
-      before: 'Keep {label} (before the switch)', beforeNone: 'Leave agy signed out (as before the switch)',
-      after: 'Keep {label} (the switch’s target)', keep: 'Keep what agy has now',
+      choose: 'The sign-in Antigravity keeps',
+      before: 'Keep {label} (before the switch)', beforeNone: 'Leave Antigravity signed out (as before the switch)',
+      after: 'Keep {label} (the switch’s target)', keep: 'Keep what Antigravity has now',
       nowSignedIn: 'It is signed in to {email}.', nowSignedOut: 'It is signed out.', nowUnknown: 'AccountDeck can’t read its sign-in right now.'
     },
 
@@ -731,7 +734,8 @@
       joinTitle: 'Link to a Main Mac',
       joinLead: 'Paste the invite from the Main Mac. Make it there in Settings › Macs › Add a Mac.',
       joinField: 'Invite',
-      joinFolder: 'This invite uses the shared folder “{folder}”. Where is it on this Mac?',
+      joinFolder: 'This invite uses the shared folder you chose on {main}. Where is it on this Mac?',
+      joinFolderWrong: 'That isn’t the shared folder you chose on {main}. If it is still syncing, wait for it and try again.',
       showTitle: 'Enter this code on {main}',
       showLead: 'On {main}, type this code to confirm it’s this Mac. Nothing changes on either Mac until you review it here.',
       showWaiting: 'Waiting for {main}…',
@@ -756,7 +760,8 @@
       setupTitle: 'Set up linking',
       setupLead: 'Choose how your Macs reach each other. What they send is locked, so nothing in between can read or change it.',
       relay: 'Your own relay',
-      relayHint: 'Fastest: changes arrive in seconds. A small free service you set up once in your own Cloudflare account. The guide shows how.',
+      relayHint: 'Fastest: changes arrive in seconds. A small free service you set up once in your own Cloudflare account.',
+      relayGuide: 'The guide shows how.',
       relayUrl: 'Relay address',
       setupToken: 'Setup token',
       setupTokenHint: 'You get both at the end of the setup. The token is used once and never stored.',
@@ -798,12 +803,17 @@
       unlinkAnyway: 'Unlink Anyway',
       removeHeldMany: '{names} are on {mac} now and can’t come back by themselves. Here they will show Sign In Again.',
       removeMoving: '{label} was on its way to {mac}. Here it will show Sign In Again.',
+      removeMovingMany: '{names} were on their way to {mac}. Here they will show Sign In Again.',
+      // Accounts that share a fate share a sentence (DESIGN §0 point 28): what that Mac has and what was on its way there.
+      removeHeldMoving: '{held} is on {mac} and {moving} was on its way there. Neither can come back by itself; here they will show Sign In Again.',
+      removeHeldMovingMany: '{held} on {mac}, and {moving} on the way there, can’t come back by themselves. Here they will show Sign In Again.',
       removeLately: 'In the last 30 days {mac} also had {names}.',
-      // What the owner can do at the provider if that Mac is lost (SPEC §0A A20): each app in its own sentence, Claude's first.
-      lostClaude: 'If {mac} is lost, also end that session in your Claude account settings.',
-      lostClaudeMany: 'If {mac} is lost, also end those sessions in your Claude account settings.',
-      lostCodex: 'If {mac} is lost, ChatGPT can’t end just that sign-in. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
-      lostCodexMany: 'If {mac} is lost, ChatGPT can’t end just those sign-ins. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      // What the owner can do at the provider if that Mac is lost (SPEC §0A A20): each app in its own sentence, Claude's first,
+      // naming the accounts it is about (DESIGN §0 point 28).
+      lostClaude: 'If {mac} is lost, also end {label}’s session in your Claude account settings.',
+      lostClaudeMany: 'If {mac} is lost, also end the sessions of {names} in your Claude account settings.',
+      lostCodex: 'If {mac} is lost, ChatGPT can’t end just {label}’s sign-in. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      lostCodexMany: 'If {mac} is lost, ChatGPT can’t end just the sign-ins of {names}. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
       removeBackOne: '{label} comes back to this Mac: {mac} only said it had it.',
       removeBack: '{names} come back to this Mac: {mac} only said it had them.',
       forgetEffectHere: '{label} shows Sign In Again on this Mac. If {mac} has it, it keeps working there.',
@@ -814,7 +824,7 @@
       stopThen: 'The relay can’t tell {names}. On each of them, choose Unlink, then Unlink Anyway.',
       useTitle: 'Use {mac}’s sign-ins here?', useTitleCopied: 'Use the copied sign-ins here?',
       useOnly: 'Choose this only if {mac} no longer runs AccountDeck.',
-      useTwice: 'A sign-in that moved between Macs after this copy was made may then work on two Macs, until this Mac is linked again.',
+      useTwice: 'If it still does, both Macs will use the same sign-ins, and one of them may be signed out. The same can happen to a sign-in that moved to another Mac after this copy was made.',
       useKeepsOne: '{label} works on this Mac.', useKeeps: '{names} work on this Mac.',
       useSigninOne: '{label} asks for a sign-in.', useSignin: '{names} ask for a sign-in.',
       useMain: 'The Macs that were linked to {mac} have to be linked again.',
@@ -900,7 +910,7 @@
       // An account another Mac added waits for the owner on the Main Mac (SPEC §0A A18 point 1h).
       acceptNew: 'Ask me here before this Mac uses an account that another Mac added',
       acceptNewHint: 'When it’s off, an account another Mac adds is used at once. Turn it off only if nobody else can get at your other Macs.',
-      acceptNewThere: 'Ask me on {main} before it uses an account that another Mac added'
+      moreOnMain: 'More settings for linked Macs are on {main}.'
     },
 
     // The menu bar item and its menu (native). One section per Mac, in the picker's order. A line per app: what it

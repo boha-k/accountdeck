@@ -98,16 +98,14 @@
 
   const ended = (invite) => (invite && /^(expired|burned)$/.test(invite.state) ? invite.text : null);
 
-  /** Whether an account another Mac added waits for the owner here (SPEC §0A A18 point 1h). The Main Mac's own setting: a
-   * Linked Mac shows it off, as it reads it in the Main Mac's state. Drawn only where the state says it. */
+  /** Whether an account another Mac added waits for the owner here (SPEC §0A A18 point 1h): the Main Mac's own setting,
+   * drawn only where the state says it. A Linked Mac draws no row it can't change; one line says where they are (DESIGN
+   * §0 point 28). */
   function acceptNew(ctx) {
     const S = words();
-    const mainMac = ctx.mine.link.role === 'main';
-    const on = mainMac ? ctx.mine.settings.link_accept_new : ctx.mine.link.accept_new;      // on a Linked Mac, the deck's
+    const on = ctx.mine.settings.link_accept_new;
     if (typeof on !== 'boolean') return null;
-    const label = mainMac ? S.acceptNew : t(S.acceptNewThere, { main: ctx.main });
-    return row(label, mainMac ? S.acceptNewHint : t(AD.copy.picker.doThere, { mac: ctx.main }),
-      toggle(label, on, (value) => AD.api.settings({ link_accept_new: value }), { disabled: !mainMac }), { key: 'accept' });
+    return row(S.acceptNew, S.acceptNewHint, toggle(S.acceptNew, on, (value) => AD.api.settings({ link_accept_new: value })), { key: 'accept' });
   }
 
   // ---- A Linked Mac ----------------------------------------------------------------------------------------------------
@@ -126,7 +124,8 @@
           : act(stuck ? S.unlinkAnyway : S.unlink, 'unlink', undefined, { kind: 'destructive', key: 'unlink' }), { key: 'main' }),
         ...unusable(me || {}, (app) => ctx.action('link-borrow', { provider: app, again: true })),
       ], { note: link.join && link.join.state === 'failed' ? link.join.text : null }),
-      group(null, [row(S.autoBorrow, t(S.autoBorrowHint, { main: ctx.main }), toggle(S.autoBorrow, link.auto_borrow, (on) => AD.api.settings({ link_auto_borrow: on }))), acceptNew(ctx)]),
+      group(null, [row(S.autoBorrow, t(S.autoBorrowHint, { main: ctx.main }), toggle(S.autoBorrow, link.auto_borrow, (on) => AD.api.settings({ link_auto_borrow: on })))],
+        { note: t(S.moreOnMain, { main: ctx.main }) }),
     ];
   }
 

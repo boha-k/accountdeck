@@ -11,6 +11,10 @@
 
   const CODE = 8;                              // characters of a code, without its dash
   const MASKED = 'AD2LINK1-•••• •••• •••• ••••';
+  const INVITE = /AD2LINK1-[0-9A-Z]{20,}/;       // an invite's text, as protocol.INVITE_TEXT has it
+  // The guide's page on the relay. A link that asks for a new window opens in the browser, from the app's own window too
+  // (platform/dashboard_window.py). The repository is updates.py's REPO.
+  const RELAY_GUIDE = 'https://github.com/boha-k/accountdeck/blob/main/relay/README.md';
   const SLOW = 60;                             // seconds without an answer, after which the sheet says what can be wrong
   const SAID_MS = 2000;                        // how long the button says "Copied"
   const REST_MS = 10000;                       // before the review is asked for again by itself
@@ -71,7 +75,7 @@
           el('p', 'sheet__lead', L.setupLead),
           choices(AD.copy.settings.carrier, 'carrier', [
             { value: 'folder', name: L.folder, what: L.folderHint, more: kind === 'folder' ? place.folder() : null, disabled: made },
-            { value: 'relay', name: L.relay, what: L.relayHint, more: kind === 'relay' ? place.relay() : null, disabled: made },
+            { value: 'relay', name: L.relay, what: [`${L.relayHint} `, el('a', { href: RELAY_GUIDE, target: '_blank', rel: 'noopener noreferrer' }, L.relayGuide)], more: kind === 'relay' ? place.relay() : null, disabled: made },
           ], kind, (picked) => { kind = picked; AD.sheet.redraw(); }),
         ],
         actions: [cancel(), { text: AD.copy.sheet.continue, kind: 'primary', default: true, disabled: !ready, run: again ? once : first }],
@@ -188,9 +192,24 @@
 
   const spell = (code) => code.split('-').map((half) => [...half].join(' ')).join(', ');
 
+  /** The invite in the field, from its input event and the text it had before: a pasted one is a secret and stands there
+   * shortened, as the Main Mac shows it (mocks 42, 71); one typed key by key stays as typed, and an edit of the shortened
+   * one starts again from nothing. */
+  function pasted(event, before) {
+    const field = event.target;
+    const whole = INVITE.exec(field.value);
+    if (whole && (/^insertFrom/.test(event.inputType || '') || field.value.length - before.length > 1)) {
+      field.value = MASKED;
+      return whole[0];
+    }
+    if (field.value.includes('•')) field.value = '';
+    return field.value;
+  }
+
   /** Link to a Main Mac…: from where the server is with it. */
   function join() {
     let invited = '';
+    let shown = '';                            // what the invite's field showed, for `pasted`
     let folder = '';
     let where = null;                          // the server's question for the shared folder, once it has asked
     let said = null;                           // the code VoiceOver has heard
@@ -200,8 +219,12 @@
         await run('link-join', { invite: invited.trim(), ...(where ? { folder: folder.trim() } : {}) });
         invited = '';
       } catch (error) {
-        if (error.code !== 'not_found' || where) throw error;
-        where = error.message;
+        if (error.code !== 'not_found') throw error;
+        // The server names the folder the link made inside the one the owner chose; the page names the owner's, and the
+        // invite doesn't carry the Main Mac's name (DESIGN §0 point 28).
+        const L = words();
+        if (where) throw Object.assign(error, { message: t(L.joinFolderWrong, { main: L.theMain }) });
+        where = t(L.joinFolder, { main: L.theMain });
         AD.sheet.redraw();
         const input = document.querySelector('.sheet .form__field input');
         if (input) input.focus();
@@ -219,7 +242,7 @@
           failed ? callout(failed, 'bad', 'alert') : null,
           copy ? el('p', null, from ? t(L.joinCopied, { mac: from }) : L.joinCopiedUnknown) : null,
           el('p', null, L.joinLead),
-          el('input', { key: 'invite', class: 'field selectable', type: 'text', placeholder: 'AD2LINK1-…', 'aria-label': L.joinField, 'data-focus': '', autocomplete: 'off', spellcheck: 'false', on: { input: (event) => { invited = event.target.value; where = null; AD.sheet.redraw(); } } }),
+          el('input', { key: 'invite', class: 'field selectable', type: 'text', placeholder: 'AD2LINK1-…', 'aria-label': L.joinField, 'data-focus': '', autocomplete: 'off', spellcheck: 'false', on: { input: (event) => { invited = pasted(event, shown); shown = event.target.value; where = null; AD.sheet.redraw(); } } }),
           where ? field(where, L.folderPathHint, { type: 'text', placeholder: '/Volumes/Shared/AccountDeck Link', on: { input: (event) => { folder = event.target.value; AD.sheet.redraw(); } } }) : null,
         ],
         actions: [cancel(), { text: AD.copy.sheet.continue, kind: 'primary', default: true, disabled: !invited.trim() || (where && !folder.trim()), run: send }],

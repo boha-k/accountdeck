@@ -238,7 +238,10 @@
 
     const now = standing(provider, ctx.mine);
     const { how, warn, wait, hint, code, actions = [] } = APPS[provider](flow, ctx, now, item);
-    const where = AD.model.SHARED.has(provider) && ctx.me.role === 'linked' ? t(S().renewWhere, { me: ctx.me.name, main: ctx.main }) : null;
+    // On a Linked Mac a new sign-in goes to the Main Mac, but for an account this Mac holds, whose record it replaces here
+    // (SPEC §6.5).
+    const here = !!item && (AD.model.accounts(provider, ctx.mine).find((one) => one.id === item.id) || {}).place === 'here';
+    const where = AD.model.SHARED.has(provider) && ctx.me.role === 'linked' && !here ? t(S().renewWhere, { me: ctx.me.name, main: ctx.main }) : null;
     const text = [how, where].filter(Boolean).join(' ');
     const rest = queue.slice(flow.at + 1).filter(({ id }) => !flow.results[id]);
     const busy = now.open || !!flow.work;

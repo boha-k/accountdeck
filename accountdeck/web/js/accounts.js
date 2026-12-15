@@ -189,7 +189,9 @@
     if (account.saved === false) return button(R.save, () => save(account), { disabled: ctx.off });
     const signedOut = AD.model.signedOut(account, ctx);
     if (signedOut || (obstacle(account, ctx) || {}).signIn) {
-      if (borrowed(account, ctx)) return null;                        // renewed where the deck is kept: the picker marks that Mac
+      // The Main Mac's sign-in is renewed where the deck is kept, and the picker marks that Mac; one that is this Mac's own
+      // is signed in again here (SPEC §6.5: the new sign-in replaces the record here; DESIGN §0 point 28).
+      if (borrowed(account, ctx) && account.place !== 'here') return null;
       const there = onlyThere(account.provider, ctx);
       return button(R.signIn, () => signIn(account), { disabled: ctx.off || !!there, title: there, label: t(R.signInSay, { label: name }) });
     }
@@ -198,8 +200,18 @@
       return button(AD.copy.needs.useItHere, () => ctx.action('link-accept', { provider: account.provider, ids: [account.id] }),
         { disabled: ctx.off || !!there, title: there, label: t(R.useItHereSay, { label: name }) });
     }
-    if (!AD.model.way(account, ctx)) return null;
-    return button(R.switch, () => switchTo(account, ctx), { disabled: cut(account, ctx), label: t(R.switchSay, { what: target(account, ctx), label: name }) });
+    const say = t(R.switchSay, { what: target(account, ctx), label: name });
+    if (!AD.model.way(account, ctx)) return heldBack(account, ctx) ? button(R.switch, () => {}, { disabled: true, label: say }) : null;
+    return button(R.switch, () => switchTo(account, ctx), { disabled: cut(account, ctx), label: say });
+  }
+
+  /** The line over the list says why this row can't move, and nothing of the row's own does (it isn't in use on another
+   * Mac, nor signed out): the row keeps its Switch, off, and the list its width (DESIGN §0 point 28, F3; mock 60). */
+  function heldBack(account, ctx) {
+    if (account.active || account.in_use_on || LENT.has(account.place) || AD.model.signedOut(account, ctx)) return false;
+    if (borrowed(account, ctx) && ctx.linkDown) return true;
+    const covers = covering(ctx);
+    return !!covers && covers.rows(account);
   }
 
   const copyEmail = (account) => navigator.clipboard.writeText(account.email)

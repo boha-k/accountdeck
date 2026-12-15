@@ -34,7 +34,10 @@
   function say(mac, ctx) {
     const P = AD.copy.picker;
     const n = asks(mac, ctx);
-    return [mac.this ? t(P.sayThis, { mac: mac.name }) : mac.name, mac.this && !late(mac, ctx) ? null : word(mac, ctx), n ? (n === 1 ? P.sayNeedsOne : t(P.sayNeeds, { n })) : null].filter(Boolean).join(', ');
+    // What needs you on this Mac is here, not "there" (DESIGN §0 point 28, F8): the toolbar's words.
+    const T = AD.copy.toolbar;
+    const needs = n === 1 ? (mac.this ? T.one : P.sayNeedsOne) : t(mac.this ? T.many : P.sayNeeds, { n });
+    return [mac.this ? t(P.sayThis, { mac: mac.name }) : mac.name, mac.this && !late(mac, ctx) ? null : word(mac, ctx), n ? needs : null].filter(Boolean).join(', ');
   }
 
   const marked = (mac, ctx) => (word(mac, ctx) ? el('span', { class: ['picker__word', (!mac.this || late(mac, ctx)) && 'tone-warn'] }, word(mac, ctx)) : null);

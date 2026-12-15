@@ -125,7 +125,7 @@
   function choices(label, name, options, value, change) {
     return el('div', { class: 'choices', role: 'radiogroup', 'aria-label': label }, options.map((option) => el('div', { class: 'choice', key: option.value },
       el('label', 'choice__pick', el('input', { type: 'radio', name, value: option.value, checked: option.value === value, disabled: option.disabled, on: { change: () => change(option.value) } }),
-        el('span', 'choice__name', mask(option.name)), option.what ? el('span', 'choice__what', mask(option.what)) : null),
+        el('span', 'choice__name', mask(option.name)), option.what ? el('span', 'choice__what', typeof option.what === 'string' ? mask(option.what) : option.what) : null),
       option.value === value ? option.more : null)));
   }
 

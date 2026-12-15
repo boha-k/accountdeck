@@ -129,8 +129,10 @@
     relay_lost: ({ args }) => [N.relayLostTitle,
       args.deleted ? (args.main ? t(N.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
     // Read on the Mac it names (its key ends in that Mac's ref), it can't tell the owner to remove the Mac they sit at.
+    // Made in a goodbye (`left`), it stands after that Mac has gone: no Mac to remove is named (§0A A36 point 2).
     claimed: ({ args, key }, ctx) => {
       const values = { ...args, main: args.main || ctx.main, names: together(args.labels), label: (args.labels || [])[0] };
+      if (args.left) return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedLeft, N.claimedLeftMany), values)];
       const here = !!ctx.me.ref && key === `claimed:${ctx.me.ref}`;
       const detail = here ? plural((args.labels || []).length, N.claimedHere, N.claimedHereMany) : plural((args.labels || []).length, N.claimedOne, N.claimedMany);
       return [say(N.claimedTitle, values), tell(detail, values), here];
@@ -138,7 +140,7 @@
     // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose. Read on
     // the Mac that added it, the detail is only what the Add sheet said there (DESIGN §0 point 22): its buttons are off.
     added: ({ args, provider, account }, ctx) => [t(N.addedTitle, { mac: args.mac || N.someMac, email: args.email || N.someAccount }),
-      broughtHere(provider, account, ctx) ? t(AD.copy.signin.addedWaits, { main: ctx.main }) : tell(args.mac ? N.addedDetail : N.addedDetailAlone, args),
+      broughtHere(provider, account, ctx) ? t(AD.copy.signin.addedWaits, { main: ctx.main }) : tell(N.addedDetail, args),
       broughtHere(provider, account, ctx)],
     unusable: (item) => {
       const { from: main, to: mac, label } = item.args;
@@ -257,7 +259,7 @@
     return type === 'pane' ? AD.app.run('settings', name) : AD.app.run(name, here ? { ...args, here } : args);
   }
 
-  function act(action, item, ctx) {
+  function act(action, item, ctx, where) {
     const text = named(action, item);
     if (!text) return null;
     if (action.type === 'url') {
@@ -269,6 +271,8 @@
     // A ✕ that can't be pressed here isn't drawn: greyed, it has no words to say where it works, and the item's line says
     // it (DESIGN §0 point 25). A button with words stays, drawn off.
     if (bare && why) return null;
+    // Nor is one that works only on the other Mac when the item's words say where to go (DESIGN §0 point 28).
+    if (where && reason) return null;
     return button(bare ? '' : text, () => press(action, ctx), {
       key: action.id, kind: bare ? 'icon' : action.primary && !reason ? 'primary' : '', icon: bare ? 'x' : null,
       label: bare ? text : null, title: reason || (bare ? text : null), disabled: !!why,
@@ -295,7 +299,7 @@
       if (!said) return null;
       // A button that works only on the other Mac says so in a line of its own, never only as a tooltip (review M6).
       const there = said.where ? null : (item.actions || []).map((action) => off(action, ctx)).find((why) => typeof why === 'string') || null;
-      return AD.frame.need({ key: item.key, level: item.level, ...said, there, actions: (item.actions || []).map((action) => act(action, item, ctx)) });
+      return AD.frame.need({ key: item.key, level: item.level, ...said, there, actions: (item.actions || []).map((action) => act(action, item, ctx, said.where)) });
     }).filter(Boolean);
     return lines.length ? el('section', { class: 'panel needs', 'aria-label': N.region }, lines) : null;
   }
