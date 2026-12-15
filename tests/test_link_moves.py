@@ -19,6 +19,7 @@ from accountdeck.providers import codex
 from accountdeck.providers.claude_cli import profile
 from accountdeck.providers.fake import unsigned_jwt
 from accountdeck.switch_cli import CLITransaction
+from tests.test_link_recover import RestoreTestCase
 
 HOME, WORK = "home@example.test", "work@example.test"
 # Where Claude Code keeps its login on a Mac whose keychain never had it: a Linked Mac that borrowed one.
@@ -3682,6 +3683,74 @@ class ForgetTests(EpochTestCase):
                               main.link.moves._ids("link-out-")), ("forgotten", None, "signin", None, []))
             rig.nothing_lost(self.work)
         self.assertGreater(crash_everywhere(make, act, then, on="Main"), 3)
+
+
+class CopiedInsideThePutBackTests(RestoreTestCase):
+    """REVIEW-CODE-2 R2-1, its walk (`rt/test_source_c_windows.py`): §0A A31 point 5's case (c), a declined offer that a
+    restore made again, with a copy of the Main Mac's folder made at a moment of the decline's put-back and put back
+    later. The move's epoch goes beside the sign-in before it (Codex) or in the same write (Claude Code), so the second
+    restore finds no record, or the record at that epoch, never one at the old epoch that it would drop as `old`."""
+
+    # Where the copy is made: before or after the vault writes the record of the account, or for Codex its epoch file.
+    WINDOWS = {"claude_cli": (("before", ""), ("after", "")),
+               "codex": (("before", "link-epoch-"), ("before", ""), ("after", ""))}
+
+    def walk(self, provider, when, record=""):
+        """(rig, Main, Work, the lend): the Laptop declines a lend that a put-back offered again, a copy of the Main Mac
+        is made at that moment of the put-back, and after more steps it is put back."""
+        rig, main, laptop, work = self.two_macs(provider)
+        other = main.add(provider, "other@example.test")
+        spare = main.add("claude_cli" if provider == "codex" else "codex", "other@example.test")
+        air = rig.mac("Air")
+        rig.link(main, air)
+        for mac in (main, air):
+            mac.tick()
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)
+        rig.run()
+        laptop.sleep()
+        offered = rig.lend(work, laptop)["move"]
+        rig.run()
+        saved = main.copy()
+        rig.lend(other, air)
+        rig.run()
+        rig.authority.refuse(work.identity, "Laptop", step="unreachable" if provider == "claude_cli" else "refused")
+        self.put_back(main, saved)                  # it offers the lend again
+        copies = []
+        main.at(**{when: f"vault:{record}{main.account(work)['id']}"}, do=lambda: copies.append(main.copy()))
+        laptop.wake()
+        rig.run()
+        move = next(one for one in main.tables().moves if one["id"] == offered)
+        link = main.link.store.account(provider, work.identity)
+        self.assertEqual((move["state"], link["holder"], link["epoch"]), ("returned", main.id, move["epoch"]))
+        rig.lend(spare, air)
+        rig.run()
+        self.put_back(main, copies[0])              # a loss fails here, in the rig's check
+        rig.live(600)
+        return rig, main, work, move
+
+    def test_a_copy_from_any_moment_of_the_put_back_loses_nothing(self):
+        """The sign-in ends on the Main Mac, with the move's epoch beside it. Before, a copy with the record back but at
+        its old epoch lost it, and for Codex a copy from any moment did."""
+        for provider, windows in self.WINDOWS.items():
+            for when, record in windows:
+                with self.subTest(provider=provider, when=when, record=record or "the sign-in"):
+                    rig, main, work, move = self.walk(provider, when, record)
+                    self.assertEqual((rig.where(work)["on"], rig.where(work)["lost"]), (["Main"], False))
+                    self.assertEqual(main.link.moves.epoch_of(main.account(work)), move["epoch"])
+
+    @unittest.expectedFailure   # restore._link_rows keeps a folder's link row at the item's epoch that names another
+    def test_and_the_account_is_the_main_mac_s(self):   # holder: R2-1's other half, the restore engineer's
+        """Nothing asks for a sign-in afterwards, and the ledger item says the Main Mac holds Work at the move's epoch."""
+        for provider in self.WINDOWS:
+            with self.subTest(provider=provider):
+                rig, main, work, move = self.walk(provider, "after")
+                ref = protocol.account_ref(provider, work.identity)
+                item = main.link.keyring.load_ledger()
+                self.assertEqual((main.asks(), ref in item.held and item.held[ref].epoch, ref in item.out),
+                                 (set(), move["epoch"], False))
 
 
 class DeclinedAgainTests(TwoMacsTestCase):

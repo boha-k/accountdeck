@@ -687,11 +687,19 @@ class Moves:
                         acct=diagnostics.account_ref(key))
         self._changed()
 
-    def _put_back(self, provider, key, out):
-        """The sign-in of a `link-out` into its account's place again; the row is still frozen then."""
-        if out.get("link_epoch") is not None:
-            self.vault.put(EPOCH + key, {"v": 1, "epoch": out["link_epoch"]})
-        self.vault.put(key, out["record"], generation=False)
+    def _put_back(self, provider, key, out, epoch=None):
+        """The sign-in of a `link-out` into its account's place again; the row is still frozen then. `epoch`: the one
+        that goes beside it instead of the one it left with, before it (Codex) or in the same write (Claude Code), as
+        `_fill` does: a copy of the folder from any moment in between has no record, or the record at that epoch, never
+        the record at the old one, which a restore would call `old` and drop (REVIEW-CODE-2 R2-1)."""
+        record, before = out["record"], out.get("link_epoch")
+        if epoch is not None and provider == CODEX:
+            before = epoch
+        elif epoch is not None:
+            record = {**record, "link_epoch": epoch}
+        if before is not None:
+            self.vault.put(EPOCH + key, {"v": 1, "epoch": before})
+        self.vault.put(key, record, generation=False)
 
     def _undo(self, move, reason=None, why=None, *, locks=None):
         """The only way back from `freezing` (§6.3, §6.4, §6.14 T3): nothing was sent, so nothing else can have the
@@ -1165,9 +1173,7 @@ class Moves:
             if rebuilt:
                 self._put_away(move["id"], provider, identity, out["record"], copied=True if provider == CODEX else None)
             elif out is not None:
-                self._put_back(provider, key, out)
-                if named:
-                    self.set_epoch(self.rows.account(key), move["epoch"])
+                self._put_back(provider, key, out, epoch=move["epoch"] if named else None)
             with self._step():
                 if ours and outcome == "took":
                     self.store.set_account(provider, identity, holder=move["receiver"], epoch=move["epoch"],
