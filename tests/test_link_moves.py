@@ -5382,6 +5382,64 @@ class AllBackTests(EpochTestCase):
                          ("standalone", ["Main"], main_id))
 
 
+class RemoveBesideAGoodbyeTests(EpochTestCase):
+    """§0A A40 point 7 (REVIEW-END-CODE F7): Remove This Mac, and X1 after `gone`, while that Mac's goodbye is still
+    being worked off: the goodbye's steps for the open moves go first, so a lend it says it never took comes back and is
+    never forgotten; while one of them can't be done, the removal is refused as busy."""
+
+    @staticmethod
+    def held(mac):
+        """The lend can't be closed now: in real life `_account`'s lock, which a Codex switch that waits for its
+        sessions holds for every Codex account (§0A A35 point 3)."""
+        def _close(*_args):
+            raise OSError("held up")
+        return mock.patch.object(mac.link.moves, "_close", _close)
+
+    def half(self, provider):
+        """(rig, Main, the Laptop's id, Work, the lend): Work was lent to the Laptop, which never saw it; the Laptop
+        unlinked, and its goodbye, which doesn't name Work, is in, but its step 3 can't close the lend now."""
+        rig, main, laptop, work, move = ForgetTests.unanswered(self, provider)
+        laptop_id = laptop.id
+        laptop.stop()
+        main.link.store.note_peer(laptop_id, goodbye={"answers": [], "holdings": []})
+        with self.held(main):
+            main.link.moves.left(laptop_id, [], [])
+        self.assertEqual((main.move_state(work), main.link.store.peer(laptop_id)["removed"]), ("sent", None))
+        return rig, main, laptop_id, work, move
+
+    def test_remove_this_mac_lets_the_goodbye_bring_the_lend_back(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop_id, work, move = self.half(provider)
+                with self.held(main), self.assertRaises(DeckError) as caught:
+                    main.link.moves.remove(laptop_id)
+                self.assertEqual((caught.exception.code, str(caught.exception)),
+                                 ("busy", "Main is busy with another sign-in. Try again in a minute."))
+                self.assertEqual((main.move_state(work), main.link.store.peer(laptop_id)["removed"]), ("sent", None))
+                main.link.moves.remove(laptop_id)
+                peer, lend = main.link.store.peer(laptop_id), main.link.store.move(move["id"])
+                self.assertEqual(((lend["state"], lend["reason"]), peer["removed"] is not None,
+                                  "goodbye" in peer["info"], "unlinked" in peer["info"]),
+                                 (("returned", "not_linked"), True, False, True))
+                self.assertEqual((rig.where(work)["on"], (provider, work.identity) in main.asks()), (["Main"], False))
+                rig.check()
+
+    def test_stop_linking_after_gone_waits_for_it_too(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, _laptop_id, work, _move = self.half(provider)
+                main.link.last_error = "gone"
+                with self.held(main), self.assertRaises(DeckError) as caught:
+                    main.link.moves.stop()
+                self.assertEqual(caught.exception.code, "busy")
+                self.assertEqual((main.link.store.meta("status"), main.move_state(work)), ("active", "sent"))
+                main.link.moves.stop()
+                main.tick()
+                StopTests.assertStopped(self, main)
+                self.assertEqual((rig.where(work)["on"], (provider, work.identity) in main.asks()), (["Main"], False))
+                rig.check()
+
+
 class StopTests(EpochTestCase):
     """§6.8 Stop Linking on the Main Mac, X1 to X4."""
 

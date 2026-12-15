@@ -3929,6 +3929,25 @@ class Moves:
         said = peer["info"].get("goodbye")
         if not isinstance(said, dict):
             return
+        kept = self._last_moves(mac, said)
+        if self.store.moves(open_only=True, peer=mac):
+            return                              # the next pass goes on
+        kept = self._believed(mac, kept)
+        self._kept_there(mac, kept)
+        with self.store.transaction():
+            self.store.remove_peer(mac)
+            self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock(), **self._claims_end(
+                mac, keep={protocol.account_ref(*who) for who in kept}))
+        self._forget_peer(mac)
+        diagnostics.log("link.goodbye", mac=protocol.short_ref("mac", mac), kept=len(kept))
+        self._changed()
+        self._drop_member(mac)
+
+    def _last_moves(self, mac, said):
+        """Steps 1 to 3 of the goodbye `said` of Mac `mac` (§6.8): its answers; each take from it that is still open, as
+        M1; each lend to it that is still `sent`, `took` when the note names its account `kept` at exactly that lend's
+        epoch, as R5 writes it, and else `declined`, `not_linked`. Remove This Mac and X1 run them first too (§0A A40
+        point 7). A step that can't be done now leaves its move open. Answers the note's `kept`, by account."""
         holdings, answers = said.get("holdings") or [], said.get("answers") or []
         self._heard[mac] = {answer["id"]: answer for answer in answers}
         self._hear(mac)
@@ -3943,18 +3962,7 @@ class Moves:
                 one = kept.get((move["provider"], move["identity"]))
                 took = move["kind"] == "lend" and one is not None and one["epoch"] == move["epoch"]
                 self._try(self._close, move, "took" if took else "declined", None if took else "not_linked")
-        if self.store.moves(open_only=True, peer=mac):
-            return                              # the next pass goes on
-        kept = self._believed(mac, kept)
-        self._kept_there(mac, kept)
-        with self.store.transaction():
-            self.store.remove_peer(mac)
-            self.store.note_peer(mac, goodbye=None, unlinked=self.engine.clock(), **self._claims_end(
-                mac, keep={protocol.account_ref(*who) for who in kept}))
-        self._forget_peer(mac)
-        diagnostics.log("link.goodbye", mac=protocol.short_ref("mac", mac), kept=len(kept))
-        self._changed()
-        self._drop_member(mac)
+        return kept
 
     def _claims_end(self, mac, keep=()):
         """`info.claimed` of Mac `mac` with the time written into each claim that still stands, but those of the refs in
@@ -4132,9 +4140,18 @@ class Moves:
         point 3: its notice goes with the Mac, and what was put away for it is kept 7 more days); `ledger` + 1, then the
         ledger item. Then those lends' `link-out`, and what this run knew of that Mac (§0A A34 point 7: the service drops
         its own). Last, what this Mac put away on that Mac's word alone comes back (`_claims_back`). A crash: the pass
-        does the rest."""
+        does the rest. Before all that, while that Mac's goodbye isn't through, its steps 1 to 3 (`_last_moves`): a
+        lend it says it never took comes back here, and is never `forgotten`; one of them that can't be done now
+        refuses the removal as busy. The goodbye's step 4 is not run at a removal: the owner chose to remove that Mac,
+        so its claims end as M2 ends them, and what it brought goes as the plan said. The removal notes that it left
+        (§0A A40 point 7)."""
         if self.store.peer(mac)["removed"] is not None:
             return
+        said = self.store.peer(mac)["info"].get("goodbye")
+        if isinstance(said, dict):
+            self._last_moves(mac, said)
+            if self.store.moves(open_only=True, peer=mac):
+                raise DeckError(self._say(BUSY), "busy")
         for move in self.store.moves(open_only=True, peer=mac):
             if (move["side"], move["state"], move["giver"]) == ("receiver", "taking", mac):
                 if self.vault.path(IN + move["id"]).exists():
@@ -4168,7 +4185,8 @@ class Moves:
                 else:
                     self.store.set_account(*who, holder=None, status="signin")
                 refs.add(protocol.account_ref(*who))
-            self.store.note_peer(mac, had=sorted(refs), **self._claims_end(mac))
+            left = {"goodbye": None, "unlinked": self.engine.clock()} if isinstance(said, dict) else {}
+            self.store.note_peer(mac, had=sorted(refs), **left, **self._claims_end(mac))
         for key in shown:
             self.rows.remove(key)
         for move in sent:
@@ -4263,7 +4281,8 @@ class Moves:
 
     def _stop(self):
         """X1: after `gone`, M1 and M2 for every Linked Mac, without M2's removal of the accounts they brought that wait
-        (§0A A21, A23 point 4), one Mac after another; nobody is told. Then the invite goes and `status` is `leaving`."""
+        (§0A A21, A23 point 4), one Mac after another; nobody is told. A goodbye that isn't through goes first, and busy
+        while it can't (`_remove`, §0A A40 point 7). Then the invite goes and `status` is `leaving`."""
         if self.store.meta("status") != "leaving":
             self._stoppable()
             for peer in self.store.peers():
