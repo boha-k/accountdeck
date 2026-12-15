@@ -92,8 +92,8 @@ an account of its own, or on a paid plan, and give its name a random part.
 - **Send sign-ins.** An account it brings waits for you at the Main Mac, named by the e-mail its provider gave, and at
   most 16 wait from one Mac. A sign-in it sends for an account the Main Mac has never replaces a working one there,
   unless Claude names it as that account's (a Codex one never does): it is put away instead, and while one that nobody
-  named lies put away for an account, the next is refused. Each sign-in it sends leaves a line in the Main Mac's
-  history that says what became of it.
+  named lies put away for an account, the next is refused. Each sign-in it sends for an account the Main Mac has
+  leaves a line in the Main Mac's history that says what became of it.
 - **Say that it has accounts which the Main Mac never lent it.** Every such claim is told on the Main Mac: a line, the
   alert and a notice. Where the Main Mac has a working sign-in of its own for the account, it puts it away, because
   after a restore of its own the claim can be true; where it has none, the notice says that it has no record of
@@ -113,10 +113,10 @@ an account of its own, or on a paid plan, and give its name a random part.
 - **Decide what is the Main Mac's own**: it can't accept an account, switch to one that waits, or change the Main
   Mac's own settings (its quiet hours, its notifications, and **Ask me here before this Mac uses an account that
   another Mac added**).
-- **Hide what it did.** Each change it makes, each sign-in it sends and each claim leaves a line with its name in the
-  Main Mac's history, and the five alerts come whatever the history holds. A request that changed nothing leaves no
-  line, and one Mac's lines are at most 60 an hour, then "MacBook Pro asked for more. The rest isn't listed." The
-  limits of this are below.
+- **Hide what it did.** Each change it makes, each claim, and each sign-in it sends for an account the Main Mac has
+  leaves a line with its name in the Main Mac's history, and the five alerts come whatever the history holds. A
+  request that changed nothing leaves no line, and one Mac's lines are at most 60 an hour, then "MacBook Pro asked for
+  more. The rest isn't listed." The limits of this are below.
 - **Break the Main Mac's pages**: every text and list in a note has a limit.
 - **Pass for another Mac by its name.** Names that read as one are one name, and the second gets a number ("MacBook
   Pro 2"): capitals and spaces don't count, Cyrillic and Greek letters that look like Latin ones read as those, capital

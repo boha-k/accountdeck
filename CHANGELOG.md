@@ -39,8 +39,9 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
     **Link to a Main Mac…**. A data folder put back from a copy is put right when AccountDeck starts.
   - Each notification shows once, on the Mac you used last. The five alerts about what another Mac did or holds
     are told at the Main Mac too and can't be put away from another Mac. What a Linked Mac changes, and each
-    sign-in it sends, leaves a line with its name in the Main Mac's history, at most 60 an hour. A Mac that says it
-    has an account the Main Mac never lent it is told there, with what the Main Mac did about it.
+    sign-in it sends for an account the Main Mac has, leaves a line with its name in the Main Mac's history, at most
+    60 an hour. A Mac that says it has an account the Main Mac never lent it is told there, with what the Main Mac
+    did about it.
   - Two Macs can't have names that read as one, look-alike letters included: the second gets a number ("MacBook
     Pro 2"). A Mac that renames itself leaves a line in the Main Mac's history.
   - `run.py --link-setup`, `--link-invite`, `--link-join`, `--link-confirm`, `--link-merge`, `--link-accept`,

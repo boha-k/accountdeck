@@ -772,9 +772,9 @@ plan.
   for an account that another Mac has waits, sealed, on the Mac where it was made.
 - A clock that jumps forward can delete a put-away sign-in before its 7 days are over, though only while another Mac
   is known to have a working one.
-- A Linked Mac removed while it was off for more than 30 days, or while the relay was set up again, isn't told. It
-  says "The relay doesn't know this link any more", and that if you removed it on the Main Mac, you unlink it there:
-  choose **Unlink…** on it.
+- Over a relay, a Linked Mac removed while it was off for more than 30 days, or while the relay was set up again,
+  isn't told. It says "The relay doesn't know this link any more", and that if you removed it on the Main Mac, you
+  unlink it there: choose **Unlink…** on it.
 - **Stop Linking while the relay can't be reached** leaves the link at the relay, and AccountDeck no longer has the key
   to delete it there. A Mac that was in the link can go on writing to your relay, though no Mac reads it;
   [relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how to delete it. Over a
@@ -787,8 +787,8 @@ plan.
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.
 - **A Mac that keeps a borrowed account at Unlink**, because a session was using it, leaves the Main Mac asking for a
-  sign-in for that account, also when that Mac has an older sign-in of its own for it put away: that one stays put
-  away there.
+  sign-in for that account, also when that Mac has a sign-in of its own for it put away: that one stays put away
+  there.
 - **A Linked Mac's data folder put back from a copy made before its Unlink** asks for a new sign-in for each account
   whose sign-in the Unlink had brought back.
 - Over a shared folder a click can still run 10 minutes later.
