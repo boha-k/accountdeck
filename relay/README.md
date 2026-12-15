@@ -62,7 +62,7 @@ In Terminal, in this folder (`relay` in AccountDeck's source code):
 
 5. Open `<the relay's address>/v1/health` in a browser. It says `{"ok":true,"api":1}`.
 
-6. On your Main Mac, open AccountDeck, then Settings › Macs › Add a Mac…, and choose **Your relay**. It asks for
+6. On your Main Mac, open AccountDeck, then Settings › Macs › Add a Mac…, and choose **Your own relay**. It asks for
    the relay address and the setup token. The other Macs need neither: their invite says where the relay is.
 
 ## Later

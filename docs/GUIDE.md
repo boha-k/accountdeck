@@ -186,8 +186,9 @@ totals.
 
 Never use `/login` or `/logout` in Claude Code to change accounts; use AccountDeck (the exceptions:
 when AccountDeck's banner about an interrupted switch asks for it, because the login can't be confirmed
-or belongs to another account, and on a Mac set up from another one, as [Known limits](#known-limits) says). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes
-terminal management read-only. AccountDeck never renews a token an app is using; inactive tokens are
+or belongs to another account, and on a Mac set up from another one, as [Known limits](#known-limits)
+says). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes terminal management
+read-only. AccountDeck never renews a token an app is using; inactive tokens are
 renewed with an encrypted recovery stash written first, and an uncertain renewal (one that may have
 reached Claude) asks for sign-in again instead of replaying a refresh token. While an interrupted
 terminal switch is not settled, the accounts it concerns are not renewed (all others are), and an older
@@ -644,8 +645,9 @@ in its list, shows on the Mac you used last. What a Linked Mac has to say about 
 one you used last, or while the Main Mac can't be reached. Its critical alerts always show there, also in quiet hours: a
 swap that can't be made, a switch that failed, and usage credits being spent as described above.
 
-Five alerts tell what another Mac did or holds: it says it has an account, it added one, it sent a sign-in of another
-account, it removed one, or it holds an account and hasn't been heard from for 3 days. They are also told on the Main
+Five alerts tell what another Mac did or holds: it says it has an account (this one can also come when a Mac unlinks
+itself, and then stands until you put it away on the Main Mac), it added one, it sent a sign-in of another account, it
+removed one, or it holds an account and hasn't been heard from for 3 days. They are also told on the Main
 Mac itself, whichever Mac you use and also with alerts turned off, and they can't be put away from another Mac. Quiet
 hours are each Mac's own (see [Usage and alerts](#usage-and-alerts) for what comes through them).
 
@@ -722,16 +724,14 @@ plan.
 
 - **The Main Mac can change nothing on a Linked Mac** but asking for an account back (**Ask for It Back**) and removing
   that Mac. What a Linked Mac holds goes back by itself after the time you set, or with **Give Back** there.
-- **A Codex sign-in that stops working while Codex uses it** is noticed only once Codex is on another account, or at
-  the next sign-in. Until then that account looks fine, and a copy of it that AccountDeck put away, which would still
-  work, stays put away. Sign in to it again: nothing is lost.
-- **A Codex sign-in typed in Terminal (`codex login`) over the account Codex is on** can cost that account a renewal:
-  AccountDeck saves Codex's sign-in when it switches Codex to another account, when it gives the account to another
-  Mac and after a restore, not while Codex runs, as in 2.3. The account then looks fine while Codex is on it, and
-  fails when Codex next renews it. If another Mac has a working copy put away, the account mends itself once Codex is
-  on another account, which can take up to eight days. A whole Mac put back from a backup can show it too (below).
-  Sign in to Codex accounts through AccountDeck (**Add**, **Sign In Again**), and if Codex says an account's sign-in no
-  longer works, choose **Sign In Again** for it: that always works.
+- **A Codex sign-in that stops working while Codex uses it**, for example after somebody typed another sign-in over it
+  in Terminal (`codex login`). AccountDeck saves Codex's sign-in when it switches Codex to another account, when it
+  gives the account to another Mac and after a restore, not while Codex runs, so a sign-in typed over it loses a
+  renewal that Codex made since, as in 2.3. The account looks fine while Codex is on it. AccountDeck notices only
+  after Codex is on another account, at its own next renewal of that sign-in, or at the next sign-in; that can take
+  up to eight days. If another Mac has a working copy put away, the account then mends itself. A whole Mac put back
+  from a backup can show it too (below). Sign in to Codex accounts through AccountDeck (**Add**, **Sign In Again**),
+  and if Codex says an account's sign-in no longer works, choose **Sign In Again** for it: that always works.
 - **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
   worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
   sign-in.
