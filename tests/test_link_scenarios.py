@@ -3,11 +3,13 @@ tests/link_rig.py. The rig's check runs after every note and every tick, and eac
 fault of the TokenAuthority: no sign-in usable on two Macs, none used once a newer one exists, and none lost that §6.13
 doesn't allow."""
 from tests.link_rig import RigTestCase, crash_everywhere    # first: it turns safe mode on
+from tests.link_rig import VAULT_SUFFIX, cli_profile
 
 import itertools
 from pathlib import Path
 import json
 import os
+import re
 import time
 import unittest
 from unittest import mock
@@ -1327,6 +1329,340 @@ class S25Tests(ScenarioTestCase):
                 rig.nothing_lost(mine)
 
 
+class S27Tests(ScenarioTestCase):
+    """S27 (§0A A11 point 4, A24 point 1, A25, A26 point 2; §6.2, §6.3 R4b): a sign-in that belongs to another account
+    comes by each kind of move, for both apps. The Mac that was to take it asks whose it is (Claude Code: the provider,
+    once `prove` renewed it; Codex: one look that renews nothing), declines it `unusable`, never uses it, and tells
+    `wrong_account` once for that Mac and sign-in, after the quiet hours. An offer of the same one again (a Codex give
+    back that goes again by itself, or T6 again every hour) is declined again and tells nothing.
+
+    Such a sign-in can only be planted (`Mac.plant`, what must never happen): a record that names Work and carries a
+    stranger's login. For Codex it keeps Work's `account_id` beside the stranger's tokens, so that R3 lets it through and
+    only the look can tell; the made-up Codex answers whose a login is only with `TokenAuthority.asks_whose` on, as
+    `Codex._probe` does. The stranger's sign-in is excused from the check that names a login filed under another
+    account, and Work's own, written over, may be lost."""
+
+    def plant(self, rig, mac, who, key=None):
+        """Puts a stranger's login into `who`'s record on `mac`, or into the put-away record `key`; its SignIn."""
+        rig.authority.asks_whose = True
+        stored = mac.engine.vault.get(key) if key else None
+        held = stored["record"] if key else mac.record(who, who.provider)
+        stranger, login = rig.authority.sign_in(who.provider, "stranger@example.test")
+        if who.provider == "codex":
+            planted = {**held, "tokens": {**login["tokens"], "account_id": held["tokens"]["account_id"]}}
+        else:
+            made = cli_profile(login[0], held["oauthAccount"], mac.clock())
+            planted = {**held, "credentials": made["credentials"], "fingerprint": made["fingerprint"],
+                       "verified": made["fingerprint"]}
+        rig.may_lose(who, stranger)
+        rig.excused.add(stranger)
+        mac.plant(key or mac.account(who, who.provider)["id"], {**stored, "record": planted} if key else planted)
+        rig.take_stock()
+        return stranger
+
+    def told(self, rig, receiver, giver, stranger):
+        """Lives until `receiver` tells `wrong_account`, which waits out the quiet hours, and two hours more: told once,
+        and the stranger's sign-in never on `receiver`. Last, the words: they name `giver` and Work (§6.3)."""
+        for _ in range(12 * 3):
+            if self.alerts(receiver):
+                break
+            rig.live(1200, step=600)
+        rig.live(3600, step=600)
+        self.assertEqual(len(self.alerts(receiver)), 1, self.alerts(receiver))
+        self.assertNotIn(receiver.name, rig.where(stranger)["on"])
+        self.assertEqual(self.alerts(receiver), [(f"{giver.name} sent a sign-in for work that belongs to another account",
+                                                  "It was not used.")])
+
+    @staticmethod
+    def alerts(mac):
+        return [(one["title"], one["message"]) for one in mac.engine.store.alerts() if one["window"] == "wrong_account"]
+
+    def declined(self, receiver, who, kind, *, again=False):
+        """Every `kind` of `who` that came to `receiver` was declined `unusable`; with `again`, more than once."""
+        seen = [(move["state"], move["reason"]) for move in receiver.tables().moves
+                if move["identity"] == who.identity and move["kind"] == kind]
+        self.assertEqual(set(seen), {("declined", "unusable")}, seen)
+        if again:
+            self.assertGreater(len(seen), 1, seen)
+
+    def test_s27_given_back(self):
+        """The Laptop gives Work back with a stranger's login in its record: the Main Mac declines it. Codex's goes
+        again by itself, 10 minutes doubling to 60 after each (§6.2), and is declined again."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                lend_and_take(rig, laptop, work)
+                laptop.use(laptop.add(provider, SOLO))      # Work stays here, out of use: its record goes as it is
+                settle(rig)
+                stranger = self.plant(rig, laptop, work)
+                give_back(rig, laptop, work)
+                self.told(rig, main, laptop, stranger)
+                self.declined(main, work, "return", again=provider == "codex")
+
+    def test_s27_swapped(self):
+        """The Laptop swaps Work, with a stranger's login in its record, for Team: Team is lent and taken, and the return
+        half is declined as a give back is."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                team = main.add(provider, TEAM)
+                lend_and_take(rig, laptop, work)
+                laptop.use(laptop.add(provider, SOLO))
+                settle(rig)
+                stranger = self.plant(rig, laptop, work)
+                borrow(laptop, team, swap_for=state_id(laptop, work))
+                settle(rig)
+                self.assertEqual([move["state"] for move in main.tables().moves if move["identity"] == team.identity],
+                                 ["took"])
+                self.told(rig, main, laptop, stranger)
+                self.declined(main, work, "return", again=provider == "codex")
+
+    def test_s27_lent_claude_code(self):
+        """The Main Mac lends Work with a stranger's login in its record: the Laptop declines it and tells it itself
+        (§0A A25 point 2, a Linked Mac's own `wrong_account`). Codex below."""
+        self.lent("claude_cli")
+
+    @unittest.expectedFailure
+    def test_s27_lent_codex_p8_13(self):
+        """Finding P8-13 (the moves', of the second kind): the same with Codex. The Laptop declines it, tells it once, and
+        never uses it, but the alert says "Main sent a sign-in for stranger that belongs to another account": the
+        Laptop has no row of Work, so `Moves._label` names the account from the record itself, whose id token is the
+        stranger's. §6.3 names the account the move was for ("a sign-in for Work"), which the Main Mac's deck tells."""
+        self.lent("codex")
+
+    def lent(self, provider):
+        rig, main, laptop, work = self.two_macs(provider)
+        stranger = self.plant(rig, main, work)
+        borrow(laptop, work)
+        settle(rig)
+        self.declined(laptop, work, "lend")
+        self.told(rig, laptop, main, stranger)
+
+    def test_s27_delivered(self):
+        """The Main Mac's own Work ends, and T6 sends the Laptop's put-away sign-in of it, which is a stranger's: the
+        Main Mac declines it. Claude Code's is deleted then (`unusable` after a renewal); Codex's stays put away, and T6
+        offers it again every hour, which tells nothing more (§0A A24 point 1, A26 point 2)."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, theirs, mine = N58to60Tests.put_away(self, provider)
+                (path,) = laptop.paths.data_dir.glob("vault/link-retired-*" + VAULT_SUFFIX)
+                stranger = self.plant(rig, laptop, mine, key=path.name.removesuffix(VAULT_SUFFIX))
+                ended(main, theirs)
+                settle(rig)
+                self.told(rig, main, laptop, stranger)
+                self.declined(main, mine, "deliver", again=provider == "codex")
+                away = [one.partition(":")[0] for one in rig.where(stranger)["put away"]]
+                self.assertEqual(away, ["Laptop"] if provider == "codex" else [])
+
+
+class S26Tests(ScenarioTestCase):
+    """S26 (N52, §0A A18 point 3 c): a Codex login found dead is replaced by any other, also when its access token ends
+    later than the new one's, by a delivery and by T7; "took" only once the vault has the new one, and the dead one is
+    not kept as `link-retired`. A session that renews the login just before it dies gives it the later end. Claude
+    Code's delivery onto a dead row is N59's; Unlink's part (U4) is not built."""
+
+    def ended_later(self, rig, mac, dead, new):
+        """`dead`'s login on `mac` ends at the provider; `new` replaces it within the hour, though `dead`'s access token
+        ends later; nothing is left put away, and nothing asks."""
+        before = mac.account(dead, "codex")["expires_at"]
+        ended(mac, dead)
+        settle(rig)
+        rig.live(3700, step=300)
+        after = mac.account(dead, "codex")["expires_at"]
+        self.assertGreater(before, after)
+        self.assertEqual((rig.where(new)["on"], rig.where(new)["put away"], mac.asks()), (["Main"], [], set()))
+        self.assertEqual(list(mac.paths.data_dir.glob("vault/link-retired-*" + VAULT_SUFFIX)), [])
+
+    def test_s26_t7_brings_back_one_that_ends_sooner(self):
+        """The owner signs in to Work again on the Main Mac while it is lent: put away there (the Laptop's works). A
+        Codex session on the Laptop renews Work's login, and the Laptop gives it back: the Main Mac's row has it. Then
+        it dies, and T7 brings the put-away one back."""
+        rig, main, laptop, work = self.two_macs("codex")
+        lend_and_take(rig, laptop, work)
+        new = main.sign_in(WORK, provider="codex")
+        settle(rig)
+        rig.live(3600, step=300)
+        session = laptop.session("codex")
+        session.renew()
+        session.end()
+        laptop.use(laptop.add("codex", SOLO))
+        settle(rig)
+        give_back(rig, laptop, work)
+        rig.live(SETTLE, step=60)
+        self.assertEqual([one.partition(":")[0] for one in rig.where(new)["put away"]], ["Main"])
+        self.ended_later(rig, main, work, new)
+
+    def test_s26_a_delivery_that_ends_sooner(self):
+        """The merge put the Laptop's own Work away. While the Laptop is cut off, a Codex session on the Main Mac renews
+        Work's login, and then it dies there: T6 sends the Laptop's once they are linked again, and it is taken."""
+        rig, main, laptop, theirs, mine = N58to60Tests.put_away(self, "codex")
+        rig.live(3600, step=300)
+        rig.partition(laptop, main)                     # else T5 sees the renewal and lets the put-away one go
+        main.use(theirs)
+        session = main.session("codex")
+        session.renew()
+        session.end()
+        main.use(next(line for line in rig.authority.sign_ins if line.email == HOME))
+        settle(rig)
+        before = main.account(theirs, "codex")["expires_at"]
+        ended(main, theirs)
+        settle(rig)
+        self.assertEqual(main.account(theirs, "codex")["credential_state"], "reauth_required")
+        rig.partition(laptop, main, on=False)
+        settle(rig)
+        rig.live(3700, step=300)
+        self.assertGreater(before, main.account(theirs, "codex")["expires_at"])
+        self.assertEqual([(move["kind"], move["state"]) for move in main.tables().moves], [("deliver", "took")])
+        self.assertEqual((rig.where(mine)["on"], main.asks()), (["Main"], set()))
+        self.assertEqual(list(main.paths.data_dir.glob("vault/link-retired-*" + VAULT_SUFFIX)), [])
+
+
+class S31Tests(ScenarioTestCase):
+    """S31 (§6.11; §0A A23 point 1, A24 point 7): the Main Mac's database put back from before the Laptop was paired,
+    while the Laptop holds Work: the ledger item names the Laptop and the database's `peers` doesn't."""
+
+    def test_s31_the_database_from_before_the_pairing(self):
+        """The start brings the peer back from the item, and the link row says the Laptop has Work; nothing asks. The
+        owner's Add of Work on the Main Mac right after is a delivery to itself, decided by `there`: the Laptop has a
+        working one, so the new sign-in is put away. Nothing is lost or held twice. (Played with the Add after the start;
+        an Add whose window is open across the put-back is not.)"""
+        for provider, add in itertools.product(APPS, (False, True)):
+            with self.subTest(provider=provider, add=add):
+                rig = self.rig()
+                main, laptop = rig.mac("Main"), rig.mac("Laptop")
+                main.add(provider, HOME, live=True)
+                work = main.add(provider, WORK)
+                saved = main.copy()
+                rig.link(main, laptop)
+                for mac in (main, laptop):
+                    mac.tick()
+                rig.run()
+                lend_and_take(rig, laptop, work)
+                put_back(main, saved, "database")
+                self.assertEqual([peer.get("name") for peer in main.link.store.peers()], ["Laptop"])
+                new = main.sign_in(WORK, provider=provider) if add else None
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual((rig.where(work)["on"], main.asks(), laptop.asks()), (["Laptop"], set(), set()))
+                self.assertEqual([(row.get("holder"), row["status"]) for row in main.tables().linked],
+                                 [(laptop.link.store.meta("mac"), "lent")])
+                if add:
+                    self.assertEqual([one.partition(":")[0] for one in rig.where(new)["put away"]], ["Main"])
+                rig.nothing_lost(*([new] if add else []))
+
+
+class S32Tests(ScenarioTestCase):
+    """S32 (§6.3 R5, R7; §0A A18 point 3 c, A24 point 7): on the Main Mac a Codex sign-in that comes by a move while a
+    stored one works is put away, the answer is "took", and the account in use is the stored one, never the one put
+    away."""
+
+    @staticmethod
+    def in_use(rig, mac):
+        found = rig.authority.found(mac.live_login("codex") or "")
+        return found[0][0] if found else None
+
+    def test_s32_a_delivery_held_while_the_owner_signs_in_again(self):
+        """The Main Mac's own Work ends, and T6 sends the Laptop's put-away one; the relay holds it while the owner signs
+        in to Work again on the Main Mac. When it comes, the new sign-in works: the delivery is put away and taken, and
+        Use gives Codex the new one."""
+        rig, main, laptop, theirs, mine = N58to60Tests.put_away(self, "codex")
+        hook = laptop.at(do=lambda: rig.partition(laptop, main), when=lambda: laptop.move_state(mine) == "sent")
+        ended(main, theirs)
+        settle(rig)
+        rig.live(3700, step=300)                        # T6 runs every hour at most
+        self.assertTrue(hook.fired)
+        new = main.sign_in(WORK, provider="codex")
+        rig.partition(laptop, main, on=False)
+        settle(rig)
+        rig.live(SETTLE, step=60)
+        self.assertEqual([(move["kind"], move["state"]) for move in main.tables().moves], [("deliver", "took")])
+        self.assertEqual([one.partition(":")[0] for one in rig.where(mine)["put away"]], ["Main"])
+        main.use(theirs)
+        settle(rig)
+        self.assertEqual((self.in_use(rig, main), rig.where(new)["on"]), (new, ["Main"]))
+        rig.nothing_lost(mine, new)
+
+    def test_s32_a_return_after_the_owner_signed_in_again(self):
+        """The Laptop has Work; the owner signs in to Work again on the Main Mac, which puts the new sign-in away (the
+        Laptop's works); then the Laptop gives Work back, and that one is taken. Use gives Codex the stored one; the new
+        one stays put away for T7."""
+        rig, main, laptop, work = self.two_macs("codex")
+        lend_and_take(rig, laptop, work)
+        laptop.use(laptop.add("codex", SOLO))           # Work stays here, out of use
+        settle(rig)
+        new = main.sign_in(WORK, provider="codex")
+        settle(rig)
+        self.assertEqual([one.partition(":")[0] for one in rig.where(new)["put away"]], ["Main"])
+        give_back(rig, laptop, work)
+        rig.live(SETTLE, step=60)
+        main.use(work)
+        settle(rig)
+        self.assertEqual((self.in_use(rig, main), rig.where(work)["on"]), (work, ["Main"]))
+        self.assertEqual([one.partition(":")[0] for one in rig.where(new)["put away"]], ["Main"])
+        rig.nothing_lost(work, new)
+
+
+class S36Tests(ScenarioTestCase):
+    """S36 (the code review's F2; §5.3, §6.3, §6.4; §0A A27 point 1, A28 point 5)."""
+
+    @staticmethod
+    def remove(mac, who):
+        """The owner's Remove of the account on `mac`: the plan, then yes."""
+        row = mac.account(who, who.provider)
+        plan = mac.engine.action("remove-plan", {"id": row["id"]})["plan"]
+        return mac.engine.action("remove", {"id": row["id"], "plan_id": plan["plan_id"]})
+
+    def test_s36_remove_is_refused_on_a_linked_mac(self):
+        """A Linked Mac refuses Remove for an account it holds from the Main Mac, and for one whose return is on its way
+        there (an open move): such a removal is the Main Mac's to plan and confirm. Work ends on one Mac."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                lend_and_take(rig, laptop, work)
+                with self.assertRaises(DeckError):
+                    self.remove(laptop, work)
+                laptop.use(laptop.add(provider, SOLO))
+                settle(rig)
+                rig.partition(laptop, main)
+                ask(laptop, "link-give-back", {"account": laptop.account(work, provider)["id"]})
+                settle(rig)
+                self.assertEqual(laptop.move_state(work), "sent")
+                with self.assertRaises(DeckError):
+                    self.remove(laptop, work)
+                rig.partition(laptop, main, on=False)
+                settle(rig)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+
+class S37Tests(ScenarioTestCase):
+    """S37 (§0A A26 point 2, A28 point 6, A29 point 1). Its first half, a Codex sign-in of another account that T6
+    offers every hour and that tells `wrong_account` once, is `S27Tests.test_s27_delivered`; U4 is not built."""
+
+    def test_s37_a_refused_look_at_a_linked_mac_s_own_auth_json(self):
+        """The Laptop holds Codex's Work and Codex there is on it when the provider ends the sign-in. AccountDeck doesn't
+        renew a login Codex may be using, so only a look is asked, and it is refused while the access token has more
+        than an hour left: `refused`, never dead. The holdings say `refused`, the Main Mac says `refused` and not `dead`
+        and names the Laptop as before, no move starts by itself, nothing asks, for two hours. Once Codex there is on
+        another account, AccountDeck renews Work's login, which is refused: now it is dead, and Work asks."""
+        rig, main, laptop, work = self.two_macs("codex")
+        lend_and_take(rig, laptop, work)
+        ref = protocol.account_ref("codex", work.identity)
+        work.ended = "the provider ended it"
+        rig.live(2 * 3600, step=120)
+        said = [one.get("health") for one in main.link.said.get(laptop.link.store.meta("mac"), []) if one["identity"] == work.identity]
+        self.assertEqual((main.link.refused(ref), main.link.dead(ref), said), (True, False, ["refused"]))
+        self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves], [("lend", "took")])
+        self.assertEqual([(row.get("holder"), row["status"]) for row in main.tables().linked
+                          if row["identity"] == work.identity], [(laptop.link.store.meta("mac"), "lent")])
+        self.assertEqual((main.asks(), laptop.asks()), (set(), set()))
+        laptop.use(laptop.add("codex", SOLO))
+        settle(rig)
+        rig.live(3600, step=300)
+        self.assertEqual(laptop.account(work, "codex")["credential_state"], "reauth_required")
+        self.assertIn(("codex", work.identity), main.asks())
+
+
 class S30Tests(ScenarioTestCase):
     def test_s30_an_emptied_claude_code_after_a_ghost(self):
         """§0A A18 point 10 (the rig's report, 9 point 1): an old terminal on Work writes back Work's login after Work was
@@ -1611,15 +1947,14 @@ class P8FiveTests(ScenarioTestCase):
 
 
 class P8SevenTests(ScenarioTestCase):
-    """Finding P8-7 (the moves', §0A A35 point 3; nothing lost, the app stalls). A Codex switch that waits for Codex's sessions to close
-    (the owner chose Wait) holds the lock of every Codex account all that time (`switch_codex.py`). Each pass of the
-    link that would give one of them back (`_returns` → `_give_back` → `_account`) waits for that lock `lock_wait`
-    (30 s; 2 s in the rig) before it gives up, on the engine's tick: the whole tick, with the readings, the alerts and
-    the notes, stalls that long, at every tick, for each such account, as long as the switch waits. §6.1 has "a switch of
-    that app is pending here" among the "never" conditions: the pass could pass over the account without waiting. It is
-    also what makes a walk with such a switch slow (S19, walk 15)."""
+    """Finding P8-7 (the moves', §0A A35 point 3; nothing lost, the app stalled), fixed in `5fc7c98`. A Codex switch
+    that waits for Codex's sessions to close (the owner chose Wait) holds the lock of every Codex account all that time
+    (`switch_codex.py`). Each pass of the link that would give one of them back (`_returns` → `_give_back` →
+    `_account`) waited for that lock `lock_wait` (30 s; 2 s in the rig) before it gave up, on the engine's tick: the
+    whole tick, with the readings, the alerts and the notes, stalled that long, at every tick, for each such account,
+    as long as the switch waited. Since `5fc7c98` nothing of the moves waits for a lock that a pending switch holds. It
+    is also what made a walk with such a switch slow (S19, walk 15)."""
 
-    @unittest.expectedFailure
     def test_p8_7_a_tick_while_a_codex_switch_waits_for_its_sessions(self):
         rig, main, laptop, work = self.two_macs("codex")
         lend_and_take(rig, laptop, work)
@@ -1861,8 +2196,9 @@ class S17Tests(ScenarioTestCase):
 TEAM = "team@example.com"
 WALKS = os.environ.get("ACCOUNTDECK_RIG_WALKS")      # "50": the seeds 0 to 49; "20-29": those
 DEFAULT_WALKS = (2, 3)                                # Claude Code on two Macs, Codex on three
+END_WALKS = os.environ.get("ACCOUNTDECK_RIG_END_WALKS")  # the same for `EndingWalk`
+RELINK_WALKS = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALKS")  # and for `RelinkingWalk`
 FAILING_WALKS = {                                     # each with the shortest run that fails, an expected failure
-    17: (8, 9, 31, 33, 34, 48, 57, 59, 62, 63, 65, 69, 70, 71, 75, 76, 77, 81, 82, 83, 90, 91, 92),     # P8-9
     18: (1, 7, 36, 69),                                                                                 # P8-10
     19: (22, 53, 55, 90, 95),                                                                           # P8-11
     47: (4, 9, 15, 22, 32, 34, 43, 49),                                                                 # P8-8
@@ -2107,6 +2443,110 @@ class WayOut(Walk):
         rig.nothing_lost(*(line for line in rig.authority.sign_ins if line.account not in working))
 
 
+ENDED = "once the link ended: "
+
+
+class EndingWalk(Walk):
+    """A walk of S19 that ends its link once the walk's own end has held: with an even seed each Linked Mac unlinks
+    (§6.8 U1 to U6), with an odd one the Main Mac removes each (§6.9 M1 to M4), and then the Main Mac stops linking (X1
+    to X4). The rig's check runs on. At the end every Mac is on its own, and each account that still has a login that
+    works is usable on some Mac. A Mac on its own may then ask for one whose working sign-in is on another Mac and not
+    on it: the Main Mac for what a removed Mac held (§6.9, "Sign in again. … was removed while it had this account"),
+    a Mac whose own put-away sign-in U4 brought back dead. It may not ask for one it can use itself. A sign-in that
+    works and lies put away on a Mac that no longer has a link passes as the limit of §0A A40 point 3 (`Rig.limits`,
+    told with ACCOUNTDECK_RIG_TELL); one on a Mac in a link fails."""
+
+    def end(self):
+        super().end()
+        try:
+            self.end_link()
+        except AssertionError as error:
+            raise AssertionError(ENDED + str(error)) from error
+
+    def shrink(self, failed):
+        """As a walk's, but only runs that fail where `failed` did count: before the end of the link, in it, or (for a
+        `RelinkingWalk`) once the Macs are linked again."""
+        self.same = self.stage(failed[1])
+        try:
+            return super().shrink(failed)
+        finally:
+            self.same = None
+
+    @staticmethod
+    def stage(error):
+        return next((stage for stage in (ENDED + AGAIN, ENDED) if str(error).startswith(stage)), "")
+
+    def play(self, only=None):
+        failed = super().play(only)
+        if failed is not None and getattr(self, "same", None) is not None and self.stage(failed[1]) != self.same:
+            return None
+        return failed
+
+    def told(self, keep, failed):
+        return super().told(keep, failed).replace("ACCOUNTDECK_RIG_WALK=", "ACCOUNTDECK_RIG_END_WALK=")
+
+    def end_link(self):
+        rig, main = self.rig, self.macs[0]
+        for mac in self.macs[1:]:
+            if self.seed % 2:
+                ref = protocol.short_ref("mac", mac.id)
+                plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+                main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+            else:
+                mac.engine.action("link-unlink", {})
+            settle(rig)
+            rig.live(SETTLE, step=60)
+        plan = main.engine.action("link-stop-plan", {})["plan"]
+        main.engine.action("link-stop", {"plan_id": plan["plan_id"]})
+        settle(rig)
+        rig.live(SETTLE + IDLE, step=300)
+        settle(rig)
+        rig.check()
+        roles = [(mac.name, mac.link.store.role()) for mac in self.macs]
+        if any(role != "standalone" for _name, role in roles):
+            raise AssertionError(f"not every Mac is on its own once the link ended: {roles} (seed {self.seed})")
+        working = {line.account for line in rig._kept}
+        on = {}
+        for line in rig.authority.sign_ins:
+            on.setdefault(line.account, set()).update(rig.where(line)["on"])
+        elsewhere = {account for mac in self.macs for account in mac.asks()
+                     if on.get(account) and mac.name not in on[account]}
+        rig.nothing_lost(*(line for line in rig.authority.sign_ins
+                           if line.account not in working or line.account in elsewhere), left_alone=True)
+
+
+AGAIN = "linked again: "
+
+
+class RelinkingWalk(EndingWalk):
+    """An ending walk whose Macs are linked again once their link has ended and the check has held there: the same
+    Main Mac, with the owner confirming each new Mac's plan as `Rig.link` does. After an hour and a half, as at a walk's
+    end, each account that still has a login that works must be usable on some Mac, and no Mac may ask for a new
+    sign-in of it. This is the step that shows P8-14 and the rest of §0A A40 point 1: a row that the end of a link gave
+    back saying it works, with no sign-in behind it, makes the next link's plan put the only working copy away. And
+    what §0A A40 point 3 left alone is judged again (T5, T6)."""
+
+    def end_link(self):
+        super().end_link()
+        try:
+            self.link_again()
+        except AssertionError as error:
+            raise AssertionError(AGAIN + str(error)) from error
+
+    def link_again(self):
+        rig = self.rig
+        rig.link(*self.macs)
+        settle(rig)
+        rig.live(SETTLE + IDLE + 3600, step=300)
+        settle(rig)
+        rig.check()
+        working = {line.account for line in rig._kept}
+        rig.nothing_lost(*(line for line in rig.authority.sign_ins if line.account not in working))
+
+    def told(self, keep, failed):
+        return super().told(keep, failed).replace("ACCOUNTDECK_RIG_END_WALK=", "ACCOUNTDECK_RIG_RELINK_WALK=")
+
+
 class S19Tests(ScenarioTestCase):
     """S19: seeded walks of 100 steps. By default the seeds in DEFAULT_WALKS; ACCOUNTDECK_RIG_WALKS=50 plays the seeds 0
     to 49 as well (or "20-29": those). A seed that fails in the full run goes into the default set: its shortest failing
@@ -2132,15 +2572,18 @@ class S19Tests(ScenarioTestCase):
         if failed is not None:
             raise AssertionError(walk.told(list(FAILING_WALKS[seed]), failed)) from failed[1]
 
-    @unittest.expectedFailure
     def test_s19_walk_17_p8_9(self):
-        """Walk 17's shortest failing run (Codex, two Macs): P8-9 (the moves', §0A A35 point 1), Team's sign-in usable
-        on both Macs. The Laptop gives
-        Team back while it can't reach the Main Mac; its database is damaged and comes back from its backup; the whole
-        Main Mac is put back from before Team was lent. The Main Mac declines the return `unreadable` (its one-time key
-        went with the put-back), the Laptop takes Team back (`returned`), and the Main Mac's copy from the put-back is
-        usable as well."""
-        self.failing(17)
+        """Walk 17's shortest run that failed (Codex, two Macs): P8-9 (the moves', §0A A35 point 1), fixed in
+        `c0eca5d`. The Laptop gives Team back while it can't reach the Main Mac; its database is damaged and comes back
+        from its backup; the whole Main Mac is put back from before Team was lent. The Main Mac declines the return
+        `unreadable` (its one-time key went with the put-back), and the Laptop takes Team back (`returned`): until
+        `c0eca5d` the Main Mac's copy from the put-back was usable as well. Now, before a return is declined, the Main
+        Mac's own sign-in that the return met goes out of use."""
+        steps = (8, 9, 31, 33, 34, 48, 57, 59, 62, 63, 65, 69, 70, 71, 75, 76, 77, 81, 82, 83, 90, 91, 92)
+        walk = Walk(self, 17)
+        failed = walk.play(set(steps))
+        if failed is not None:
+            raise AssertionError(walk.told(list(steps), failed)) from failed[1]
 
     @unittest.expectedFailure
     def test_s19_walk_18_p8_10(self):
@@ -2172,6 +2615,36 @@ class S19Tests(ScenarioTestCase):
             raise AssertionError(walk.told(list(FAILING_WALKS[19]), failed)) from failed[1]
 
     @unittest.expectedFailure
+    def test_s19_walk_7_three_steps_p8_15(self):
+        """Three steps of walk 7 that the shrink of its ending walk came on (Codex, three Macs): the Main Mac's Codex is
+        on Work, and the provider ends Work's sign-in; then the Air signs in to Work by hand. Finding P8-15
+        (`P8FifteenTests` plays it on two Macs): the Air's plan sees the Main Mac's sign-in `refused`, which is no
+        working copy (§0A A29 point 1), and gives its own to the Main Mac (rule 2). Until `f3da244` (§0A A39) it was put
+        away there, as the stored one counted as one that works (§0A A18 point 3 c), and Work's only working sign-in lay
+        put away while Codex was on Work. Since then the one that came takes the row and the stored one is put away,
+        and the walk stops at the rig's look for ghosts: Codex on the Main Mac keeps the stored one's login, put away
+        now (§6.1 rule 3). It waits for §0A A39 point 4 as changed (P3): Codex gets the row's sign-in by R7's switch as
+        soon as no Codex runs there."""
+        walk = Walk(self, 7)
+        failed = walk.play({2, 67, 92})
+        if failed is not None:
+            raise AssertionError(walk.told([2, 67, 92], failed)) from failed[1]
+
+    def test_s19_walk_11_a42(self):
+        """Walk 11's shortest run of §0A A42's kind (Codex, three Macs), the three-Mac test of A42 point 1 (P8-16): a
+        copy of the Main Mac is made; the Laptop borrows Work; the provider ends that sign-in; the person signs in to
+        Work by hand on the Air; the Main Mac's database is put back from the copy. Its moves have no lend of Work then,
+        while its link row still says that Work is lent to the Laptop: no give on record explains that holder. It
+        failed from `1707339` until `94b317f`: the Air's deck said that holder was fine (`refused` false, health ok),
+        and the merge's later turn there put the Air's own sign-in away, while the Laptop's had ended: "work's Codex
+        sign-in 4 works, and no Mac can use it". Now the deck says `refused` for a holder whose word doesn't count
+        (`LinkService.speaker`), and the Air gives its sign-in to the Main Mac."""
+        walk = Walk(self, 11)
+        failed = walk.play({12, 59, 61, 89, 94})
+        if failed is not None:
+            raise AssertionError(walk.told([12, 59, 61, 89, 94], failed)) from failed[1]
+
+    @unittest.expectedFailure
     def test_s19_walk_47_p8_8(self):
         """Walk 47's shortest failing run (Codex, three Macs): P8-8, which `P8EightTests` plays on two Macs. Accepted as
         a limit of 2.4 (§0A A35 point 4): not open work."""
@@ -2182,14 +2655,50 @@ class S19Tests(ScenarioTestCase):
     def test_s19_fifty_seeded_runs_of_a_hundred_steps(self):
         self.walks([seed for seed in walk_seeds(WALKS) if seed not in DEFAULT_WALKS and seed not in FAILING_WALKS])
 
-    def walks(self, seeds):
+    @unittest.skipUnless(DEFAULT_WALKS, "no default walks")
+    def test_s19_the_default_walks_end_their_link(self):
+        """The default walks once more, each ending its link at the end (`EndingWalk`); ACCOUNTDECK_RIG_END_WALKS=50
+        plays the seeds 0 to 49 so (or "20-29": those), but for the shortest failing runs' seeds, and
+        ACCOUNTDECK_RIG_END_WALK=seed:i,j,... plays just those steps of that walk again."""
+        only = os.environ.get("ACCOUNTDECK_RIG_END_WALK")
+        if only:
+            seed, _, steps = only.partition(":")
+            keep = sorted({int(i) for i in steps.split(",")}) if steps else None
+            walk = EndingWalk(self, int(seed))
+            failed = walk.play(None if keep is None else set(keep))
+            if failed is not None:
+                raise AssertionError(walk.told(keep or [], failed)) from failed[1]
+            return
+        self.walks([seed for seed in (walk_seeds(END_WALKS) if END_WALKS else DEFAULT_WALKS)
+                    if seed not in FAILING_WALKS], kind=EndingWalk)
+
+    @unittest.skipUnless(DEFAULT_WALKS, "no default walks")
+    def test_s19_the_default_walks_link_again_after_their_end(self):
+        """The default walks once more, each linking its Macs again once its link has ended (`RelinkingWalk`);
+        ACCOUNTDECK_RIG_RELINK_WALKS=50 plays the seeds 0 to 49 so (or "20-29": those), but for the shortest failing
+        runs' seeds, and ACCOUNTDECK_RIG_RELINK_WALK=seed:i,j,... plays just those steps of that walk again."""
+        only = os.environ.get("ACCOUNTDECK_RIG_RELINK_WALK")
+        if only:
+            seed, _, steps = only.partition(":")
+            keep = sorted({int(i) for i in steps.split(",")}) if steps else None
+            walk = RelinkingWalk(self, int(seed))
+            failed = walk.play(None if keep is None else set(keep))
+            if failed is not None:
+                raise AssertionError(walk.told(keep or [], failed)) from failed[1]
+            return
+        self.walks([seed for seed in (walk_seeds(RELINK_WALKS) if RELINK_WALKS else DEFAULT_WALKS)
+                    if seed not in FAILING_WALKS], kind=RelinkingWalk)
+
+    def walks(self, seeds, kind=None):
         told, tell = [], os.environ.get("ACCOUNTDECK_RIG_TELL")
         for seed in seeds:
-            walk, began = Walk(self, seed), time.monotonic()
+            walk, began = (kind or Walk)(self, seed), time.monotonic()
             failed = walk.play()
             if tell:
                 print(f"\nS19 walk {seed}: {'fails' if failed else 'passes'} in {time.monotonic() - began:.1f} s",
                       flush=True)
+                for limit in getattr(getattr(walk, "rig", None), "limits", ()):
+                    print(f"  a limit: {limit}", flush=True)
             if failed is not None:
                 told.append(walk.told(walk.shrink(failed), failed))
                 if tell:
@@ -2248,6 +2757,496 @@ class HundredLendsTests(ScenarioTestCase):
         unfinished = [name for name in names if name.startswith("transaction-")
                       and (mac.engine.vault.get(name) or {}).get("status") not in ("complete", "rolled_back")]
         return sorted({name for name in names if name.startswith(LEFTOVERS)} | set(unfinished))
+
+
+def session_of(mac, provider):
+    """A session of that app on `mac`, which keeps it from giving its account back."""
+    return mac.session("codex" if provider == "codex" else "terminal")
+
+
+def unlink(rig, mac):
+    """Unlink on `mac`, as its owner clicks it there, and time for U2 to U6 (§6.8) and the Main Mac's five steps."""
+    mac.engine.action("link-unlink", {})
+    settle(rig)
+    rig.live(SETTLE, step=60)
+
+
+def statuses(mac):
+    return [row["status"] for row in mac.tables().linked]
+
+
+class S5Tests(ScenarioTestCase):
+    """S5, Unlink (§6.8 U1 to U6) with the real moves: Work idle on the Laptop and in a session's use, the Main Mac asleep,
+    and a lend on its way that the Laptop never hears of (§0A A10). Each ends with the Laptop on its own, Work on one
+    Mac, and nothing lost."""
+
+    def test_s5_unlink_with_an_account_idle_and_in_use(self):
+        """Idle, Work goes back to the Main Mac (U2). In a session's use, the Laptop keeps it, its last word names it
+        `kept`, and the Main Mac's row says so (step 4 of the goodbye); nobody asks for a sign-in."""
+        for provider in APPS:
+            for busy in (False, True):
+                with self.subTest(provider=provider, busy=busy):
+                    rig, main, laptop, work = self.two_macs(provider)
+                    lend_and_take(rig, laptop, work)
+                    session = session_of(laptop, provider) if busy else None
+                    unlink(rig, laptop)
+                    self.assertEqual(laptop.link.store.role(), "standalone")
+                    self.assertEqual(laptop.tables().meta["left"]["why"], "unlinked")
+                    self.assertEqual(main.link.store.peers(), [])
+                    self.assertEqual(rig.where(work)["on"], ["Laptop" if busy else "Main"])
+                    if busy:
+                        self.assertEqual(statuses(main), ["kept"])
+                        session.end()
+                        rig.live(SETTLE, step=60)
+                    self.assertFalse(main.asks() or laptop.asks())
+                    rig.nothing_lost()
+
+    def test_s5_unlink_while_the_main_mac_is_asleep(self):
+        """U2 gives back only while the Main Mac was heard within REACHABLE_WITHIN. Asleep, it wasn't: the Laptop keeps
+        Work and leaves at once. The Main Mac hears its last word when it wakes, three hours later: `kept`."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                lend_and_take(rig, laptop, work)
+                main.sleep()
+                laptop.engine.action("link-unlink", {})
+                rig.live(3 * 3600, step=600)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                self.assertEqual(statuses(main), ["lent"])
+                main.wake()
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertEqual(statuses(main), ["kept"])
+                self.assertEqual(main.link.store.peers(), [])
+                self.assertFalse(main.asks() or laptop.asks())
+                rig.nothing_lost()
+
+    def test_s5_a_lend_on_its_way_that_this_mac_never_hears_of(self):
+        """§0A A10: the two Macs are cut off as soon as the Main Mac's lend is `sent`, and the Laptop unlinks and leaves
+        meanwhile. Its last word names nothing; once it comes through, the lend counts as declined, `not_linked`, and
+        Work is usable on the Main Mac again."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                main.at(do=lambda: rig.partition(main, laptop), when=lambda: main.move_state(work) == "sent")
+                borrow(laptop, work)
+                settle(rig)
+                laptop.engine.action("link-unlink", {})
+                settle(rig)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                self.assertEqual(main.move_state(work), "sent")
+                rig.partition(main, laptop, on=False)
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual([(move["state"], move["reason"]) for move in main.tables().moves],
+                                 [("returned", "not_linked")])
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                self.assertEqual(main.link.store.peers(), [])
+                rig.nothing_lost()
+
+
+class S6Tests(ScenarioTestCase):
+    """S6, Remove This Mac (§6.9 M1 to M4) of a Mac that holds an account, awake and asleep for a week."""
+
+    def test_s6_remove_this_mac_while_it_holds_an_account(self):
+        """The plan names Work in `holds`. Then the Main Mac asks for a new sign-in of it in §6.9's words, and the
+        Laptop, when it hears it (at once, or when it wakes a week later), leaves the link and keeps Work: "What it held
+        stays here." Work's login works there, so the Main Mac's ask is what the owner chose (`nothing_lost(work)`)."""
+        for provider in APPS:
+            for asleep in (False, True):
+                with self.subTest(provider=provider, asleep=asleep):
+                    rig, main, laptop, work = self.two_macs(provider)
+                    lend_and_take(rig, laptop, work)
+                    if asleep:
+                        laptop.sleep()
+                    mac = protocol.short_ref("mac", laptop.id)
+                    plan = main.engine.action("link-remove-plan", {"mac": mac})["plan"]
+                    self.assertEqual([(one["label"], one["provider"]) for one in plan["holds"]], [("work", provider)])
+                    main.engine.action("link-remove", {"mac": mac, "plan_id": plan["plan_id"]})
+                    settle(rig)
+                    self.assertEqual(statuses(main), ["signin"])
+                    if asleep:
+                        self.assertEqual(laptop.link.store.role(), "linked")
+                        rig.live(7 * 86400, step=6 * 3600)
+                        laptop.wake()
+                    settle(rig)
+                    rig.live(SETTLE, step=60)
+                    self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                    self.assertEqual(laptop.link.store.role(), "standalone")
+                    self.assertEqual(laptop.tables().meta["left"]["why"], "removed")
+                    self.assertIn("What it held stays here.", json.dumps(laptop.engine.snapshot()))
+                    self.assertIn("Sign in again. Laptop was removed while it had this account",
+                                  json.dumps(main.engine.snapshot()))
+                    self.assertTrue(main.asks())
+                    rig.nothing_lost(work)
+
+
+class StopLinkingTests(ScenarioTestCase):
+    """Stop Linking on the Main Mac (§6.8 X1 to X4): once no Linked Mac is left, and after the relay deleted the link
+    with one left (S15's end). Then the same two Macs are linked again, which P8-14 broke until `ce016df`."""
+
+    def kept_then_stopped(self, provider):
+        """The Laptop unlinked with Work in use and kept it; then Stop Linking, whose plan lists no Mac, move or waiting
+        account. (rig, Main, Laptop, Work)."""
+        rig, main, laptop, work = self.two_macs(provider)
+        lend_and_take(rig, laptop, work)
+        session = session_of(laptop, provider)
+        unlink(rig, laptop)
+        session.end()
+        plan = main.engine.action("link-stop-plan", {})["plan"]
+        self.assertEqual((plan["macs"], plan["moves"], plan["waiting"]), ([], [], []))
+        main.engine.action("link-stop", {"plan_id": plan["plan_id"]})
+        settle(rig)
+        rig.live(SETTLE, step=60)
+        return rig, main, laptop, work
+
+    def gone_then_stopped(self, provider):
+        """S15's end: the relay deletes the link (410 from then on) while the Laptop holds Work. Stop Linking on the Main
+        Mac lists the Laptop and Work; the Laptop says `relay_lost` and keeps Work, and its owner unlinks it there."""
+        rig = self.rig()
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        main.add(provider, HOME, live=True)
+        work = main.add(provider, WORK)
+        rig.link(main, laptop, carrier="relay")
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        lend_and_take(rig, laptop, work)
+        rig.relay.forget(main.link.store.meta("group"))
+        settle(rig)
+        rig.live(600, step=60)
+        plan = main.engine.action("link-stop-plan", {})["plan"]
+        self.assertEqual([[(one["label"], one["provider"]) for one in mac["holds"]] for mac in plan["macs"]],
+                         [[("work", provider)]])
+        main.engine.action("link-stop", {"plan_id": plan["plan_id"]})
+        settle(rig)
+        rig.live(SETTLE, step=60)
+        self.assertEqual((main.link.store.role(), laptop.link.store.role()), ("standalone", "linked"))
+        self.assertIn("relay_lost", json.dumps(laptop.engine.snapshot()))
+        unlink(rig, laptop)
+        return rig, main, laptop, work
+
+    def test_stop_linking_after_the_last_linked_mac_left(self):
+        """Afterwards the Main Mac works on its own and asks for a sign-in of Work, whose row the link froze (X3, §0A A40
+        point 1: "Here it will show Sign In Again."); Work stays usable on the Laptop alone, and nothing is lost."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.kept_then_stopped(provider)
+                self.assertEqual(main.link.store.role(), "standalone")
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertEqual(main.asks(), {(provider, work.identity)})
+                self.assertFalse(laptop.asks())
+                rig.nothing_lost(work)          # the Main Mac's ask: Work works on the Laptop, as asserted
+
+    def test_s15_stop_linking_after_410_with_a_linked_mac_left(self):
+        """Both Macs end up on their own, Work on the Laptop alone, the Main Mac asking for a sign-in of it as above, and
+        nothing is lost."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.gone_then_stopped(provider)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertEqual(main.asks(), {(provider, work.identity)})
+                self.assertFalse(laptop.asks())
+                rig.nothing_lost(work)          # the Main Mac's ask: Work works on the Laptop, as asserted
+
+    def test_p8_14_the_row_the_link_froze_asks_for_a_sign_in(self):
+        """X3: once Stop Linking is over, the Main Mac's row of Work, which the link froze, is `v2` without a record and
+        asks for a sign-in. It failed (P8-14) until `ce016df` (a usable row whose vault record is missing needs a
+        sign-in, in the deck and in holdings): the row kept the health it had before the lend (`ok` and `fresh`; for
+        Codex `unknown`), and nothing asked."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.kept_then_stopped(provider)
+                self.assertIsNone(main.record(work))
+                self.assertEqual(main.asks(), {(provider, work.identity)})
+
+    def test_p8_14_the_same_two_macs_linked_again_after_stop_linking(self):
+        """Then the two Macs are linked again: the Laptop's sign-in of Work is the only one that works, so rule 2 sends
+        it to the Main Mac. It failed (P8-14) until `ce016df`: the deck showed the Main Mac's row as usable, the
+        Laptop's plan said "Main already has work. The sign-in here is put away for now.", and once that was confirmed
+        Work worked and no Mac could use it, a day later too. Both apps."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.kept_then_stopped(provider)
+                rig.link(main, laptop)
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_s15_p8_14_linked_again_after_410(self):
+        """S15's end, then a new link of the same two Macs: as above, also failing until `ce016df`."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.gone_then_stopped(provider)
+                rig.link(main, laptop, carrier="relay")
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+
+class LinkAgainTests(ScenarioTestCase):
+    """The same two Macs linked again after an Unlink that left Work `kept` on the Laptop (§7.4; §0A A6 rule 1 as
+    amended, A8). The Main Mac's row names the Laptop's old id as the holder, and that id never comes back."""
+
+    def kept_on_the_laptop(self, provider):
+        rig, main, laptop, work = self.two_macs(provider)
+        lend_and_take(rig, laptop, work)
+        session = session_of(laptop, provider)
+        unlink(rig, laptop)
+        session.end()
+        self.assertEqual(statuses(main), ["kept"])
+        return rig, main, laptop, work
+
+    def plan(self, laptop):
+        from accountdeck.link import merge
+        return [(row["outcome"], row["waits"]) for row in merge.rows(laptop.link, laptop.link.deck)]
+
+    def confirm(self, rig, laptop):
+        from accountdeck.link import merge
+        merge.confirm(laptop.link, merge.rows(laptop.link, laptop.link.deck))
+        rig.run()
+
+    def test_linked_again_an_hour_later(self):
+        """The old id is silent by then (`sure` false): rule 2, the Laptop's sign-in goes to the Main Mac at a new
+        epoch, and the Main Mac holds Work."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.kept_on_the_laptop(provider)
+                rig.live(3600, step=600)
+                rig.link(main, laptop, review=True)
+                self.assertEqual(self.plan(laptop), [("coming", False)])
+                self.confirm(rig, laptop)
+                rig.live(SETTLE, step=60)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                self.assertEqual([(row["status"], row["holder"]) for row in main.tables().linked], [("held", main.id)])
+                rig.nothing_lost()
+
+    def test_linked_again_at_once(self):
+        """The old id was heard within OFFLINE_AFTER (`sure` null): the plan puts the Laptop's sign-in away once that
+        Mac is heard from, and waits; Work stays usable on the Laptop alone. Once the old id counts as silent the plan
+        changes and the owner is asked again; confirmed, the sign-in goes to the Main Mac."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.kept_on_the_laptop(provider)
+                rig.link(main, laptop, review=True)
+                self.assertEqual(self.plan(laptop), [("retired", True)])
+                self.confirm(rig, laptop)
+                rig.live(3600, step=600)
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertEqual(laptop.link.store.meta("merge")["state"], "ready")
+                self.assertEqual(self.plan(laptop), [("coming", False)])
+                self.confirm(rig, laptop)
+                rig.live(3600, step=600)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+
+class GoodbyeClaimTests(ScenarioTestCase):
+    """A goodbye with a `kept` that no lend explains (§0A A34 point 3, A36): the Laptop holds Work, the two Macs are cut
+    off, the whole Main Mac is put back from before the lend (its ledger too, so nothing there knows of it), and the
+    Laptop unlinks with Work in a session's use. Its last word names Work `kept` above the Main Mac's epoch."""
+
+    def test_a_claim_made_in_a_goodbye_stands_after_that_mac_has_gone(self):
+        """Once the last word comes through, the Main Mac puts its own sign-in of Work away (`retire`; for Codex a
+        record it keeps), its row says `kept`, and the claim stands with no time on the removed peer (A36 point 1), so
+        its notice is still there. Work is on the Laptop alone, and nothing is lost."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                saved = main.copy()
+                lend_and_take(rig, laptop, work)
+                session = session_of(laptop, provider)
+                rig.partition(main, laptop)
+                put_back(main, saved, "whole")
+                laptop.engine.action("link-unlink", {})
+                settle(rig)
+                rig.live(600, step=60)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                rig.partition(main, laptop, on=False)
+                settle(rig)
+                rig.live(SETTLE, step=60)
+                session.end()
+                rig.live(SETTLE, step=60)
+                self.assertEqual([(move["kind"], move["state"]) for move in main.tables().moves], [("retire", "retired")])
+                self.assertEqual(statuses(main), ["kept"])
+                gone = main.link.store.peers(removed=True)
+                self.assertEqual([(peer["name"], list(peer["info"]["claimed"].values())) for peer in gone],
+                                 [("Laptop", [None])])
+                self.assertIn("Laptop says it has work.", json.dumps(main.engine.snapshot()))
+                self.assertEqual(rig.where(work)["on"], ["Laptop"])
+                self.assertFalse(main.asks() or laptop.asks())
+                rig.nothing_lost()
+
+
+class LeftAloneTests(ScenarioTestCase):
+    """§0A A40 point 3: what stays put away on a Mac without a link is left alone in 2.4, so an account may ask for a
+    sign-in while one that works lies put away there. The rig's check names that state (`Rig.left_alone`) and, asked
+    to (`nothing_lost(left_alone=True)`, as the walks that end their link do), lets it pass as that limit. It still
+    fails once the record is gone, and while the Mac it lies on is in a link. Rule 1 puts the Laptop's own sign-in of
+    Work away at linking (S7), and the provider then ends the Main Mac's."""
+
+    joined = S7Tests.joined
+
+    def put_away_on_the_laptop(self, provider):
+        """(rig, Main, Laptop, the Main Mac's Work, the Laptop's own, put away there)."""
+        rig, main, laptop, theirs, mine = self.joined(provider, (WORK,), main_has=(WORK,))
+        S7Tests.confirm(laptop)
+        rig.live(SETTLE + 60)
+        self.assertEqual([place.partition(":")[0] for place in rig.where(mine[WORK])["put away"]], ["Laptop"])
+        self.assertEqual(rig.where(theirs[WORK])["on"], ["Main"])
+        return rig, main, laptop, theirs[WORK], mine[WORK]
+
+    def test_a40_point_3_left_alone_on_a_mac_without_a_link(self):
+        """The owner removes Work on the Laptop (the store's own removal, as REVIEW-END-CODE's walk B1 does), so U4
+        leaves the put-away sign-in where it lies, and the Laptop unlinks. Then the provider ends the Main Mac's. The
+        plain check says the Laptop's works and no Mac can use it; with `left_alone` it passes, and tells the limit with
+        the place. While the Laptop's database is damaged, its tables say nothing, so it fails. Once the record is
+        deleted, it fails."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.put_away_on_the_laptop(provider)
+                laptop.engine.store.remove(laptop.engine.store.find(provider, work.identity)["id"])
+                unlink(rig, laptop)
+                self.assertEqual(laptop.link.store.role(), "standalone")
+                ended(main, work)
+                rig.live(120)
+                self.assertIn((provider, work.identity), main.asks())
+                self.assertEqual([place.partition(":")[0] for place in rig.left_alone(mine)], ["Laptop"])
+                works = f"{re.escape(str(mine))} works, and no Mac can use it"
+                with self.assertRaisesRegex(AssertionError, works):
+                    rig.nothing_lost()
+                rig.nothing_lost(left_alone=True)
+                self.assertEqual(len(rig.limits), 1)
+                self.assertRegex(rig.limits[0], f"{re.escape(str(mine))} works, left alone: put away on a Mac that "
+                                 r"has no link, Laptop: .*\(SPEC §0A A40 point 3\)")
+                laptop.stop()
+                saved = laptop.copy()
+                laptop.damage_database()
+                self.assertEqual(rig.left_alone(mine), [])
+                with self.assertRaisesRegex(AssertionError, works):
+                    rig.nothing_lost(left_alone=True)
+                laptop.put_back(saved, "database")
+                laptop.start()
+                self.assertEqual(len(rig.left_alone(mine)), 1)
+                for name in laptop.link.moves._ids(moves_module.RETIRED):
+                    laptop.engine.vault.remove(moves_module.RETIRED + name)
+                self.assertEqual(rig.left_alone(mine), [])
+                with self.assertRaisesRegex(AssertionError, f"no login of {re.escape(str(mine))} works any more"):
+                    rig.nothing_lost(left_alone=True)
+
+    def test_a40_point_3_not_while_the_mac_is_in_a_link(self):
+        """The same put-away sign-in while the Laptop is still linked, the moment the Main Mac's is ended: the state has
+        no name there, and the check fails with `left_alone` too. The link then brings the Laptop's sign-in to the Main
+        Mac by itself (T6), and nothing is lost."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.put_away_on_the_laptop(provider)
+                ended(main, work)
+                self.assertEqual(rig.left_alone(mine), [])
+                with self.assertRaisesRegex(AssertionError, f"{re.escape(str(mine))} works, and no Mac can use it"):
+                    rig.nothing_lost(left_alone=True)
+                self.assertEqual(rig.limits, [])
+                rig.live(3600, step=300)
+                self.assertEqual(rig.where(mine)["on"], ["Main"])
+                rig.nothing_lost()
+
+
+class W2Tests(ScenarioTestCase):
+    """REVIEW-SECURITY-3 W2 (§0A A38 points 1 to 3), on three Macs: the Main Mac lends Work to the Laptop, and the Air, in
+    the wrong hands, names Work `held` in a real sealed ctl at one epoch above the Main Mac's. A claim never takes an
+    account from a Mac that holds it by a give on record, and every claim is told."""
+
+    def claimed(self, provider):
+        rig = self.rig()
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        main.add(provider, HOME, live=True)
+        work = main.add(provider, WORK)
+        rig.link(main, laptop, air)
+        for mac in (main, laptop, air):
+            mac.tick()
+        rig.run()
+        lend_and_take(rig, laptop, work)
+        epoch = next(link["epoch"] for link in main.tables().linked if link["identity"] == work.identity)
+        forged = {"provider": provider, "identity": work.identity, "main_id": None, "epoch": epoch + 1, "status": "held",
+                  "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        real = air.link.moves.holdings
+        with mock.patch.object(air.link.moves, "holdings", lambda: [*real(), forged]):
+            settle(rig)
+            rig.live(SETTLE, step=60)
+        return rig, main, laptop, air, work, epoch
+
+    def test_w2_a_third_mac_s_claim_of_an_account_lent_to_another(self):
+        """The Laptop keeps Work, in use, and the Main Mac's link row still names it at the lend's epoch; the claim is
+        told: `info.claimed` of the Air, and "Air says it has work". It failed until `0060f22` (§0A A38 points 1 and 2):
+        the Main Mac rewrote the row to the Air without a word, and the Laptop took its own copy out of use (for Codex
+        it was deleted)."""
+        for provider in APPS:
+            rig, main, laptop, air, work, epoch = self.claimed(provider)
+            self.assertEqual(rig.where(work)["on"], ["Laptop"])
+            self.assertEqual([(link["holder"], link["epoch"]) for link in main.tables().linked
+                              if link["identity"] == work.identity], [(laptop.id, epoch)])
+            self.assertIn(protocol.account_ref(provider, work.identity),
+                          main.link.store.peer(air.id)["info"].get("claimed") or {})
+            self.assertIn("Air says it has work", json.dumps(main.engine.snapshot()))
+            rig.nothing_lost()
+
+
+class P8FifteenTests(ScenarioTestCase):
+    """Finding P8-15 (the moves', §0A A39) on two Macs. The Main Mac's Codex is on Work, and the provider ends Work's
+    sign-in. An hour later the Main Mac's looks are refused, and the deck says so. Then the owner signs in to Work by
+    hand on the Laptop. The Laptop's plan counts a refused sign-in as no working copy (§0A A29 point 1): it adopts its
+    own and gives it to the Main Mac, which takes it (`return`, `took`)."""
+
+    def given(self, *, silent=False):
+        rig, main, laptop, work = self.two_macs("codex")
+        main.use(work)
+        settle(rig)
+        work.ended = "ended by the provider"
+        rig.live(3600, step=300)
+        laptop.type_login("codex", WORK)
+        came = [one for one in rig.authority.sign_ins if one.account == work.account][-1]
+        if silent:
+            rig.authority.silent_looks[main.name, came] = 100
+        rig.live(1800, step=60)
+        self.assertEqual([move["kind"] for move in main.tables().moves], ["return"])
+        return rig, main, laptop, work, came
+
+    @unittest.expectedFailure
+    def test_p8_15_a_working_sign_in_that_comes_takes_the_row(self):
+        """§0A A39: R4b's look answered for the sign-in that came, and the stored one is `refused`, so the one that came
+        takes the row (`taken`) and the stored one is put away, never deleted; then Codex on the Main Mac gets the
+        row's sign-in by R7's switch as soon as no Codex runs there (A39 point 4 as changed). Until `f3da244` the one
+        that came was put away (§0A A18 point 3 c), and while Codex was on Work no Mac could use Work's only working
+        sign-in. Since then the take is right, and the rig's look for ghosts stops the walk while Codex keeps the stored
+        one's login, put away now: an expected failure until P3's commit of point 4."""
+        rig, main, laptop, work, came = self.given()
+        self.assertEqual(rig.where(came)["on"], ["Main"])
+        rig.nothing_lost()
+
+    def test_a39_point_3_the_look_gives_no_answer(self):
+        """§0A A39 point 3: the provider gives no answer to the Main Mac's look at the sign-in that came
+        (`TokenAuthority.silent_looks`), so A18 point 3 c holds as before: it is put away. The rig's check reads that
+        as a loss while Codex is on Work ("works, and no Mac can use it"), and says so here rather than passing it over,
+        also where asked to let §0A A40 point 3's limit pass: the Main Mac is in a link (`LeftAloneTests`).
+        Once the Main Mac's Codex is on Home, AccountDeck's own look finds the stored one dead, and T7 brings the one
+        that came back within the hour: nothing is lost."""
+        rig, main, laptop, work, came = self.given(silent=True)
+        self.assertEqual(rig.where(came)["on"], [])
+        self.assertEqual(len(rig.where(came)["put away"]), 1)
+        with self.assertRaisesRegex(AssertionError, "sign-in 3 works, and no Mac can use it"):
+            rig.nothing_lost()
+        self.assertEqual(rig.left_alone(came), [])          # the Main Mac is in a link: not §0A A40 point 3's limit
+        with self.assertRaisesRegex(AssertionError, "sign-in 3 works, and no Mac can use it"):
+            rig.nothing_lost(left_alone=True)
+        main.use(next(one for one in rig.authority.sign_ins if one.email == HOME))
+        rig.live(3600, step=600)
+        self.assertEqual(rig.where(came)["on"], ["Main"])
+        self.assertFalse(main.asks() or laptop.asks())
+        rig.nothing_lost()
 
 
 if __name__ == "__main__":

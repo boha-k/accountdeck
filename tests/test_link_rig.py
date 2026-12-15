@@ -782,6 +782,28 @@ class MacTests(RigTestCase):
         laptop.wake()
         self.assertTrue(laptop.tick())
 
+    def test_claude_code_stamps_its_own_ends_by_its_mac_s_clock(self):
+        """SPEC §0A A44 point 1: a login Claude Code gets itself (a sign-in typed in a terminal, the Add window, a
+        session's renewal) ends by that Mac's own clock, as AccountDeck's renewals do: a day ahead, a day late. The
+        provider's own end is by the true clock."""
+        def ends(credentials):
+            fields = credentials["claudeAiOauth"]
+            return round(fields["expiresAt"] / 1000, 3), round(fields["refreshTokenExpiresAt"] / 1000, 3)
+
+        access = self.one.authority.access["claude_cli"]
+        for name, skew in (("Laptop", 86400.0), ("Air", 0.0)):
+            with self.subTest(skew=skew):
+                mac = self.one.mac(name)
+                mac.skew = skew
+                typed = mac.type_login("claude_cli", WORK)
+                self.assertEqual(ends(mac.live_login()), (mac.clock() + access, typed.ends + skew))
+                self.one.pass_time(600)
+                self.assertEqual(mac.session().renew(), "saved")
+                self.assertEqual(ends(mac.live_login()), (mac.clock() + access, typed.ends + skew))
+                added = mac.sign_in(f"added-{name.lower()}@example.test")
+                mac.tick()
+                self.assertEqual(ends(mac.record(added)["credentials"]), (mac.clock() + access, added.ends + skew))
+
     def test_accounts_are_read_while_time_passes(self):
         """AccountDeck reads and renews by itself, however far apart a test's ticks are; and a sleep stays a sleep."""
         engine, uses = self.main.engine, self.one.authority.uses
@@ -1569,6 +1591,17 @@ class LinkTests(RigTestCase):
         self.caught(r"Claude Code on Air has login \d of work's Claude Code sign-in 1, which came with a copy of "
                     "Laptop", played, forgets="that it may come back")
         self.caught("work's Claude Code sign-in 1 is lost. It was still in: Air: ", played, forgets="to save it")
+
+    def test_a_cut_is_lifted_also_once_one_of_the_two_has_left(self):
+        """`partition(on=False)` lifts the cut that `partition` made also when one of the two Macs has left its link
+        since: its `id` is None then, as after Unlink, and the ids the cut was made by count."""
+        rig, main, laptop = self.linked()
+        rig.partition(main, laptop)
+        self.assertEqual(rig.hub._cut, {frozenset((main.id, laptop.id))})
+        laptop.stop()
+        laptop._id = None                       # as once Unlink has taken the link's tables there
+        rig.partition(main, laptop, on=False)
+        self.assertEqual(rig.hub._cut, set())
 
     def test_notes_held_back_refused_and_repeated(self):
         rig, main, laptop = self.linked()

@@ -815,11 +815,12 @@ class Mac:
     # ---- where the logins are (SPEC §6.12) ----
     def tables(self):
         """What the disk says now, whatever AccountDeck is doing: `accounts` {id: row}, `moves` [row, the oldest first]
-        and `linked`, the link's account rows, `meta` its link_meta."""
+        and `linked`, the link's account rows, `meta` its link_meta; `read` False while the database is missing or
+        damaged, so that its empty tables say nothing."""
         path = self.paths.data_dir / DB_FILE
         stamp = self.commits, _stamp(path), _stamp(path.with_name(WAL))
         if self._rows is None or self._rows.stamp != stamp:
-            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[], meta={}, looked=False)
+            found = SimpleNamespace(stamp=stamp, accounts={}, moves=[], linked=[], meta={}, looked=False, read=False)
             if stamp[1]:
                 db = core._read_only(path, immutable=not (stamp[2] and stamp[2][1]))
                 db.row_factory = sqlite3.Row
@@ -829,6 +830,7 @@ class Mac:
                     found.moves = [dict(row) for row in db.execute("SELECT * FROM link_moves ORDER BY created, rowid")]
                     found.linked = [dict(row) for row in db.execute("SELECT * FROM link_accounts")]
                     found.meta = {row["k"]: json.loads(row["v"]) for row in db.execute("SELECT k, v FROM link_meta")}
+                    found.read = True
                 except sqlite3.DatabaseError:
                     pass                    # damaged: no row says anything
                 finally:
@@ -993,7 +995,8 @@ class Mac:
 
     def sign_in(self, email, *, provider="claude_cli", **how):
         """Add as a person does it. Claude Code: the window opens, they sign in, they close it, and the next ticks take
-        the login. Codex: they sign in on the page and choose Save Sign-In. Answers its SignIn."""
+        the login, whose ends Claude Code stamped by this Mac's clock (`own_ends`). Codex: they sign in on the page and
+        choose Save Sign-In. Answers its SignIn."""
         if provider == "codex":
             self.confirm("add", provider="codex")
             sign_in, login = self.rig.authority.sign_in(provider, email, **how)
@@ -1005,6 +1008,7 @@ class Mac:
         self.engine.cli.begin_enrollment()
         _name, folder, process = next(call for call in reversed(self.processes.calls) if call[0] == "launch_claude_cli")
         sign_in, (credentials, account) = self.rig.authority.sign_in("claude_cli", email, **how)
+        credentials = self.own_ends(credentials)
         self.rig.keychains.put_item(self.keychain, credstore.service_name(folder), USER,
                                     credstore.encode(credentials).encode("ascii"))
         Path(folder, ".claude.json").write_bytes(json_bytes({"oauthAccount": account}))
@@ -1014,9 +1018,9 @@ class Mac:
 
     def type_login(self, provider, email, **how):
         """A sign-in typed in a terminal (`/login`, `codex login`): it is the live login at once, and AccountDeck has
-        not been asked. Answers its SignIn."""
+        not been asked. Claude Code stamps its ends by this Mac's clock (`own_ends`). Answers its SignIn."""
         sign_in, login = self.rig.authority.sign_in(provider, email, **how)
-        self.store_login(provider, *((login,) if provider == "codex" else login))
+        self.store_login(provider, *((login,) if provider == "codex" else (self.own_ends(login[0]), login[1])))
         self.rig.note(f"{self.name}: {email} signed in by hand")
         return sign_in
 
@@ -1030,6 +1034,18 @@ class Mac:
             with mock.patch.object(cli_accounts, "PROVEN_FOR", 0.0, create=True):
                 self.engine.cli.refresh(row["id"], for_switch=True)
         self.rig.check()
+
+    def own_ends(self, credentials, fresh=("expiresAt", "refreshTokenExpiresAt")):
+        """Claude Code's `credentials` as Claude Code keeps a login it got itself: it stamps each end the answer just
+        gave (`fresh`: the access token's and, at a sign-in, the sign-in's) from this Mac's clock and the answer's
+        `expires_in`, as AccountDeck's renewals do, so a clock a day ahead writes ends a day late (SPEC §0A A44 point
+        1). The made-up provider's own ends are by the true clock. Anything else, Codex's auth.json say, is as it was."""
+        fields = credentials.get("claudeAiOauth") if isinstance(credentials, dict) else None
+        if not isinstance(fields, dict) or not self.skew:
+            return credentials
+        shift = int(self.skew * 1000)
+        return {**credentials, "claudeAiOauth": {**fields, **{key: fields[key] + shift for key in fresh
+                                                              if isinstance(fields.get(key), int)}}}
 
     def confirm(self, name, *, consent="now", **body):
         """What a person does in AccountDeck that shows a plan first ("switch", "add", "recover"...): the plan, then
@@ -1163,9 +1179,10 @@ class Session:
 
     def renew(self):
         """It renews the login it remembers and saves the new one as Claude Code and Codex do, only over the login it
-        renewed. "saved"; "kept": something else is stored by now, so the new login is in its memory alone; "refused":
-        it got none, and Claude Code clears a stored login that the provider refuses (`clear`); "busy": AccountDeck
-        holds Claude Code's locks, so it goes on with what it has; "signed out": it has no login."""
+        renewed; Claude Code stamps its ends by the Mac's clock (`Mac.own_ends`). "saved"; "kept": something else is
+        stored by now, so the new login is in its memory alone; "refused": it got none, and Claude Code clears a stored
+        login that the provider refuses (`clear`); "busy": AccountDeck holds Claude Code's locks, so it goes on with
+        what it has; "signed out": it has no login."""
         self._awake()
         if self.login is None:
             return "signed out"
@@ -1173,7 +1190,8 @@ class Session:
             return "busy"
         before = self.login
         try:
-            self.login = self.mac.rig.authority.renewed(self.mac.name, before, by=str(self))
+            self.login = self.mac.own_ends(self.mac.rig.authority.renewed(self.mac.name, before, by=str(self)),
+                                           fresh=("expiresAt",))           # a renewal answers no new sign-in end
         except NoLogin as error:
             if error.step in self.FINAL and self.provider == "claude_cli" and (
                     _refresh_token(self.mac.live_login()) == _refresh_token(before)):
@@ -1665,6 +1683,8 @@ class Rig:
         self.clock, self.lock = Clock(), threading.RLock()
         self.macs, self.steps, self.notes = [], [], []
         self.hub, self.carrier, self.shared, self.relay = MemoryHub(seed=seed), None, None, None
+        self._cuts = {}                 # {the two Macs: the ids they were cut off from each other by}, for `partition`
+        self.limits = []                # what `nothing_lost(left_alone=True)` let pass as a limit of 2.4, in its words
         self.authority = TokenAuthority(self.clock, reuse=reuse)
         self.authority.copies = lambda sign_in: [
             one for one in self.copies() if one.judged and one.sign_in is sign_in and sign_in not in self.excused]
@@ -1803,8 +1823,15 @@ class Rig:
         return next(mac for mac in self.macs if mac.engine is not None and mac.link.role == "main")
 
     def partition(self, one, other, on=True):
-        """No note gets from one of the two Macs to the other any more; `on=False` lets the latest ones through."""
-        self.hub.partition(one.id, other.id, on)
+        """No note gets from one of the two Macs to the other any more; `on=False` lets the latest ones through, also
+        when one of them has left the link since the cut (its `id` is None then): the ids the cut was made by count."""
+        pairs, two = {(one.id, other.id)}, frozenset((one, other))
+        if on:
+            self._cuts[two] = (one.id, other.id)
+        elif two in self._cuts:
+            pairs.add(self._cuts.pop(two))
+        for ids in pairs:
+            self.hub.partition(*ids, on)
 
     def replay(self, note):
         """A note of `notes` comes once more, as if it had just been sent."""
@@ -2085,10 +2112,27 @@ class Rig:
         put_away = [str(one) for one in working if one.kind in ("put away", "waiting")]
         return {"on": on, "under way": under_way, "put away": put_away, "lost": not (on or under_way or put_away)}
 
-    def nothing_lost(self, *but):
+    def left_alone(self, sign_in):
+        """[places]: the logins of a sign-in that work and lie put away on a Mac that has no link, as its disk says.
+        In 2.4 nothing reads them there and nothing deletes them (SPEC §0A A40 point 3). A Mac on its way out of a link
+        (`unlinking`, `leaving`) still has one, and so has a Main Mac whose Linked Macs have all gone."""
+        unlinked = self._unlinked()
+        return [str(one) for one in self.copies()
+                if one.sign_in is sign_in and one.works and one.kind == "put away" and one.mac in unlinked]
+
+    def _unlinked(self):
+        """{the names of the Macs that have no link}, as their disks say: no role in the link's tables. A Mac whose
+        database is missing or damaged is not one of them: its tables say nothing."""
+        return {mac.name for mac in self.macs if (rows := mac.tables()).read and not rows.meta.get("role")}
+
+    def nothing_lost(self, *but, left_alone=False):
         """For the end of a scenario. Fails when the owner of an account would have to sign in again, however it came to
         that: AccountDeck has no login of it that works; it has one, and no Mac can use it, as every copy is put away;
-        or one of the Macs asks for a new sign-in all the same. `but`: SignIns of accounts that may end so."""
+        or one of the Macs asks for a new sign-in all the same. `but`: SignIns of accounts that may end so.
+
+        `left_alone=True`: an account whose logins that work all lie put away on Macs that have no link (`left_alone`)
+        passes, as the limit of SPEC §0A A40 point 3: the owner signs in once. It is told in the steps and in `limits`.
+        It still fails once that record is gone, and while a Mac it lies on is in a link."""
         copies, accounts = self.copies(), {}
         for line in self.authority.sign_ins:
             accounts.setdefault(line.account, []).append(line)
@@ -2105,7 +2149,22 @@ class Rig:
                     f"{kept[account]} works, and no Mac can use it" if account not in used else
                     f"{asking[account]} asks for a new sign-in of {lines[-1]}" if account in asking else None)
             if what and not any(line in but for line in lines):
+                alone = left_alone and account in kept and account not in used and self._left_alone(copies, lines)
+                if alone:
+                    told = (f"{kept[account]} works, left alone: put away on a Mac that has no link, "
+                            f"{'; '.join(alone)} (SPEC §0A A40 point 3)")
+                    self.limits.append(told)
+                    self.note(told)
+                    continue
                 self._fail(what, [one for one in copies if one.sign_in in lines])
+
+    def _left_alone(self, copies, lines):
+        """[places] of an account's logins that work (of its SignIns `lines`), when every one of them lies put away on a
+        Mac that has no link (`left_alone`); else []."""
+        working, unlinked = [one for one in copies if one.kept and one.sign_in in lines], self._unlinked()
+        if working and all(one.kind == "put away" and one.mac in unlinked for one in working):
+            return [str(one) for one in working]
+        return []
 
     def _raise_faults(self):
         fresh = self.authority.faults[self._checked:]

@@ -452,6 +452,13 @@ class TokenAuthority:
         self.excused = lambda mac, by: False        # ... and whoever asks there can't know that another Mac has it
         self.hurried = lambda mac, sign_in, waited: False       # ... and has to wait longer than that for an answer
         self.over = lambda use: None                # ... and this use of a used-up login has ended the whole sign-in
+        # A Codex look (AuthorityCodex) answers whose a login is, as Codex's account/rateLimits/read does, and a login
+        # of another account than its auth.json names fails as `Codex._probe` makes it fail: off unless a test turns
+        # it on (S27).
+        self.asks_whose = False
+        # Codex looks that get no answer, as a look that times out: {(mac, SignIn): how many more}. A look is the
+        # helper's read without a renewal; nothing is used up. Empty unless a test fills it (§0A A39 point 3).
+        self.silent_looks = {}
         self._refresh, self._access, self._fingerprints = {}, {}, {}
         self._next, self._refusals = [], {}
 
@@ -672,9 +679,17 @@ class AuthorityCodex(FakeCodex):
             except NoLogin as exc:
                 raise exc.codex() from None
             atomic_write(path, json_bytes(auth))
+        else:
+            silent, (one, _until) = self.authority.silent_looks, self.authority._access.get(
+                auth["tokens"]["access_token"], (None, 0.0))
+            if silent.get((self.mac, one)):
+                silent[self.mac, one] -= 1
+                raise ProviderError("network", detail="timeout", meta={"class": "timeout"})
         line = self.authority.admit(self.mac, auth["tokens"]["access_token"])
         if line is None:
             raise ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
+        if self.authority.asks_whose and line.identity != identity:
+            raise ProviderError("identity", message="Codex returned a different account. No switch was made.")
         return copy.deepcopy(self.authority.usage.get(line.identity, self.authority.RATES)), None
 
     def helper_running(self, home):
