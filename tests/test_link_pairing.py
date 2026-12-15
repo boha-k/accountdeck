@@ -1556,6 +1556,33 @@ class PairingTests(LinkTestCase):
         self.assertEqual([row["message"] for row in self.main.deck.events()][:2], [
             "Linked MacBook Pro 4.", "MacBook Pro 4 was linked anew. Its earlier entry was removed."])     # newest first
 
+    def test_a_name_that_reads_as_another_gets_a_number(self):
+        """Names that read as one are one name (§0A A34 point 6, REVIEW-SECURITY-2 V5). A Mac that writes "Mac Studio"
+        with a Cyrillic Dze for the S gets a number beside the Main Mac, so no history line names it as the Main Mac; so
+        does one with a mark inside that draws nothing. A name in another script that reads as nobody's gets no number,
+        and a second "MacBook Pro" is "MacBook Pro 2" as before. Each is kept and shown as its Mac typed it."""
+        dze, joined = "Mac \u0405tudio", "Mac Stu\u034fdio"     # a Cyrillic Dze; a grapheme joiner
+        russian = "\u041c\u043e\u0439 \u041c\u0430\u043a"       # "My Mac", in Russian
+        for name in (dze, russian, "MacBook Pro", "MacBook Pro", joined):
+            self.link(self.mac(name))
+        self.assertEqual([(peer["name"], peer["info"]["own_name"]) for peer in self.main.store.peers()], [
+            (f"{dze} 2", dze), (russian, russian), ("MacBook Pro", "MacBook Pro"), ("MacBook Pro 2", "MacBook Pro"),
+            (f"{joined} 3", joined)])
+        self.assertIn(f"Linked {dze} 2.", [row["message"] for row in self.main.deck.events()])
+
+    def test_what_reads_as_one_name(self):
+        """`same_name` reads two names as a reader of a history line does (§0A A34 point 6): as shown, after NFKC, with
+        case and spaces folded, and with the look-alike letters, blanks, dashes and apostrophes of pairing._ALIKE taken
+        as one. What a reader can tell apart stays apart: a space, an accent, an em dash."""
+        for one, other in (("\u039c\u0391\u0421 \u0405\u0422UD\u0399\u041e", "mac studio"),  # Greek, Cyrillic
+                           ("Ma\u03f2 Studio", "Mac Studio"),  # a lunate sigma, which NFKC alone makes a sigma
+                           ("Zo\u0451", "Zo\u00eb"), ("\uff2dac", "Mac"),  # Cyrillic yo; NFKC
+                           ("Mac Studio\ufe0f", "Mac Studio"), ("Mac\u3164Studio", "Mac Studio"),  # nothing; a blank
+                           ("Work\u2013Mac", "Work-Mac"), ("Bo\u02bcs Mac", "Bo\u2019s Mac"), ("Bo's Mac", "Bo\u2019s Mac")):
+            self.assertTrue(pairing.same_name(one, other), ascii(one))
+        for one, other in (("Mac Studio", "MacStudio"), ("Caf\u00e9", "Cafe"), ("Work\u2014Mac", "Work-Mac")):
+            self.assertFalse(pairing.same_name(one, other), ascii(one))
+
     def test_the_keys_of_a_join_that_came_to_nothing_go(self):
         """The new Mac makes its keys when it joins (§4.7). A join that comes to nothing takes them along (§0A A18 point 9):
         cancelled here, closed or expired, or when its first note can't be sent; and a cancel also after P7 has put the

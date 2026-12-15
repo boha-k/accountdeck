@@ -41,6 +41,7 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+import unicodedata
 
 from .. import __version__, diagnostics
 from ..alerts import APP_NAMES
@@ -340,8 +341,10 @@ class Pairing:
         # This Mac may have been here before under another id: added by us, but the welcome never got to it. A peer that
         # has sent no ctl cannot have been lent anything; all it does is take a place and look like a second Mac.
         peers = [peer for peer in store.peers() if peer["mac"] != joiner.mac]
-        earlier = [peer["mac"] for peer in peers if _own_name(peer) == joiner.name and "ctl" not in peer["seq_in"]]
+        earlier = [peer["mac"] for peer in peers
+                   if same_name(_own_name(peer), joiner.name) and "ctl" not in peer["seq_in"]]
         # Two Macs of one name can't be told apart on any page: the one that comes last gets a number (§0A A18, S7).
+        # One name is what reads as one, whatever letters it is written in (same_name, §0A A34 point 6).
         name = numbered(joiner.name, [service.name(), *(peer["name"] for peer in peers if peer["mac"] not in earlier)])
         try:
             self._let_in(joiner, carrier)
@@ -1001,18 +1004,85 @@ def clean_name(text, otherwise="Another Mac") -> str:
 
 def numbered(name, taken) -> str:
     """`name`, cleaned, or with the first number from 2 that sets it apart from every name in `taken`: "MacBook Pro 2"
-    (§4.7, §0A A18). Names are compared as they are shown, cleaned too, and case and spaces don't set two apart. It
+    (§4.7, §0A A18). Names are compared as `same_name` does: as they are shown, and two that read as one are one. It
     stays within NAME_MAX. The Main Mac names a Mac that joins with it, and LinkService a Mac that renames itself."""
     name = clean_name(name)
-    known, found, number = {_folded(other) for other in taken}, name, 1
-    while _folded(found) in known:
+    known, found, number = {_name_key(other) for other in taken}, name, 1
+    while _name_key(found) in known:
         number += 1
         found = f"{name[:NAME_MAX - len(str(number)) - 1].rstrip()} {number}"
     return found
 
 
-def _folded(name):
-    return clean_name(name).casefold()
+def same_name(one, other) -> bool:
+    """Whether two Macs' names read as one, so that one Mac would pass for the other in every history line (§0A A34
+    point 6, REVIEW-SECURITY-2 V5): the same as they are shown (clean_name) after NFKC, with case and spaces folded and
+    what _ALIKE names taken as one. Neither name is changed by it: what the owner typed is what is shown and kept.
+    `numbered` and the pairing ask it; LinkService may too."""
+    return _name_key(one) == _name_key(other)
+
+
+# What a reader of a history line can't tell apart, for `same_name` only (§0A A34 point 6): each character is taken as
+# the one it is filed under. Letters of Cyrillic and Greek, and a few of Latin, that draw as a Latin letter does, in
+# either case; dashes that draw like a hyphen and marks that draw like an apostrophe; fillers that draw a blank, and
+# marks that draw nothing (clean_name has already made controls, joiners and the other spaces a space). Left out on
+# purpose: look-alikes in other scripts, small l for capital I (case is folded, so that would make i and l one too),
+# what looks alike only in pairs (rn and m) and digits.
+_ALIKE = str.maketrans({char: plain for plain, chars in {
+    "A": "\u0391\u0410",                        # Greek Alpha, Cyrillic A
+    "B": "\u0392\u0412",                        # Greek Beta, Cyrillic Ve
+    "C": "\u03f9\u0421",                        # Greek lunate Sigma, Cyrillic Es
+    "E": "\u0395\u0415",                        # Greek Epsilon, Cyrillic Ie
+    "F": "\u03dc",                              # Greek Digamma
+    "H": "\u0397\u041d",                        # Greek Eta, Cyrillic En
+    "I": "\u0399\u0406\u04c0",                  # Greek Iota, Cyrillic I and Palochka
+    "J": "\u037f\u0408",                        # Greek Yot, Cyrillic Je
+    "K": "\u039a\u041a",                        # Greek Kappa, Cyrillic Ka
+    "M": "\u039c\u041c",                        # Greek Mu, Cyrillic Em
+    "N": "\u039d",                              # Greek Nu
+    "O": "\u039f\u041e",                        # Greek Omicron, Cyrillic O
+    "P": "\u03a1\u0420",                        # Greek Rho, Cyrillic Er
+    "Q": "\u051a",                              # Cyrillic Qa
+    "S": "\u0405",                              # Cyrillic Dze
+    "T": "\u03a4\u0422",                        # Greek Tau, Cyrillic Te
+    "V": "\u0474",                              # Cyrillic Izhitsa
+    "W": "\u051c",                              # Cyrillic We
+    "X": "\u03a7\u0425",                        # Greek Chi, Cyrillic Ha
+    "Y": "\u03a5\u04ae",                        # Greek Upsilon, Cyrillic straight U
+    "Z": "\u0396",                              # Greek Zeta
+    "a": "\u0430",                              # Cyrillic a
+    "b": "\u042c",                              # Cyrillic capital soft sign
+    "c": "\u0441\u03f2\u1d04",                  # Cyrillic es, Greek lunate sigma, Latin small capital C
+    "d": "\u0501",                              # Cyrillic komi de
+    "e": "\u0435",                              # Cyrillic ie
+    "g": "\u0261",                              # Latin script g
+    "h": "\u04bb",                              # Cyrillic shha
+    "i": "\u0456",                              # Cyrillic i
+    "j": "\u0458\u03f3",                        # Cyrillic je, Greek yot
+    "l": "\u04cf",                              # Cyrillic small palochka
+    "o": "\u043e\u03bf\u1d0f",                  # Cyrillic o, Greek omicron, Latin small capital O
+    "p": "\u0440\u03c1",                        # Cyrillic er, Greek rho
+    "q": "\u051b",                              # Cyrillic qa
+    "s": "\u0455\ua731",                        # Cyrillic dze, Latin small capital S
+    "u": "\u03c5\u1d1c",                        # Greek upsilon, Latin small capital U
+    "v": "\u03bd\u0475\u1d20",                  # Greek nu, Cyrillic izhitsa, Latin small capital V
+    "w": "\u051d\u1d21",                        # Cyrillic we, Latin small capital W
+    "x": "\u0445",                              # Cyrillic ha
+    "y": "\u0443\u04af\u03b3",                  # Cyrillic u and straight u, Greek gamma
+    "z": "\u1d22",                              # Latin small capital Z
+    "-": "\u2010\u2011\u2012\u2013\u2043\u2212\u02d7\u058a\ufe63\uff0d",        # hyphens, figure and en dash, minus
+    "'": "\u2018\u2019\u201b\u02bb\u02bc\u02bd\u2032\u00b4\u0060\ua78c\uff07",  # single quotes, prime, two accents
+    " ": "\u115f\u1160\u3164\uffa0\u2800",      # Hangul fillers, the blank Braille cell
+    "": "\u034f\u17b4\u17b5\u180b\u180c\u180d\u180f"    # grapheme joiner, Khmer inherent vowels, variation selectors
+        + "".join(map(chr, [*range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)])),
+}.items() for char in chars})
+
+
+def _name_key(name):
+    """What `same_name` compares. _ALIKE goes before NFKD as well: NFKD makes both lunate sigmas and the acute accent
+    into a sigma and a combining accent, which no longer draw like c, C and an apostrophe."""
+    text = unicodedata.normalize("NFKD", clean_name(name).translate(_ALIKE)).translate(_ALIKE)
+    return " ".join(unicodedata.normalize("NFKC", text.casefold()).split())
 
 
 def _own_name(peer):
