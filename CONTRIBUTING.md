@@ -47,7 +47,15 @@ JavaScriptCore shell macOS has, and the workflow check needs `ruby` (macOS has o
 reports that part as skipped (CI runs both). It also checks that older releases can still open data this build
 used (see below) when their builds are at hand; 2.0.0 and 2.1.0 were released before this repository's history
 begins, so in a clone of it check.sh checks the available public releases and skips those two old builds.
-Extra arguments go to `unittest`, for example `bash tools/check.sh -k test_vault`.
+Without arguments check.sh runs each test file in a process of its own, as many at once as the Mac has cores (at
+most 6), so the tests take about as long as the slowest file (`test_link_moves`, 10 to 15 minutes), and a test
+must use no fixed port and no fixed path outside its own `TMPDIR`. Extra arguments go to `unittest`, which then
+runs the tests in one process, for example `bash tools/check.sh -k test_vault`.
+
+Before a release, and after a change in `accountdeck/link/moves.py`, also run
+`ACCOUNTDECK_RIG_EVERY=1 ACCOUNTDECK_RIG_WALKS=50 bash tools/check.sh`. By default the tests that crash a Mac at
+each step play only a part of the steps, and S19 only a few of its seeded walks; with these two they play every
+step, and the walks of the seeds 0 to 49, which takes much longer.
 
 Pull requests also run `tools/upgrade_test.sh` (old versions installed and updated in a temporary folder) and
 `tools/mac_package_test.sh` (the release package installs and `get.sh` installs it). Both install under a

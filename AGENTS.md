@@ -85,6 +85,8 @@ installed works; name it with `ACCOUNTDECK_PYTHON`.
 ## Developing
 
 - `bash tools/check.sh`, or `ACCOUNTDECK_SAFE_MODE=1 <python> -E -s -m unittest discover -s tests -t .`
+  Without arguments check.sh runs each test file in a process of its own, several at once (`tests/__main__.py`,
+  10 to 15 minutes), so a test must use no fixed port and no fixed path outside its own `TMPDIR`.
 - Keep tests few and important: add one only where a regression would lose credentials, corrupt data or switch
   the wrong account.
 - `<python> run.py --demo typical --port 0 --no-browser` serves synthetic accounts in a temporary folder.

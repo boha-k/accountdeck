@@ -3,7 +3,8 @@
 # the workflow files, a smoke run of every demo scenario with its /api/state checked against the contract, and the
 # shape of the doctor's report. Nothing here touches the live service, the real accounts or the login keychain.
 #
-#     tools/check.sh [unittest arguments…]     e.g. tools/check.sh -k test_mac_platform
+#     tools/check.sh                           each test file in a process of its own, several at once
+#     tools/check.sh [unittest arguments…]     the tests in one process, e.g. tools/check.sh -k test_mac_platform
 #
 # ACCOUNTDECK_PYTHON names another Python 3.14 with cryptography (CI has its own); the installed runtime is the default.
 set -euo pipefail
@@ -45,8 +46,13 @@ else
 fi
 export ACCOUNTDECK_BASELINES
 
-# Synthetic roots must sit under the temporary folder the tests see (procs.register_test_root).
-env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m unittest discover -s tests -t . "$@"
+# Synthetic roots must sit under the temporary folder the tests see (procs.register_test_root). Without arguments each
+# test file gets a TMPDIR of its own inside $T (tests/__main__.py).
+if [ $# -eq 0 ]; then
+    env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m tests
+else
+    env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m unittest discover -s tests -t . "$@"
+fi
 
 for script in install.sh uninstall.sh get.sh tools/*.sh; do
     if [ "$script" = get.sh ] && [ ! -f get.sh ]; then continue; fi       # get.sh is new; an older tree has none
