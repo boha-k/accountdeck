@@ -504,7 +504,7 @@ _ACCOUNT_COLUMNS = (
 _SELECT_ACCOUNTS = "SELECT " + ", ".join(_ACCOUNT_COLUMNS) + " FROM accounts"
 _UPDATABLE = frozenset(_ACCOUNT_COLUMNS) - {"id", "provider", "identity", "created", "updated"}
 _JSON_COLUMNS = ("last_good_usage", "flags")
-_ALERT_ID = re.compile(r"al_(\d+)")
+_ALERT_ID = re.compile(r"al_([1-9][0-9]*)")       # one spelling per alert: ASCII digits, no leading zero (§0A A34)
 
 
 def _statements(script):

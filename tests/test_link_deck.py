@@ -330,6 +330,19 @@ class RequestTests(RigTestCase):
         self.assertEqual((answer, error), ({}, None))
         kept = {alert["id"]: alert["dismissed"] for alert in main.engine.store.alerts(include_dismissed=True)}
         self.assertEqual((kept[claim], kept[other]), (False, True))
+        # REVIEW-SECURITY-2 V1, §0A A34 point 1: the same alert in another spelling, a leading zero or a digit of
+        # another script, names no alert. Dismissed or snoozed for a day, it stays as it was.
+        number = claim[len("al_"):]
+        arabic = "".join(chr(0x0660 + int(digit)) for digit in number)         # the same number in Arabic-Indic digits
+        for name, minutes in (("dismiss-alert", {}), ("snooze-alert", {"minutes": 1440})):
+            for spelling in ("al_0" + number, "al_" + arabic):
+                with self.subTest(action=name, alert=spelling):
+                    self.ask(rig, laptop, lambda: laptop.engine.action(name, {"alert": spelling, "mac": there,
+                                                                              **minutes}))
+                    alert, = (one for one in main.engine.store.alerts(include_dismissed=True) if one["id"] == claim)
+                    self.assertEqual((alert["dismissed"], alert["snoozed_until"]), (False, None))
+        self.assertEqual([main.engine.store.update_alert(spelling, dismissed=True)          # also in the store itself
+                          for spelling in ("al_0" + number, "al_" + arabic)], [False, False])
 
     def test_a_request_in_a_note_with_an_old_echo_waits_for_a_fresh_one(self):
         """§0A A10: neither run nor refused; the Main Mac sends a ctl at once, and the request comes again with it."""

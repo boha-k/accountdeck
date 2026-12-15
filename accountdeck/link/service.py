@@ -1324,11 +1324,14 @@ class LinkService:
         return self.engine.action(name, {**body, "via": via})
 
     def _about_a_mac(self, alert_id):
-        """Whether the alert with this id tells what another Mac did (notify.about_another_mac), looked up by its id
-        among all that are kept, not among the newest 50 that another Mac could push it out of (§5.3)."""
+        """Whether the alert with this id tells what another Mac did (notify.about_another_mac), looked up among all
+        that are kept, not among the newest 50 that another Mac could push it out of (§5.3). The id is read as
+        Store.update_alert reads it, and its number is compared, so no other spelling of an alert gets past (§0A A34
+        point 1)."""
         from ..notify import about_another_mac
-        return any(alert["id"] == alert_id and about_another_mac(alert)
-                   for alert in self.engine.store.alerts(include_dismissed=True, limit=1_000_000))
+        number = _alert_number(alert_id)
+        return number is not None and any(_alert_number(alert["id"]) == number and about_another_mac(alert)
+                                          for alert in self.engine.store.alerts(include_dismissed=True, limit=1_000_000))
 
     def _account_named(self, key):
         """(label, app) of the account with the id `key` in this Mac's state: a row of its own, an Antigravity account,
@@ -2966,6 +2969,13 @@ def _outcome(result):
     raise DeckError(result.get("error") or words.failed_there(words.THE_MAIN), result.get("code") or "invalid",
                     wait if isinstance(wait, (int, float)) and not isinstance(wait, bool) else None,
                     plan=body.get("plan") if isinstance(body.get("plan"), dict) else None)
+
+
+def _alert_number(alert_id):
+    """The number of the alert that `alert_id` names, read as Store.update_alert reads it (core._ALERT_ID: `al_` and
+    ASCII digits without a leading zero, §0A A34 point 1); None when it names none."""
+    match = core._ALERT_ID.fullmatch(alert_id) if isinstance(alert_id, str) else None
+    return int(match.group(1)) if match else None
 
 
 def _sizes(result):
