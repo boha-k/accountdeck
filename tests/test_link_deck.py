@@ -1633,6 +1633,37 @@ class NoteTests(RigTestCase):
         self.take(main)
         self.assertEqual((link.hellos[laptop.id], link.unsent), ("cd" * 16, False))
 
+    def test_a_removed_macs_notes_make_the_main_mac_send_nothing_before_the_heartbeat(self):
+        """§0A A41 point 3 (REVIEW-END-SECURITY E3), the service's half: the notes of a removed Mac that ignores its
+        removal make the Main Mac send nothing, to it or to another Mac: not a new hello, not `presence.watching` (of a
+        removed Mac only hello, echo, unlinked and moves are read, §4.3 step 2). The removed Mac gets its ctl, with
+        `removed`, by the heartbeat only."""
+        rig = self.rig(moves=Moves)                 # the real one, with Remove This Mac
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        rig.link(main, laptop, air)
+        rig.run()
+        ref = protocol.short_ref("mac", laptop.id)
+        plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+        with mock.patch.object(laptop.link.moves, "was_removed"):      # a thief's Mac doesn't leave
+            main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+            rig.run()
+            rig.pass_time(protocol.DECK_GAP)        # the deck that says so reaches Air first, by itself
+            rig.run()
+            since = len(rig.notes)
+            for n in range(1, 5):
+                rig.pass_time(protocol.PRESENCE_EVERY + 5)
+                self.send(laptop, lambda note, n=n: {**note, "hello": f"{n:032x}",
+                                                     "presence": {**note["presence"], "watching": True}})
+                main.turn()
+            quiet = [(note.recipient, note.slot) for note in rig.notes[since:] if note.mac == "Main"]
+            rig.pass_time(protocol.HEARTBEAT)
+            main.turn()
+        later = [(note.recipient, note.slot) for note in rig.notes[since:] if note.mac == "Main"]
+        self.assertEqual((len(rig.notes) > since, quiet, (laptop.id, "ctl") in later),
+                         (True, [], True))
+        self.assertEqual((main.link.hellos[laptop.id], laptop.id in main.link.watchers, laptop.id in main.link.owed),
+                         (f"{4:032x}", False, False))
+
     def test_a_mac_without_a_computer_name_or_host_name_calls_itself_mac(self):
         """The lead, after P1's c9f6912 (§0A A38 point 6): the name a Mac gives itself when it finds no computer name and
         no host name goes to the other Macs, where "This Mac" is no Mac's name and would get a number. It is "Mac". No

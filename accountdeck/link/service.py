@@ -2843,7 +2843,7 @@ class LinkService:
             self.hellos[sender] = note["hello"]         # the next ctl echoes it: a removed Mac hears of it so (§6.9 M3)
             if not removed:                             # a peer that started anew is answered at once, and gets a new
                 self.unsent = True                      # deck; a removed one at the next heartbeat, so its new hellos
-                self.decks.pop(sender, None)            # make no notes (§0A A34 point 7)
+                self.decks.pop(sender, None)            # make no notes (§0A A34 point 7, A41 point 3)
                 self._kick.set()
         if not fresh:
             return
@@ -2852,8 +2852,8 @@ class LinkService:
         self.heard[sender] = now
         if not self._from_backlog or note["echo"]["ctl"] >= self.listened.get(sender, protocol.SEQ_MAX + 1):
             self.present[sender] = now
-        if self.role == "main" and note["presence"]["watching"]:
-            self.watchers[sender] = now
+        if self.role == "main" and note["presence"]["watching"] and not removed:     # a removed Mac's isn't read: it
+            self.watchers[sender] = now         # gets its ctl by the heartbeat only (§4.3 step 2, §0A A41 point 3)
             if now - self.sent_to.get(sender, -protocol.PRESENCE_EVERY) >= protocol.PRESENCE_EVERY:
                 self.owed.add(sender)           # its presence note is answered (§5.4)
                 self._kick.set()
