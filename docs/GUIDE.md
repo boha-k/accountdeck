@@ -748,6 +748,9 @@ plan.
 - **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
   worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
   sign-in.
+- **A data folder put back from a copy** loses the sign-ins saved in it after the copy was made, also one that another
+  Mac sent to this Mac in the meantime: that Mac counts it as delivered and doesn't keep it. Those accounts ask for a
+  new sign-in on this Mac (not the one Claude Code or Codex is signed in to there).
 - **A data folder put back from a copy made before linking** loses the sign-ins that linking put away on that Mac.
   That costs nothing while the Main Mac's sign-in for the account works. If that one stopped working while the other
   Mac was off, the account asks for a new sign-in.
@@ -794,7 +797,8 @@ plan.
   once the old one is known to have ended.
 - **A new sign-in that comes from another Mac for the Codex account a Mac is on, after the one there had ended**: a
   Codex that is still running on that Mac keeps the old one, and AccountDeck gives Codex the new one by itself as soon
-  as the last Codex there is closed.
+  as the last Codex there is closed, but not if you stop linking before then: switch Codex to another account and
+  back, or choose **Sign In Again** for it. Nothing is lost.
 - **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
   Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
   linking again finds it.
