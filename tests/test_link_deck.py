@@ -1907,7 +1907,7 @@ class ClaimTests(RigTestCase):
 
     def test_a_claim_that_put_nothing_away_has_a_notice_of_its_own(self):
         """§0A A38 points 1 and 4: the moves write `info.claimed` for every claim, also where this Mac had no sign-in of
-        its own to put away. The moves say which claims put one away (`back_from`, here P3's `_back_from`); the others
+        its own to put away. The moves say which claims put one away (`back_from`); the others
         have a notice of their own, `away` false, with its own Needs-you item and alert: "Main has no record of
         lending it to Laptop." Where the moves can't say, every claim keeps the put-away words, as before. The moves
         don't write such a claim yet (P3's part of A38), so it is written here. Then the Main Mac restarts, while the
@@ -1920,14 +1920,12 @@ class ClaimTests(RigTestCase):
         main.link.store.note_peer(laptop.id, claimed={**claimed, protocol.account_ref(*spare.account): None})
         main.restart()
         main.engine.update_settings({"quiet_hours": None})     # a start forgets that they are off (engine.py, 2.2.0 on)
-        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label, spare_label]})])
         unlent = "Main has no record of lending it to Laptop. If Laptop shouldn’t have it, remove Laptop in Settings › Macs."
-        with mock.patch.object(main.link.moves, "back_from", main.link.moves._back_from, create=True):
-            main.engine.bump()
-            self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label]}),
-                                                  ("claimed", {"mac": "Laptop", "labels": [spare_label], "away": False})])
-            rig.live(alerts.HOLD + 30)
-            state = main.engine.snapshot()
+        main.engine.bump()
+        self.assertEqual(self.notices(main), [("claimed", {"mac": "Laptop", "labels": [work_label]}),
+                                              ("claimed", {"mac": "Laptop", "labels": [spare_label], "away": False})])
+        rig.live(alerts.HOLD + 30)
+        state = main.engine.snapshot()
         texts = [one["text"] for one in state["link"]["notice"] if one["kind"] == "claimed"]
         self.assertEqual(texts[1], f"Laptop says it has {spare_label}. {unlent}")
         ref = protocol.short_ref("mac", laptop.id)

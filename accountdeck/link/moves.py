@@ -96,6 +96,10 @@ NOT_ELSEWHERE = "No other Mac has a working sign-in of this account right now."
 FAILED = "This sign-in could not be moved, so it stays where it was."
 WAY = "Cancelled: your terminals get another account now."
 CLAIM = "{mac} says it has {label}. This Mac put its own sign-in for it away."      # the history line (§4.9)
+CLAIM_UNLENT = "{mac} says it has {label}. This Mac has no record of lending it."   # nothing put away (§0A A38 point 4)
+# A goodbye that names two or more accounts of one app `kept` that no give explains: none of them is believed (A41 point 1).
+NOT_BELIEVED = "{mac} said as it left that it has {labels} ({app}). This Mac has no record of lending them, so nothing " \
+               "was put away."
 NEWER_BACK = "{label} came back from {mac}. It is newer than the sign-in here, which was put away."     # §4.9, §6.4
 # What became of a delivery from another Mac: one line each in the Main Mac's history (§0A A34 point 5). A new account
 # has its own ("{mac} added {e-mail}.", LinkService.added).
@@ -2388,8 +2392,10 @@ class Moves:
 
     def _holding(self, peer, one):
         """One holding of Linked Mac `peer` (status `held`). Above the account's row: that Mac is the holder, and a usable
-        copy here is put away; without a lend to that Mac at exactly that epoch on record here, that is only a claim,
-        and what is put away is kept (§0A A10). At the row's epoch or a lower one it counts only where this Mac's books
+        copy here is put away; without a lend to that Mac at exactly that epoch on record here, that is only a claim:
+        told wherever it is met, and what is put away is kept (§0A A10, A38 point 1). A claim never takes the account
+        from another Mac that the row names: that Mac keeps it, and the claim is only told (§0A A38 point 2; also
+        where this Mac named that Mac itself, as its sign-in may be the only one that works). At the row's epoch or a lower one it counts only where this Mac's books
         explain it (`_explained`); else it is passed over, with a log line, and epoch 0 never counts (§0A A34 point 3).
         Explained, at the same epoch as another holder's: nobody can tell which copy is the newer one, so the row says
         `conflict`, at next_epoch(), and this Mac's own copy is put away. Otherwise, where the row names nobody, or this
@@ -2408,7 +2414,11 @@ class Moves:
             return
         works, mine = one["health"] == "ok", holder == me and self._works(row)
         if epoch > link["epoch"]:
-            self._now_there(peer, row, epoch, status="lent", claim=not self._lent_to(peer, provider, identity, epoch))
+            claim = not self._lent_to(peer, provider, identity, epoch)
+            if claim and holder not in (None, me, peer):
+                self._claim_told(peer, row, epoch)      # that Mac keeps the account (§0A A38 point 2)
+            else:
+                self._now_there(peer, row, epoch, status="lent", claim=claim)
         elif not self._explained(peer, provider, identity, epoch):
             self._passed_over(peer, provider, identity, epoch)
         elif epoch == link["epoch"] and holder not in (None, peer) and (holder != me or mine) and works:
@@ -2504,7 +2514,9 @@ class Moves:
     def _now_there(self, holder, row, epoch, *, status, claim=False):
         """The Main Mac writes who has the account now. Its own usable copy is put away first, in the same retire (T3,
         T4): else the next `/login` here would be saved as this Mac's own, and two Macs would have the account. A claim
-        is told only when something was put away for it. A Mac named the holder is noted as such (`_named_holder`)."""
+        is told in the same step, wherever it is met (§0A A38 point 1): by `_retired` where this Mac's own sign-in was
+        put away for it, else here, where nothing of this Mac's own was. A Mac named the holder is noted as such
+        (`_named_holder`)."""
         provider, identity = row["provider"], row["identity"]
         if not is_frozen(row):
             if holder is not None:
@@ -2512,13 +2524,51 @@ class Moves:
             self._retire(provider, identity, lambda _answer: None, epoch=epoch, checks=False, receiver=holder,
                          status=status, claim=claim and holder is not None)
             return
+        new = False
         with self._step():
             if holder is not None:
                 self._named_holder(holder, provider, identity, epoch)
+                if claim:
+                    fields, new = self._claim_note(holder, provider, identity, epoch)
+                    if fields:
+                        self.store.note_peer(holder, **fields)
             self.store.set_account(provider, identity, main_id=row["id"], holder=holder, status=status, epoch=epoch,
                                    **NEW_HOLDING)
         diagnostics.log("link.holder", provider=provider, acct=diagnostics.account_ref(row["id"]), status=status)
+        if new:
+            self._claim_line(holder, row)
         self._changed()
+
+    def _claim_told(self, peer, row, epoch):
+        """§0A A38 point 2: a claim of Mac `peer` that changes nothing here, as another Mac that the row names has the
+        account, is told all the same (point 1). It ends as any claim does."""
+        provider, identity = row["provider"], row["identity"]
+        with self.store.transaction():
+            fields, new = self._claim_note(peer, provider, identity, epoch)
+            if fields:
+                self.store.note_peer(peer, **fields)
+        if new:
+            self._claim_line(peer, row)
+            self._changed()
+
+    def _claim_note(self, peer, provider, identity, epoch):
+        """(`note_peer`'s arguments, whether the claim is new) for a claim of Mac `peer` at `epoch` (§0A A38 point 1).
+        `info.claimed` has it standing (None) until it ends (that Mac no longer names the account, Remove This Mac,
+        Dismiss), and `info.told` the highest epoch told for it, so that a claim is told once and not at each ctl,
+        also after it ended: only one at a higher epoch is new."""
+        ref, info = protocol.account_ref(provider, identity), self.store.peer(peer)["info"]
+        claimed, told = info.get("claimed") or {}, info.get("told") or {}
+        last = told.get(ref) if _number(told.get(ref)) else 0
+        higher = {"told": {**told, ref: epoch}} if epoch > last else {}
+        if ref in claimed and claimed[ref] is None or not higher:
+            return higher, False
+        return {"claimed": {**claimed, ref: None}, **higher}, True
+
+    def _claim_line(self, peer, row):
+        """The history line of a claim that put nothing of this Mac's own away (§0A A38 point 4), in that Mac's count
+        of lines an hour (A34 point 2)."""
+        diagnostics.log("link.claim", mac=protocol.short_ref("mac", peer), provider=row["provider"], away=False)
+        self.service._line(peer, CLAIM_UNLENT.format(mac=self._name(peer), label=row["label"]))
 
     def on_recall(self, recall):
         """A Linked Mac: what the Main Mac asks for now (§6.7). Its own rows copy it, so the wish outlives a restart; one
@@ -3790,6 +3840,7 @@ class Moves:
                 self._try(self._close, move, "took" if took else "declined", None if took else "not_linked")
         if self.store.moves(open_only=True, peer=mac):
             return                              # the next pass goes on
+        kept = self._believed(mac, kept)
         self._kept_there(mac, kept)
         with self.store.transaction():
             self.store.remove_peer(mac)
@@ -3809,17 +3860,60 @@ class Moves:
         ended = {ref: now for ref, gone in claimed.items() if gone is None and ref not in keep}
         return {"claimed": {**claimed, **ended}} if ended else {}
 
+    def _believed(self, mac, kept):
+        """§0A A41 point 1 (C3): of a goodbye's `kept`, those that no give on record explains (`_given`) are believed only
+        where such a one is the only one of its app in the note, counting only accounts this Mac has a row of: a Linked
+        Mac borrows one of each app at a time. Two or more of one app: none of that app's is, each is passed over, with a
+        line in the log and one in the history for them all, and as the note no longer names them `kept`, an account
+        that Mac held only by a claim becomes nobody's (`_kept_there`) and the claim ends (`_claims_end`), as M2 ends
+        it. Answers `kept` without them."""
+        loose = {}
+        for who, one in kept.items():
+            row = self.rows.find(*who)
+            if row is not None and not self._given(mac, *who, one["epoch"]):
+                loose.setdefault(who[0], []).append((who, one, row))
+        dropped = set()
+        for provider, found in loose.items():
+            if len(found) < 2:
+                continue
+            for who, one, _row in found:
+                dropped.add(who)
+                self._passed_over(mac, *who, one["epoch"])
+            labels = [row["label"] for _who, _one, row in found]
+            text = NOT_BELIEVED.format(mac=self._name(mac), app=APPS[provider], labels=" and ".join(
+                filter(None, (", ".join(labels[:-1]), labels[-1]))))
+            try:
+                self.service._line(mac, text)
+            except Exception as exc:            # noqa: BLE001 - a history line never stops the goodbye
+                diagnostics.log("link.history_failed", error=type(exc).__name__)
+        return {who: one for who, one in kept.items() if who not in dropped}
+
+    def _given(self, mac, provider, identity, epoch):
+        """A give on record explains that Mac `mac` holds the account at `epoch`, for `_believed` only (§0A A41 point 1):
+        a lend to it at exactly that epoch, the ledger's out mark where it names a move, or its own `adopted` row. Never
+        a mark without a move, `info.named` or a link row a claim wrote: a claim this Mac believed leaves all three, so
+        `_explained`'s test would let a goodbye after fresh claims through."""
+        if self._lent_to(mac, provider, identity, epoch):
+            return True
+        ledger = self.service.keyring.load_ledger()
+        mark = ledger and ledger.out.get(protocol.account_ref(provider, identity))
+        if mark and (mark.to, mark.epoch) == (mac, epoch) and mark.move is not None:
+            return True
+        link = self.store.account(provider, identity)
+        return link is not None and (link["holder"], link["epoch"], link["status"]) == (mac, epoch, "adopted")
+
     def _kept_there(self, mac, kept):
         """Step 4 of the goodbye (§6.8): each account that Mac names `kept` is `kept` there ("Kept by MacBook Pro after it
         was unlinked"), at the note's epoch, where this Mac's books explain it (`_explained`, §0A A34 point 3); each
         other one it held is nobody's (`signin`), and a row that only showed one of its own goes (`_unshown`). One that
-        no give explains is a holding like any other: at the account's epoch or a lower one, or where another Mac holds
-        the account, it is passed over; above it, it is a claim (told, what is put away is kept, `info.claimed`, which
-        the removed peer keeps). Explained, where this Mac has a usable sign-in of it itself, it was put back whole and
+        no give explains is a holding like any other: at the account's epoch or a lower one it is passed over; above it,
+        it is a claim (told, what is put away is kept, `info.claimed`, which the removed peer keeps), which changes
+        nothing where another Mac holds the account (§0A A38 point 2). Explained, where this Mac has a usable sign-in of it itself, it was put back whole and
         has forgotten the lend, and the epoch counts as for any holding (§6.11, §0A A14): not above its row's, nothing
         changes; above it, a Codex one of its own is put away first (T3, T4), as it can be the very same one, and a
         Claude Code one stays with its row, as a real lend has used it up (Seal, `prove`). An account with an open move
-        is left alone, as is one that another Mac holds at the note's epoch or a higher one."""
+        is left alone, as is one that another Mac holds at the note's epoch or a higher one. `kept` is what `_believed`
+        left of the note's (§0A A41 point 1)."""
         me = self.store.meta("mac")
         for link in self.store.accounts():
             who = link["provider"], link["identity"]
@@ -3837,9 +3931,10 @@ class Moves:
                 continue
             known = link["epoch"] if link else 0
             if not self._explained(mac, *who, epoch):
-                if epoch <= known or link is not None and (link["holder"] not in (None, me, mac) or (
-                        link["status"] == "conflict")):
+                if epoch <= known or link is not None and link["status"] == "conflict":
                     self._passed_over(mac, *who, epoch)
+                elif link is not None and link["holder"] not in (None, me, mac):
+                    self._claim_told(mac, row, epoch)       # that Mac keeps the account (§0A A38 point 2)
                 else:
                     self._now_there(mac, row, epoch, status="kept", claim=True)
                 continue
@@ -3881,7 +3976,7 @@ class Moves:
         is {"account": its row here, "label", "provider"}."""
         self._removable(mac)
         now = self.engine.clock()
-        back = {who for who, _name, _one in self._back_from(mac) if who[0] == CLAUDE}
+        back = {who for who, _name, _one in self.back_from(mac) if who[0] == CLAUDE}
         held = {(link["provider"], link["identity"]) for link in self.store.accounts() if link["holder"] == mac}
         lately = {}
         for move in self.store.moves(peer=mac):
@@ -4000,10 +4095,11 @@ class Moves:
         self._heard.pop(mac, None)
         self._held_there.pop(mac, None)
 
-    def _back_from(self, mac):
+    def back_from(self, mac):
         """[(account, move id, record)]: each `link-retired` that this Mac put away on Mac `mac`'s word alone (its `retire`
         names that Mac as receiver) while the account's link row still has that move's epoch and nobody else holds it,
-        and no leftover `link-out` holds it (§6.9 M2, §0A A26 point 1)."""
+        and no leftover `link-out` holds it (§6.9 M2, §0A A26 point 1). `account` is (provider, identity). The
+        service's notice `claimed` asks it which standing claims have something put away (§0A A38 point 4)."""
         found = []
         for who, kept in self._put_aways().items():
             link, row = self.store.account(*who), self.rows.find(*who)
@@ -4020,7 +4116,7 @@ class Moves:
         comes back, as T7 brings one (§6.14): the record first, then `held` here at next_epoch(). A Codex one is deleted
         instead: nothing renews a Codex sign-in on its way, so if the claim was true that Mac goes on using the very
         same one, and two Macs would have it. The account then asks for a sign-in (§0A A12)."""
-        for (provider, _identity), name, one in self._back_from(mac):
+        for (provider, _identity), name, one in self.back_from(mac):
             if provider == CODEX:
                 self.vault.remove(RETIRED + name)
                 diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))

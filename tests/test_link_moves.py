@@ -2344,6 +2344,72 @@ class UnexplainedHoldingTests(EpochTestCase):
         self.assertEqual([self.link_of(main, work)[part] for part in ("holder", "status", "epoch")],
                          [laptop.id, "lent", epoch])
 
+    @staticmethod
+    def told(main, claimer):
+        """(`info.claimed` of the Mac whose id is `claimer`, the lines that say this Mac has no record of lending, the
+        notices' kinds)."""
+        lines = [event["message"] for event in main.engine.store.events(100)
+                 if event["message"].endswith("This Mac has no record of lending it.")]
+        return (main.link.store.peer(claimer)["info"].get("claimed"), lines,
+                [notice["kind"] for notice in main.engine.snapshot()["link"].get("notice") or []])
+
+    def test_a_claim_of_an_account_another_mac_borrowed(self):
+        """§0A A38 points 1 and 2 (REVIEW-SECURITY-3 W2, its `x_claim_frozen.py`): the Laptop borrowed Work, and
+        Hostile's notes say that it holds Work one epoch above, in each ctl, or in its last word (`kept`). Before, the
+        Main Mac's row named Hostile untold, and the Laptop took its own copy out of use: its Codex one deleted, with no
+        working copy of Work left anywhere. Now the row stays the Laptop's, which goes on using Work, and the claim is
+        told once: `info.claimed`, one line, the notice."""
+        for provider, case in ((provider, case) for provider in ("claude_cli", "codex") for case in ("ctl", "goodbye")):
+            with self.subTest(provider=provider, case=case):
+                rig, main, laptop, hostile, work = self.three(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                link, ref = self.link_of(main, work, provider), protocol.account_ref(provider, work.identity)
+                claim = self.says(provider, work.identity, link["epoch"] + 1, "held" if case == "ctl" else "kept")
+                hostile_id = hostile.id                 # None once it has left
+                real = hostile.link.moves.holdings
+                with mock.patch.object(hostile.link.moves, "holdings", lambda: [*real(), claim]):
+                    if case == "goodbye":
+                        GoodbyeTests.says_goodbye(hostile)
+                    for _ in range(3):
+                        self.settle(rig, hostile, main, laptop)
+                after = self.link_of(main, work, provider)
+                self.assertEqual((after["holder"], after["status"], after["epoch"]), (laptop.id, "lent", link["epoch"]))
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider), laptop.link.moves._ids("link-retired-"),
+                                  main.link.moves._ids("link-retired-")), (["Laptop"], work.identity, [], []))
+                label = main.account(work, provider)["label"]
+                claimed, lines, notices = self.told(main, hostile_id)
+                self.assertEqual((claimed, lines, "claimed" in notices), (
+                    {ref: None}, [f"Hostile says it has {label}. This Mac has no record of lending it."], True))
+                self.assertEqual((main.link.store.peer(hostile_id)["removed"] is not None, main.link.moves.back_from(
+                    hostile_id)), (case == "goodbye", []))
+                rig.nothing_lost()
+
+    def test_a_claim_of_an_account_nobody_holds(self):
+        """§0A A38 point 1, with two Macs: the Laptop borrowed Work, then its notes named it no more for a while, so
+        the Main Mac's frozen row names nobody; then they say that it holds Work one epoch above, with no lend to it on
+        record. That is believed, as before; before, nobody was told. Now the claim is told once, nothing put away."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                with mock.patch.object(laptop.link.moves, "holdings", lambda: []):
+                    self.settle(rig, laptop, main)
+                link, ref = self.link_of(main, work, provider), protocol.account_ref(provider, work.identity)
+                self.assertEqual((link["holder"], link["status"]), (None, "signin"))
+                claim = self.says(provider, work.identity, link["epoch"] + 1)
+                with mock.patch.object(laptop.link.moves, "holdings", lambda: [claim]):
+                    for _ in range(3):
+                        self.settle(rig, laptop, main)
+                after = self.link_of(main, work, provider)
+                self.assertEqual((after["holder"], after["status"], after["epoch"]), (laptop.id, "lent", link["epoch"] + 1))
+                label = main.account(work, provider)["label"]
+                claimed, lines, notices = self.told(main, laptop.id)
+                self.assertEqual((claimed, lines, "claimed" in notices), (
+                    {ref: None}, [f"Laptop says it has {label}. This Mac has no record of lending it."], True))
+                self.assertEqual((main.link.moves.back_from(laptop.id), main.link.moves._ids("link-retired-")), ([], []))
+                rig.nothing_lost()
+
 
 class BringBackTests(EpochTestCase):
     """T7 of §6.14, on the Main Mac: put away is not final while nobody has a working sign-in of the account. Its newest
@@ -4011,6 +4077,112 @@ class DeclinedAgainTests(TwoMacsTestCase):
                     rig.nothing_lost()
 
 
+class LyingGoodbyeTests(EpochTestCase):
+    """§0A A41 point 1 (REVIEW-END-SECURITY E1, its walks walk_c3.py and walk_rules.py): a goodbye may claim one account
+    of each app, not all of them. A Mac in the wrong hands says as it leaves that it keeps accounts it never borrowed."""
+
+    says = staticmethod(UnexplainedHoldingTests.says)
+
+    def four(self):
+        """Main has Claude Code Home (live) and Work, Codex Home (live) and Work; the Laptop is linked and holds none."""
+        rig = self.rig(moves=Moves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        signs = {(provider, who): main.add(provider, email, live=who == "home")
+                 for provider in ("claude_cli", "codex") for who, email in (("home", HOME), ("work", WORK))}
+        rig.link(main, laptop)
+        for mac in (main, laptop):
+            mac.tick()
+        rig.run()
+        return rig, main, laptop, signs
+
+    def goodbye(self, rig, main, laptop, names, epoch):
+        """The Laptop's last word names `names` (provider, sign-in) `kept` at `epoch`; then the Main Mac's passes."""
+        holdings = [self.says(provider, one.identity, epoch, status="kept") for provider, one in names]
+        with mock.patch.object(laptop.link.moves, "holdings", return_value=holdings):
+            GoodbyeTests.says_goodbye(laptop)
+            rig.run()
+            self.settle(rig, main)
+
+    @staticmethod
+    def lines(main):
+        return [event["message"] for event in main.engine.store.events(20) if event["message"].startswith("Laptop")]
+
+    def test_a_goodbye_that_names_every_account_changes_nothing(self):
+        """Two or more of one app that no give explains: none of that app's is believed. Each is passed over, and one
+        line for each app says so."""
+        rig, main, laptop, signs = self.four()
+        laptop_id = laptop.id
+        self.goodbye(rig, main, laptop, [(provider, one) for (provider, _who), one in signs.items()], 9)
+        self.assertEqual({key: rig.where(one)["on"] for key, one in signs.items()}, dict.fromkeys(signs, ["Main"]))
+        self.assertEqual((main.link.moves._ids("link-retired-"), main.link.store.peer(laptop_id)["info"].get("claimed")),
+                         ([], None))
+        self.assertEqual(sorted(self.lines(main)), [
+            f"Laptop said as it left that it has home and work ({app}). This Mac has no record of lending them, so "
+            "nothing was put away." for app in ("Claude Code", "Codex")])
+        self.assertEqual(sorted(main.asks()), [])
+        rig.nothing_lost()
+
+    def test_one_of_each_app_is_believed_and_told(self):
+        """The only one of its app in the note is a claim, as A36 has it: this Mac's own is put away and the claim is
+        told. What a thief can do: one Sign In Again for each app."""
+        rig, main, laptop, signs = self.four()
+        homes = [signs[provider, "home"] for provider in ("claude_cli", "codex")]
+        self.goodbye(rig, main, laptop, list(zip(("claude_cli", "codex"), homes)), 9)
+        self.assertEqual([[place.partition(":")[0] for place in rig.where(one)["put away"]] for one in homes],
+                         [["Main"], ["Main"]])
+        self.assertEqual([rig.where(signs[provider, "work"])["on"] for provider in ("claude_cli", "codex")],
+                         [["Main"], ["Main"]])
+        self.assertEqual(self.lines(main).count("Laptop says it has home. This Mac put its own sign-in for it away."), 2)
+        rig.nothing_lost(*homes)
+
+    def test_claims_then_a_goodbye_end_as_remove_this_mac_would(self):
+        """The attack in two steps: fresh claims of all four in an ordinary ctl, believed (§0A A38), then at once a
+        goodbye that names them `kept`. Not believed, so the claims end as M2 ends them: Claude Code's come back by T7,
+        Codex's ask for a sign-in."""
+        rig, main, laptop, signs = self.four()
+        main.link.moves.on_holdings(laptop.id, [self.says(provider, one.identity, 6)
+                                                for (provider, _who), one in signs.items()])
+        main.tick()
+        rig.run()
+        self.goodbye(rig, main, laptop, [(provider, one) for (provider, _who), one in signs.items()], 6)
+        rig.live(600)
+        self.settle(rig, main)
+        codex_ones = [signs["codex", who] for who in ("home", "work")]
+        self.assertEqual([rig.where(signs["claude_cli", who])["on"] for who in ("home", "work")], [["Main"], ["Main"]])
+        self.assertEqual(sorted(main.asks()), sorted(("codex", one.identity) for one in codex_ones))
+        self.assertEqual({self.link_of(main, one, provider)["status"] for (provider, _who), one in signs.items()},
+                         {"held", "signin"})
+        rig.nothing_lost(*codex_ones)
+
+    def test_an_honest_goodbye_after_the_main_mac_was_put_back_whole(self):
+        """The honest cases the rule must keep safe, both apps: the Main Mac was put back whole from before a lend, so
+        no give explains the Laptop's `kept`; its goodbye is the first word the Main Mac reads (H2), or a fresh ctl
+        comes first (H1). The only one of its app: believed, and the Laptop keeps Work."""
+        for provider in ("claude_cli", "codex"):
+            for first in ("goodbye", "ctl"):
+                with self.subTest(provider=provider, first=first):
+                    rig, main, laptop, work = self.two_macs(provider)
+                    saved = main.copy()
+                    rig.lend(work, laptop)
+                    rig.run()
+                    laptop.tick()
+                    main.stop()
+                    main.put_back(saved, "whole")
+                    if first == "ctl":
+                        main.start()
+                        self.settle(rig, main, laptop)
+                        GoodbyeTests.says_goodbye(laptop)
+                        self.settle(rig, main, laptop)
+                    else:
+                        GoodbyeTests.says_goodbye(laptop)
+                        main.start()
+                        rig.run()
+                        self.settle(rig, main)
+                    rig.live(2 * 3600, step=1800)
+                    rig.check()
+                    self.assertEqual(rig.where(work)["on"], ["Laptop"])
+
+
 class GoodbyeTests(EpochTestCase):
     """§6.8, the Main Mac after a Linked Mac's last word: it keeps that note's `holdings` and `answers` as
     `info.goodbye`, and then, on the move thread, takes the answers, finishes or declines each take from that Mac, closes
@@ -4218,7 +4390,7 @@ class GoodbyeTests(EpochTestCase):
         """§0A A34 point 3 for a goodbye: a Laptop in the wrong hands names in its last word what it likes. Above the
         row's epoch, the Main Mac's own usable sign-in (Codex or Claude Code) is a claim: put away and kept, told, and
         the notice stays with the removed Mac. A frozen row that another Mac holds below the named epoch stays that
-        Mac's."""
+        Mac's, and the claim is told all the same, with nothing put away for it (§0A A38)."""
         says = UnexplainedHoldingTests.says
         for provider in ("claude_cli", "codex"):
             with self.subTest(provider=provider, row="usable"):
@@ -4249,7 +4421,9 @@ class GoodbyeTests(EpochTestCase):
                 after = self.link_of(main, work, provider)
                 self.assertEqual((after["holder"], after["status"], after["epoch"]), (air.id, "lent", link["epoch"]))
                 self.assertGone(main, laptop)
-                self.assertNotIn("claimed", main.link.store.peer(laptop.id)["info"])
+                ref = protocol.account_ref(provider, work.identity)
+                self.assertEqual((main.link.store.peer(laptop.id)["info"]["claimed"], main.link.moves.back_from(
+                    laptop.id)), ({ref: None}, []))
                 self.assertEqual(rig.where(work)["on"], ["Air"])
                 rig.nothing_lost()
 
