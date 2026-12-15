@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from accountdeck import cli_accounts
+from accountdeck import cli_accounts, diagnostics
 from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
@@ -4276,3 +4276,242 @@ class GoodbyeTests(EpochTestCase):
             self.assertGone(main, laptop)
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].turn(), then, on="Main"), 3)
+
+
+class UnlinkTests(EpochTestCase):
+    """§6.8 U1 to U6, on the Linked Mac: Unlink gives back what no session uses, keeps the rest as this Mac's own, waits
+    for every move, brings back what lay put away where nothing works, says its last word and leaves the link."""
+
+    own = OfferBackTests.own
+    unanswered = ForgetTests.unanswered
+
+    @staticmethod
+    def unlink(rig, laptop, *, rounds=3, **options):
+        """Unlink on the Laptop, and a pass on each Mac after each round of notes."""
+        laptop.link.moves.unlink(**options)
+        for _ in range(rounds):
+            for mac in rig.macs:
+                mac.tick()
+            rig.run()
+
+    def assertLeft(self, main, laptop, laptop_id, why="unlinked"):
+        """The Laptop has no link any more, says why, has no one-time key left and no row of an account it doesn't have;
+        the Main Mac took its last word and marked it removed."""
+        store = laptop.link.store
+        self.assertEqual((store.role(), store.meta("left")["why"]), ("standalone", why))
+        self.assertEqual(laptop.link.moves._ids("link-otk-"), [])
+        self.assertEqual([row["email"] for row in laptop.engine.store.accounts() if is_frozen(row)], [])
+        if why == "unlinked":
+            self.assertIsNotNone(main.link.store.peer(laptop_id)["removed"])
+
+    def test_what_no_session_uses_goes_back(self):
+        """U2: Work goes back to the Main Mac; the rows the link froze on the Laptop go with the link (U6)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                laptop_id = laptop.id
+                self.unlink(rig, laptop)
+                self.assertEqual((rig.where(work)["on"], laptop.engine.store.accounts()), (["Main"], []))
+                self.assertEqual([(move["kind"], move["state"]) for move in main.tables().moves],
+                                 [("lend", "took"), ("return", "took")])
+                self.assertLeft(main, laptop, laptop_id)
+                self.assertEqual(self.link_of(main, work, provider)["holder"], main.id)
+                rig.nothing_lost()
+
+    def test_what_a_session_uses_stays_there(self):
+        """U2: a session on the Laptop may use Work's login, so Work stays there as that Mac's own; the Main Mac's last
+        look says `kept`."""
+        for provider, kind in (("claude_cli", "terminal"), ("codex", "codex")):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                laptop_id, epoch = laptop.id, self.link_of(main, work, provider)["epoch"]
+                laptop.session(kind)
+                self.unlink(rig, laptop)
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Laptop"], work.identity))
+                row = laptop.engine.store.find(provider, work.identity)
+                self.assertEqual((row["owner"], is_frozen(row)), ("v2", False))
+                link = self.link_of(main, work, provider)
+                self.assertEqual((link["holder"], link["status"], link["epoch"]), (laptop_id, "kept", epoch))
+                self.assertLeft(main, laptop, laptop_id)
+                rig.nothing_lost()
+
+    def test_a_lend_that_comes_meanwhile_is_declined(self):
+        """U1: from the first step on, a lend is declined `not_linked`, and its sign-in is back on the Main Mac."""
+        rig, main, laptop, work = self.two_macs()
+        laptop_id = laptop.id
+        rig.lend(work, laptop)
+        main.turn()
+        laptop.link.moves.unlink()
+        rig.run()
+        (move,) = main.tables().moves
+        self.assertEqual((move["state"], move["reason"], rig.where(work)["on"]), ("returned", "not_linked", ["Main"]))
+        self.unlink(rig, laptop)
+        self.assertLeft(main, laptop, laptop_id)
+        rig.nothing_lost()
+
+    def test_a_mac_the_main_mac_removed_keeps_what_it_holds(self):
+        """§6.9: `removed` in a fresh note. U2 gives nothing back, and `left` says why."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                laptop_id = laptop.id
+                laptop.link.moves.was_removed()
+                self.unlink(rig, laptop)
+                self.assertEqual((rig.where(work)["on"], laptop.live(provider)), (["Laptop"], work.identity))
+                self.assertLeft(main, laptop, laptop_id, why="removed")
+                self.assertEqual(laptop.link.store.meta("left")["main"], "Main")
+                rig.nothing_lost()
+
+    def test_unlink_anyway_forgets_a_give_nobody_answered(self):
+        """U3: the Main Mac is off, and the Laptop's return of Work waits for its answer. Unlink waits for it, after
+        UNLINK_WAIT too, until the owner chooses Unlink Anyway: the return is forgotten as Forget This Move forgets one,
+        with what it carried. The Main Mac, once on, reads only the last word: Work, which the Laptop held and doesn't
+        keep, asks for a sign-in there."""
+        rig, main, laptop, work = self.lent()
+        laptop_id = laptop.id
+        main.stop()
+        self.assertIn("move", rig.give_back(work))
+        self.unlink(rig, laptop)
+        rig.live(protocol.UNLINK_WAIT + 60)
+        self.assertEqual((laptop.link.store.role(), laptop.link.store.meta("status")), ("linked", "unlinking"))
+        rig.may_lose(work)
+        self.unlink(rig, laptop, anyway=True)
+        self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                         [("lend", "took"), ("return", "forgotten")])
+        self.assertEqual(laptop.link.store.role(), "standalone")
+        main.start()
+        rig.run()
+        main.tick()
+        rig.run()
+        self.assertIsNotNone(main.link.store.peer(laptop_id)["removed"])
+        self.assertIn(work.account, main.asks())
+        rig.nothing_lost(work)
+
+    def test_a_put_away_sign_in_comes_back_where_none_works(self):
+        """U4: the Laptop's own sign-in of Work lay put away, as the Main Mac had one that works. With the link it goes
+        back into its row: both Macs have a login of Work that works, each its own."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work, mine = self.own(provider)
+                laptop_id = laptop.id
+                self.assertEqual((len(laptop.link.moves._ids("link-retired-")), laptop.link.moves.coming_back()), (1, 1))
+                self.unlink(rig, laptop)
+                self.assertEqual((rig.where(work)["on"], rig.where(mine)["on"]), (["Main"], ["Laptop"]))
+                self.assertEqual(laptop.link.moves._ids("link-retired-"), [])
+                row = laptop.engine.store.find(provider, mine.identity)
+                self.assertEqual((row["owner"], is_frozen(row)), ("v2", False))
+                self.assertLeft(main, laptop, laptop_id)
+                rig.nothing_lost()
+
+    def test_a_sign_in_made_meanwhile_stays_here(self):
+        """U2: a sign-in made on the Laptop once Unlink began isn't sent to the Main Mac: it is the Laptop's own, and
+        its delivery `aborted` (§0A A10)."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, _work = self.two_macs(provider)
+                laptop_id = laptop.id
+                rig.partition(main, laptop)
+                laptop.link.moves.unlink()
+                lam = laptop.sign_in(LAMBDA, provider=provider)
+                laptop.tick()
+                laptop.engine.runner.wait(30)
+                self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                                 [("deliver", "aborted")])
+                rig.partition(main, laptop, on=False)
+                self.unlink(rig, laptop)
+                self.assertEqual((rig.where(lam)["on"], main.engine.store.find(provider, lam.identity)),
+                                 (["Laptop"], None))
+                self.assertEqual(laptop.engine.store.find(provider, lam.identity)["owner"], "v2")
+                self.assertLeft(main, laptop, laptop_id)
+                rig.nothing_lost()
+
+    def test_it_waits_while_a_leftover_is_there(self):
+        """U4 (§0A A29 point 2): a record of a move that the database doesn't know keeps Unlink at this step, with a log
+        line that names it, and nothing after it runs. Once it is gone, Unlink goes on."""
+        rig, main, laptop, work = self.lent()
+        laptop_id, name = laptop.id, "b" * 32
+        laptop.engine.vault.put("link-out-" + name, {"v": 1, "move": name}, generation=False)
+        logged = []
+        with mock.patch.object(diagnostics, "log", lambda event, **fields: logged.append((event, fields))):
+            self.unlink(rig, laptop)
+        self.assertEqual((laptop.link.store.role(), laptop.link.store.meta("status"), laptop.link.unlinked),
+                         ("linked", "unlinking", False))
+        self.assertEqual([fields["records"] for event, fields in logged if event == "link.leftovers_wait"],
+                         [["link-out-" + protocol.short_ref("mv", name)]])
+        self.assertEqual(rig.where(work)["on"], ["Main"])          # U2 and U3 are over
+        laptop.engine.vault.remove("link-out-" + name)
+        self.unlink(rig, laptop)
+        self.assertLeft(main, laptop, laptop_id)
+        rig.nothing_lost()
+
+    def test_a_delivery_that_waits_is_kept_before_a_join(self):
+        """Pairing._before_link (§6.11): the old link can't be used any more, and a new sign-in of Work waits on the
+        Laptop beside its return to the Main Mac (§0A A10). It is saved as the Laptop's own, and its delivery is
+        `aborted`; the return goes on."""
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                main.stop()
+                self.assertIn("move", rig.give_back(work))
+                again = laptop.sign_in(WORK, provider=provider)
+                laptop.tick()
+                laptop.engine.runner.wait(30)
+                self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                                 [("lend", "took"), ("return", "sent"), ("deliver", "freezing")])
+                laptop.link.moves.keep_deliveries()
+                self.assertEqual([(move["kind"], move["state"]) for move in laptop.tables().moves],
+                                 [("lend", "took"), ("return", "sent"), ("deliver", "aborted")])
+                row = laptop.engine.store.find(provider, work.identity)
+                self.assertEqual((rig.where(again)["on"], row["owner"], is_frozen(row)), (["Laptop"], "v2", False))
+                self.assertEqual(len(laptop.link.moves._ids("link-out-")), 1)
+                rig.nothing_lost()
+
+    def test_the_rows_a_link_froze_as_it_ends(self):
+        """`end_rows` (U6, X3, and Pairing._start_link when a new link replaces one whose keys were lost, §6.11): on
+        the Main Mac each row the link froze becomes `v2` without a record, so it asks for a sign-in; on a Linked Mac
+        each such row goes, and the one it holds stays. With `copied`, one that came with a copied Mac stays for its
+        owner to decide (ask 5 of reports/P3-copied.md)."""
+        rig, main, laptop, work = self.lent()
+        rig.give_back(work)
+        rig.run()
+        frozen = laptop.engine.store.find("claude_cli", work.identity)
+        self.assertTrue(is_frozen(frozen))
+        laptop.link.store.update_account(frozen["id"], flags={**(frozen["flags"] or {}), "copied": {"at": 1.0}})
+        with laptop.link.store.transaction():
+            laptop.link.moves.end_rows(copied=True)
+        self.assertIsNotNone(laptop.engine.store.find("claude_cli", work.identity))
+        laptop.link.store.update_account(frozen["id"], flags={})
+        with laptop.link.store.transaction():
+            laptop.link.moves.end_rows()
+        self.assertIsNone(laptop.engine.store.find("claude_cli", work.identity))
+        rig.lend(work, laptop)
+        rig.run()
+        self.assertTrue(is_frozen(main.engine.store.find("claude_cli", work.identity)))
+        with main.link.store.transaction():
+            main.link.moves.end_rows()
+        row = main.engine.store.find("claude_cli", work.identity)
+        self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists()), ("v2", False))
+
+    def test_unlink_cut_short_anywhere(self):
+        """The crash column of U1 to U6: the Laptop ends anywhere in Unlink and starts again; Unlink goes on from there
+        and ends, and Work is on one Mac."""
+        def make():
+            rig, _main, laptop, self.work = self.lent()
+            self.laptop_id = laptop.id
+            return rig
+
+        def act(rig):
+            self.unlink(rig, rig["Laptop"])
+
+        def then(rig, last):
+            main, laptop = rig["Main"], rig["Laptop"]
+            rig.live(protocol.UNLINK_WAIT + 60)         # a give that can't go now is waited for so long at most (U2)
+            self.assertEqual(laptop.link.store.role(), "standalone")
+            self.assertEqual([(mac.name, move["kind"], move["state"]) for mac in rig.macs
+                              for move in mac.tables().moves if move["closed"] is None], [])
+            self.assertIsNotNone(main.link.store.peer(self.laptop_id)["removed"])
+            # §6.13: what a renewal was told died with AccountDeck, or nobody can say whether it was asked.
+            asked = last in ("provider:ask", "provider:answer") or last.startswith("vault:cli-stash-")
+            self.assertEqual(len(rig.where(self.work)["on"]), 1 - (asked and rig.where(self.work)["lost"]))
+            rig.nothing_lost(*[self.work] * asked)
+        self.assertGreater(crash_everywhere(make, act, then, on="Laptop"), 8)

@@ -41,6 +41,7 @@ from ..switch_cli import CLISwitch, CLITransaction, _undoing
 from ..switching import context
 from . import crypto, protocol
 from .carrier import CarrierError
+from .keyring import came_along
 from .store import TYPED
 
 CLAUDE, CODEX = "claude_cli", "codex"
@@ -120,6 +121,7 @@ ELSEWHERE = "This account’s sign-in belongs to another computer, so it was not
 TYPED_HERE = "{label} was signed in by hand on this Mac, while {mac} is using it. AccountDeck asks for it back."   # §7.4
 WAITS_FOR_OWNER = "Accept {label} on {main} first."
 FORGET_NOT_YET = "Only the Mac that sent a move can forget it, once nobody has confirmed it for 24 hours."    # §6.9
+UNLINKING = "This Mac is unlinking from {main}."                # a give asked for after U5 (§6.8)
 # What a "declined" delivery leads to (§6.2): the same record again, with a new id, after `_rest`'s pause; one that a
 # restore marked `rebuilt` also after these three, as nothing would ever send it where it is put away (§0A A19 N61).
 # `taken` deletes it, `held_elsewhere` puts it away, and any other keeps it here as an account this Mac holds
@@ -131,6 +133,7 @@ NOBODYS = ("signin", "kept", "conflict")       # on the Main Mac: nobody holds t
 BROUGHT = "brought"                             # the mark of a row another Mac brought to the Main Mac (§3.1, §0A A23)
 DAY = 86400.0
 MEMBER_EVERY = 60.0                             # M4: a relay member that couldn't be deleted is tried again so often
+UNLINKED_SENT = 10.0                            # U5: Unlink waits this long at most for its last ctl to leave (§6.8)
 RENEWED_BY = 60.0                               # T5: a sign-in whose access token ends this much apart was renewed
 WRONG_KEPT = 32                                 # the sign-ins of another account that a Mac offered, remembered for each
 SHOWS = "shows"         # a frozen row of the Main Mac that only shows what that Mac holds as its own (§7.4)
@@ -334,6 +337,9 @@ class Moves:
         self._newer = set()                     # returns taken over a usable row here, for the history line (§6.4)
         self._by_hand = {}                      # {app: a login made by hand for a frozen row}, queued for `_adopt_live`
         self._member_tried = {}                 # M4: {Mac: when its relay member was last asked to go}
+        # Unlink in this run (§6.8): U2's {"since", "accounts"} still to go, None before it began; when U5 asked for
+        # the last word; and the leftovers that U4 last named in the log.
+        self._giving = self._unlinked_at = self._waits_told = None
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
@@ -1064,6 +1070,9 @@ class Moves:
         known, move = self.store.open_move(provider, identity), None
         if known is not None and (known["side"], known["state"]) == ("giver", "sent"):
             tell({"move": known["id"]})
+            return
+        if getattr(self.service, "unlinked", False):
+            tell({"refused": self._say(UNLINKING)})        # U5 has said this Mac's last word (§6.8)
             return
         if self.store.role() != "linked" or row is None or is_frozen(row) or link is None or link["holder"] != me:
             tell({"refused": NOT_HERE})
@@ -2533,6 +2542,7 @@ class Moves:
         # A copied Mac's database names the link it came with, in which it never speaks (§6.11): its pass is that of a
         # Mac without a link, `copied.tick` alone.
         linked = self.store.role() != "standalone" and not self.service.keyring.copied(self.store)
+        ending = linked and self.store.role() == "linked" and self._ending()
         if not self.started or self.engine.stopping.is_set():
             return
         if linked and not self._settled():
@@ -2559,7 +2569,10 @@ class Moves:
             elif (move["kind"], move["reason"], move["state"]) == ("retire", TYPED, "freezing"):
                 self._try(self._typed_leftover, move)
             elif move["state"] == "taking":
-                self._try(self._take, move)
+                if ending and not self.vault.path(IN + move["id"]).exists():
+                    self._try(self._decline, move, "not_linked")        # U3: one without its sign-in ends (§0A A10)
+                else:
+                    self._try(self._take, move)
         self._try(self._codex_by_hand)
         self._try(self._deliveries)
         for peer in self.store.peers(removed=True):
@@ -2575,11 +2588,14 @@ class Moves:
         else:
             self._try(self._adopt_rows)
             self._try(self._outdated)
-            self._try(self._offer_back)
-            self._try(self._swapped)
-            self._try(self._returns)
+            if not ending:                      # nothing new goes by itself once Unlink has begun: U2 decides
+                self._try(self._offer_back)
+                self._try(self._swapped)
+                self._try(self._returns)
             self._try(self._use)
             self._try(self._resume)
+            if ending:
+                self._try(self._unlinking)
         self._try(self._drop_keys)
 
     def _try(self, work, *args):
@@ -2798,6 +2814,8 @@ class Moves:
             return self._to_itself(move, out, row)
         if self._holds(row):                    # a "declined" brought the account back, or its move was undone
             return self._keep_delivery(move, out)
+        if self._ending() and not out.get("rebuilt"):
+            return self._own_delivery(move, out)       # U2: not sent any more (§6.8, §0A A10)
         self._send_delivery(move)
         return waits
 
@@ -3020,11 +3038,11 @@ class Moves:
         with self._step():
             self.store.set_move(move["id"], "returned", reason=reason)
 
-    def _adopt_delivery(self, move, out, reason):
+    def _adopt_delivery(self, move, out, reason, *, state="returned"):
         """A declined delivery that this Mac keeps as an account it holds (`adopted`, §6.2), as `adopt` keeps a login
         (§7.4): the record first, while the row is frozen (a new one is made so); then one transaction: owner "v2", the
-        link row `adopted` here at next_epoch(), the move `returned`. If this Mac holds the account by now, it goes in as
-        Sign In Again puts one."""
+        link row `adopted` here at next_epoch(), the move `returned`, or `state` ("aborted" for one never sent, U2). If
+        this Mac holds the account by now, it goes in as Sign In Again puts one. Returns the account's id."""
         provider, identity, name = move["provider"], move["identity"], move["id"]
         record, row = out["record"], self.rows.find(provider, identity)
         if self._holds(row):
@@ -3032,8 +3050,8 @@ class Moves:
                 key = self._sign_in_here(provider, record, later=True)
             self._saved_add(move, key, record)
             with self._step():
-                self.store.set_move(name, "returned", reason=reason)
-            return
+                self.store.set_move(name, state, reason=reason)
+            return key
         if row is None:
             says = codex.Codex.identity(record) if provider == CODEX else {**record, "org": record.get("organizationUuid")}
             key = self.rows.save_account(provider, identity, self._label(provider, record), owner="moved",
@@ -3048,9 +3066,24 @@ class Moves:
                 self.store.update_account(key, owner="v2", **fields)
                 self.store.set_account(provider, identity, main_id=move["main_id"], holder=move["giver"],
                                        status="adopted", epoch=epoch, **NEW_HOLDING)
-                self.store.set_move(name, "returned", reason=reason)
+                self.store.set_move(name, state, reason=reason)
             if digest is not None:
                 self.rows.record_generation(key, digest, source="enrollment", health=saved["health"])
+        return key
+
+    def _own_delivery(self, move, out):
+        """U2 (§6.8) and `keep_deliveries`: a new sign-in that waited to be sent to the Main Mac isn't sent any more. It
+        is saved here as this Mac's own (`adopted`), as a declined one is kept, and the delivery is `aborted` (§0A A10);
+        one that T6 made of a put-away sign-in takes that `link-retired` with it, right after its record (N58). The
+        caller has `_deliver_lock`. Answers as `deliver` does."""
+        provider = move["provider"]
+        key = self._adopt_delivery(move, out, None, state="aborted")
+        if out.get("retired") and _fingerprint(provider, self._record(key)) == _fingerprint(provider, out["record"]):
+            self.vault.remove(RETIRED + out["retired"])
+        self.vault.remove(OUT + move["id"])
+        diagnostics.log("link.delivery_kept", move=protocol.short_ref("mv", move["id"]), provider=provider)
+        self._changed()
+        return {"kept": key}
 
     def _unusable_there(self, move, label):
         """The Main Mac refused a sign-in made here: sign-ins of this app don't work there, and none goes by itself
@@ -3413,36 +3446,40 @@ class Moves:
                     self._bring(name, one, row["id"])
                     break
 
-    def _bring(self, name, one, key):
+    def _bring(self, name, one, key, status="held"):
         """Into a frozen row as M2 puts one back (§6.9): the record first, with its epoch, then one transaction (owner
-        "v2", held here at next_epoch()) and the ledger item. Into a usable one, whose sign-in is dead, as Sign In Again
-        saves it, so that the repair of a live login applies and the dead one goes, whichever ends later (§6.5). Its
-        `link-retired` goes last: after a crash the next pass finds it in the row."""
+        "v2", `status` here at next_epoch(): `held`, at Unlink `adopted`) and the ledger item. Into a usable one, whose
+        sign-in is dead, as Sign In Again saves it, so that the repair of a live login applies and the dead one goes,
+        whichever ends later (§6.5). Its `link-retired` goes last: after a crash the next pass finds it in the row.
+        True when it is back; False when the vault kept the one it had, so it stays put away; None when the row has
+        changed meanwhile, as a working sign-in is never replaced. On a Linked Mac the link row keeps its `main_id`."""
         provider, identity, me = one["provider"], one["identity"], self.store.meta("mac")
         record, epoch = one["record"], self.store.next_epoch()
+        ids = {"main_id": key} if self.store.role() == "main" else {}
         with self._account(key):
             row = self.rows.account(key)
             if row is None or not is_frozen(row) and not self.service.dead(protocol.account_ref(provider, identity)):
-                return                          # changed meanwhile: a working sign-in is never replaced
+                return None
             if is_frozen(row):
                 with self._record_lock(provider, key):
                     fields, digest, saved = self._fill(key, provider, record, epoch=epoch)
                     with self._step():
                         self.store.update_account(key, owner="v2", **fields)
-                        self.store.set_account(provider, identity, main_id=key, holder=me, status="held",
-                                               epoch=epoch, **NEW_HOLDING)
+                        self.store.set_account(provider, identity, holder=me, status=status, epoch=epoch, **ids,
+                                               **NEW_HOLDING)
                     if digest is not None:
                         self.rows.record_generation(key, digest, source="link", health=saved["health"])
             else:
                 self._sign_in_here(provider, record, epoch=epoch, back=True)
                 if _fingerprint(provider, self._record(key)) != _fingerprint(provider, record):
-                    raise _Wait(CHANGED)        # the vault kept the one it had: this one stays put away
+                    return False
                 with self._step():
-                    self.store.set_account(provider, identity, main_id=key, holder=me, status="held", epoch=epoch,
+                    self.store.set_account(provider, identity, holder=me, status=status, epoch=epoch, **ids,
                                            **NEW_HOLDING)
         self.vault.remove(RETIRED + name)
         diagnostics.log("link.brought_back", provider=provider, move=protocol.short_ref("mv", name))
         self._changed()
+        return True
 
     def turned_up(self, provider: str, record: dict, *, signed_in: bool = False, now: bool = False):
         """A login that turns up on a copied Mac after F3 and F4 (§6.11, §0A A12 point 1), judged by its fingerprint
@@ -3832,13 +3869,233 @@ class Moves:
 
     # ---- the end of a link ----
     def unlink(self, *, anyway: bool = False) -> None:
-        """Unlink on a Linked Mac, U1-U6 (§6.8), one step after another from `tick`. `anyway` is Unlink Anyway: a move
-        that nobody answers is forgotten instead of waited for."""
-        raise NotImplementedError("Moves.unlink: P3")
+        """Unlink on a Linked Mac, U1 (§6.8): link_meta.status `unlinking`, from which on R1 declines lends
+        (`not_linked`) and each pass does U2 to U6 (`_unlinking`). `anyway` is Unlink Anyway (U3): each give of this
+        Mac's that nobody answered for UNLINK_WAIT is forgotten as Forget This Move forgets one (§6.9)."""
+        if self.store.role() != "linked":
+            return
+        if self.store.meta("status") in (None, "active"):
+            self.store.set_meta(status="unlinking")
+            diagnostics.log("link.unlinking")
+            self._changed()
+        if anyway and self.queue.ask(lambda tell: tell(self._anyway() or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def _anyway(self):
+        """Unlink Anyway (U3): what this Mac sent and nobody answered for UNLINK_WAIT is forgotten (`_forget`, §6.9); a
+        delivery that a restore rebuilt and that can't be sent is put away as a declined one is (§6.2, `_keep_delivery`);
+        and U2 waits for no give any more."""
+        if self._giving is not None:
+            self._giving["accounts"].clear()
+        me, now = self.store.meta("mac"), self.engine.clock()
+        for move in self.store.moves(open_only=True):
+            if (move["side"], move["giver"]) != ("giver", me) or move["receiver"] == me:
+                continue
+            if move["state"] == "sent" and move["kind"] in protocol.MOVE_KINDS and (
+                    now - (move["updated"] or move["created"]) >= protocol.UNLINK_WAIT):
+                self._try(self._forget, move)
+            elif (move["kind"], move["state"]) == ("deliver", "freezing"):
+                out = self._record(OUT + move["id"])
+                if out is not None and out.get("rebuilt"):
+                    with self._deliver_lock(move["provider"]):
+                        self._try(self._keep_delivery, move, out)
 
     def was_removed(self) -> None:
-        """A fresh note of the Main Mac says `removed` (§6.9): this Mac keeps what it holds and leaves the link."""
-        raise NotImplementedError("Moves.was_removed: P3")
+        """A fresh note of the Main Mac says `removed` (§6.9): this Mac leaves the link as Unlink does, with `left` saying
+        why, and keeps what it holds: U2 gives nothing back. Its last word (U5) lets the Main Mac delete its relay
+        member (M4)."""
+        if self.store.role() != "linked" or self.store.meta("status") == "leaving" or (
+                self.store.meta("left") or {}).get("why") == "removed":
+            return
+        with self.store.transaction():
+            self.store.set_meta(status="unlinking", left={
+                "why": "removed", "main": self._name(self.store.meta("main")), "at": self.engine.clock()})
+        diagnostics.log("link.removed_here")
+        self._changed()
+
+    def _ending(self):
+        """This Mac leaves its link: Unlink began (U1), the Main Mac removed it (§6.9), or U6 was cut short."""
+        return self.store.meta("status") in ("unlinking", "leaving")
+
+    def _unlinking(self):
+        """U2 to U6 (§6.8), from each pass while this Mac leaves its link: each step goes as far as it can, and the next
+        pass, or a start, goes on from there. Only U2's wait and U5's word live in memory, and both begin again."""
+        if self.store.meta("status") == "leaving":
+            self._leave()
+            return
+        if not self._unlink_gives():
+            return
+        if self.store.moves(open_only=True):    # U3: every move closed, a take and a delivery that waits too
+            return
+        self._leftovers()                       # U4: the leftovers first, and nothing after them while one is left
+        if self._leftovers_left() or not self._all_back():
+            return
+        if self._say_unlinked():                # U5
+            self._leave()                       # U6
+
+    def _unlink_gives(self):
+        """U2: once in this run, each account held here that no session uses goes back (`unlink`, §6.4), if the Main Mac
+        was heard within REACHABLE_WITHIN; any other is kept, `v2`, this Mac's own from now on, as are its `adopted`
+        ones. Nothing goes back when the Main Mac has removed this Mac (§6.9). A give that waits for something that
+        passes (the Main Mac's first note since this start, a switch) is asked again at each pass, for UNLINK_WAIT at
+        most. True once U2 is over."""
+        me, main = self.store.meta("mac"), self.store.meta("main")
+        if self._giving is None:
+            self._giving = {"since": self._now(), "accounts": {
+                (link["provider"], link["identity"]) for link in self.store.accounts()
+                if (link["holder"], link["status"]) == (me, "held")}}
+        giving = self._giving
+        if (self.store.meta("left") or {}).get("why") == "removed" or not self.service.reachable(
+                within=protocol.REACHABLE_WITHIN) or self._now() - giving["since"] >= protocol.UNLINK_WAIT:
+            giving["accounts"].clear()
+        if not giving["accounts"] or not self.service.fresh(main):
+            return not giving["accounts"]
+        for provider, identity in sorted(giving["accounts"]):
+            link = self.store.account(provider, identity)
+            if link is None or (link["holder"], link["status"]) != (me, "held") or self._session(provider, identity):
+                giving["accounts"].discard((provider, identity))        # given already, gone, or kept: a session
+                continue
+            answer = {}
+            self._try(self._give_back, provider, identity, "unlink", answer.update)
+            if "move" in answer or "refused" in answer:
+                giving["accounts"].discard((provider, identity))
+        return not giving["accounts"]
+
+    def _session(self, provider, identity):
+        """A session may use the account's login here now (B2): Claude Code's while it is the live one, and any Codex,
+        as it reads its login only when it starts."""
+        if provider == CLAUDE and self.engine.active_identity.get(CLAUDE) != identity:
+            return False
+        return bool(self._in_use(provider))
+
+    def _leftovers_left(self):
+        """U4 and X3 (§0A A29 point 2): a `link-out` or `link-in` whose move is closed, or which the database doesn't
+        know. The step waits while one is there, and the log names the records whenever they change."""
+        left = sorted((prefix, name) for prefix in (OUT, IN) for name in self._ids(prefix)
+                      if (move := self.store.move(name)) is None or move["closed"] is not None)
+        if left and left != self._waits_told:
+            diagnostics.log("link.leftovers_wait", lvl="warning",
+                            records=[prefix + protocol.short_ref("mv", name) for prefix, name in left])
+        self._waits_told = left or None
+        return bool(left)
+
+    def _all_back(self):
+        """U4's put-back (§6.8): an account without a working sign-in here (its row frozen, or usable with a dead one,
+        which it goes over) gets the newest of its put-away sign-ins back, however old, as M2 brings one back: `adopted`.
+        Not one with the mark of a copied Mac, nor a Codex one that names another account (§0A A28 point 6). The others
+        go, and so do all of an account that has a working sign-in here. An account that only a refused look leaves
+        unsure (§0A A29 point 1), whose usable row has no record that can be read (it is being repaired, REVIEW-CODE-2
+        R2-6), or whose row is gone, keeps them where they lie. True once nothing is left to do."""
+        done = True
+        for (provider, identity), kept in self._put_aways().items():
+            row = self.rows.find(provider, identity)
+            if row is None or not is_frozen(row) and (self._refused(row) or self._record(row["id"]) is None):
+                continue
+            names = [name for name, _one in kept]
+            fits = [(name, one) for name, one in kept if not one.get("copied") and (
+                provider == CLAUDE or codex.identity_key(one.get("record")) == identity)]
+            if fits and (is_frozen(row) or not self._works(row)):
+                name, one = fits[0]
+                back = self._try(self._bring, name, one, row["id"], "adopted")
+                if back is None:                # failed, or the row changed meanwhile: the next pass looks again
+                    done = False
+                    continue
+                if back is False:               # the vault kept the one it has: all stay put away
+                    continue
+                names.remove(name)
+            for name in names:
+                self.vault.remove(RETIRED + name)
+                diagnostics.log("link.put_away_gone", provider=provider, move=protocol.short_ref("mv", name))
+        return done
+
+    def _say_unlinked(self):
+        """U5: this Mac's last word. From here on each ctl says `unlinked`, with `holdings` that name what this Mac keeps
+        as `kept` (the service builds it, §0A A11); Unlink waits at most UNLINKED_SENT for the carrier to take one.
+        True once one went, or that time is over."""
+        if not getattr(self.service, "unlinked", False):
+            self.service.unlinked = True
+            self._unlinked_at = self._now()
+            diagnostics.log("link.unlinked")
+            self._changed()
+            return False
+        if self._unlinked_at is None:
+            self._unlinked_at = self._now()
+        return not getattr(self.service, "unsent", False) or self._now() - self._unlinked_at >= UNLINKED_SENT
+
+    def _leave(self):
+        """U6 (§6.8): `status` `leaving`, with `left`, and in the same transaction the rows that the link froze and that
+        have no record go (`_end_rows`): those accounts live on the Main Mac. Then the carrier closes, the one-time keys
+        go, Keyring.forget rewrites the ledger item and takes the link's tables and secrets, and `left` is written again
+        (forget_link() takes it). The keys go first: once the tables are gone, no start comes back here. A start that
+        finds `leaving` comes here (`finish_leaving`), as each pass does."""
+        store = self.store
+        left = store.meta("left")
+        if not isinstance(left, dict) or left.get("why") not in ("removed", "unlinked"):
+            left = {"why": "unlinked", "main": self._name(store.meta("main")), "at": self.engine.clock()}
+        if store.role() != "standalone":
+            with store.transaction():
+                store.set_meta(status="leaving", left=left)
+                gone = self._end_rows()
+            for key in gone:
+                self.engine.scheduler.forget(key)
+            self.service.connect(None)          # no note of this link leaves any more, and no new key
+            for name in self._ids(OTK):
+                self.vault.remove(OTK + name)
+            self.service.keyring.forget(store)
+            store.set_meta(left=left)
+        self._ended_here()
+        self.service.connect(None)              # the service takes the role the database has now
+        diagnostics.log("link.left", why=left["why"])
+        self.engine.bump()
+
+    def _ended_here(self):
+        """What this run knew of the link that has ended here: nothing of it is asked again."""
+        with self._key_lock:
+            self._key = None
+        for known in (self._listed, self._offers, self._since, self._heard, self._unwritten, self._held_there,
+                      self._to_use, self._again, self._idle, self._member_tried):
+            known.clear()
+        self._went_idle.clear()
+        self._newer.clear()
+        self._accounts = {}
+        self._giving = self._unlinked_at = self._waits_told = None
+        self.service.unlinked = False
+        self.started = self.store.role() == "standalone"
+
+    def keep_deliveries(self) -> None:
+        """Before a join on a Mac whose old link can't be used any more (Pairing._before_link): each new sign-in that
+        waited to go to the old Main Mac is saved here as this Mac's own, as U2 saves one (`_own_delivery`); one that
+        a restore rebuilt, or of an account this Mac holds, as `_keep_delivery` keeps one."""
+        if self.queue.ask(lambda tell: tell(self._keep_deliveries() or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def _keep_deliveries(self):
+        for move in self.store.moves(open_only=True):
+            if (move["kind"], move["side"], move["state"]) != ("deliver", "giver", "freezing"):
+                continue
+            out = self._record(OUT + move["id"])
+            if out is None:
+                continue
+            with self._deliver_lock(move["provider"]):
+                if out.get("rebuilt") or self._holds(self.rows.find(move["provider"], move["identity"])):
+                    self._keep_delivery(move, out)
+                else:
+                    self._own_delivery(move, out)
+
+    def coming_back(self) -> int:
+        """`link.setup.put_away` (a Linked Mac): of the accounts that have a sign-in put away here, how many U4 would
+        bring one back to as things are now: frozen here, borrowed (U2 gives it back), or dead here (§6.8)."""
+        me, count = self.store.meta("mac"), 0
+        for (provider, identity), kept in self._put_aways().items():
+            row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+            if row is None or not is_frozen(row) and self._refused(row):
+                continue
+            borrowed = link is not None and (link["holder"], link["status"]) == (me, "held")
+            if (is_frozen(row) or borrowed or not self._works(row)) and any(
+                    not one.get("copied") and (provider == CLAUDE or codex.identity_key(one.get("record")) == identity)
+                    for _name, one in kept):
+                count += 1
+        return count
 
     def finish_leaving(self) -> None:
         """What is left to do when a start finds link_meta.status "leaving": U6 on a Linked Mac, X2-X4 on the Main
@@ -3850,12 +4107,32 @@ class Moves:
             copied.finish_use(self)
             self.started = self.store.role() == "standalone"
             return
-        raise NotImplementedError("Moves.finish_leaving: P3")
+        if self.store.role() == "linked":
+            self.started = True                 # should it fail now, each pass tries again (`_unlinking`)
+            self._try(self._leave)
+            return
+        raise NotImplementedError("Moves.finish_leaving: P3, Stop Linking")
 
     def end_rows(self, *, copied: bool = False) -> None:
         """The account rows as the end of this link leaves them: on the Main Mac each row the link froze becomes "v2"
         without a record (X3); on a Linked Mac each frozen row with a link row and no record goes (U6,
         LinkStore.remove_account). Joins the caller's transaction and needs the link's tables as they were:
         Pairing._start_link calls it just before LinkStore.forget_link(), when a new link replaces one whose keys were
-        lost (§6.11). It must do no I/O but the database's."""
-        raise NotImplementedError("Moves.end_rows: P3")
+        lost (§6.11). It must do no I/O but the database's: whether a record is there it only looks up.
+        With `copied` (a copied Mac's link, ask 5 of reports/P3-copied.md) always U6's rows, and never one that came
+        with the copy (`flags.copied`): Use Them Here or the join decides those."""
+        self._end_rows(copied=copied)
+
+    def _end_rows(self, *, copied=False):
+        """`end_rows`: answers the ids of the rows that went."""
+        gone = []
+        for link in self.store.accounts():
+            row = self.rows.find(link["provider"], link["identity"])
+            if row is None or row["owner"] != "moved":
+                continue
+            if self.store.role() == "main" and not copied:
+                self.store.update_account(row["id"], owner="v2")       # X3: it asks for a sign-in
+            elif not came_along(row) and not self.vault.path(row["id"]).exists():
+                self.store.remove_account(row["id"])
+                gone.append(row["id"])
+        return gone
