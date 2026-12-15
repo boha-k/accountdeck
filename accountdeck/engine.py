@@ -888,7 +888,9 @@ class Engine:
                 self.store.event("usage", "AccountDeck can read Claude's limits again")
                 self.bump()
             self._previous_state, self._alerts_rev = state, state["rev"]
-            if self.prefs.get("alerts_enabled") and new:
+            if not self.prefs.get("alerts_enabled"):    # a Linked Mac can turn them off too: what it did is still told
+                new = [item for item in new if alerts.about_another_mac(item)]
+            if new:
                 for item in new:
                     # Stamped now, not at the tick's start: a notification merges what waits under the newest
                     # alert's text, and auto-switch's own alert of this tick says less than these.
