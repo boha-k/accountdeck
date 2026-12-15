@@ -16,6 +16,8 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   - The Macs pass notes through a relay that you deploy on your own Cloudflare account (`relay/`,
     [relay/README.md](relay/README.md)) or through a shared folder. Each note is encrypted and signed on the Mac
     that writes it, so the relay can neither read nor change one.
+  - The relay refuses made-up tokens sooner, and its README says how to name it and which Cloudflare account to put
+    it on; the app trusts a relay's answers and a shared folder's files less.
   - Linking a Mac takes an invite that works once for 15 minutes, a code of 8 characters that the new Mac shows
     and you type on the Main Mac, and your review of what linking does with the new Mac's own sign-ins. Nothing
     changes there before you confirm.
@@ -30,8 +32,9 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   - A Mac set up from another one (Migration Assistant, a cloned disk, a new logic board) says "This
     AccountDeck was copied from …", keeps the sign-ins that came along off, and offers **Use Them Here…** or
     **Link to a Main Mac…**. A data folder put back from a copy is put right when AccountDeck starts.
-  - Each notification shows once, on the Mac you used last. What another Mac did that needs your eye is told at
-    the Main Mac and can't be put away from another Mac.
+  - Each notification shows once, on the Mac you used last. The five alerts about what another Mac did or holds
+    are told at the Main Mac too and can't be put away from another Mac. What a Linked Mac changes leaves a line
+    with its name in the Main Mac's history, at most 60 an hour.
   - `run.py --link-setup`, `--link-invite`, `--link-join`, `--link-confirm`, `--link-merge`, `--link-accept`,
     `--link-remove`, `--link-unlink`, `--link-stop` and `--link-status`, for a Mac you reach over SSH. They act
     through the running service and read every secret from the terminal, never from the command line.

@@ -368,7 +368,7 @@ Mac, MacBook Pro for a Linked Mac and Work for an account. The health report on 
 | MacBook Pro says it has Work | That Mac says it holds an account that the Main Mac never lent it, so the Main Mac put its own sign-in away. That is right after the Main Mac was put back from a copy. If it's wrong, remove that Mac: Claude Code sign-ins come back, and a Codex account asks for a new sign-in. |
 | Mac Studio removed this Mac from the link | This Mac works on its own again and keeps what it held. To link it again, make a new invite on the Main Mac. |
 | This AccountDeck was copied from MacBook Pro | The Mac was set up from another one: see [A Mac set up from another one](GUIDE.md#a-mac-set-up-from-another-one). |
-| AccountDeck's data on MacBook Pro was restored from a copy | It was put right before anything used an account: the old sign-ins of accounts that are on another Mac now were put away. An account that changed hands since the copy may ask for a sign-in ([what a restore can't cover](UPGRADING.md#restoring-a-mac-that-is-or-was-linked)). |
+| AccountDeck's data on MacBook Pro was restored from a copy | It was put right before anything used an account: the old sign-ins of accounts that are on another Mac now were put away. An account that changed hands since the copy may ask for a sign-in, and the notice names it; sign in to it again ([what a restore can't cover](UPGRADING.md#restoring-a-mac-that-is-or-was-linked)). |
 
 ## Reporting a problem
 

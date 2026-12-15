@@ -261,9 +261,11 @@ Linked Mac before you uninstall, so that what it borrowed goes back
   started straight from a git checkout, the demo and safe mode never make it.
 - **Linked Macs, only once you link them.** The Macs then pass notes through your own relay, a Cloudflare
   Worker you deploy, or through a shared folder. Each note is encrypted and signed on the Mac that writes
-  it: the relay or the folder's host can't read or change one. It sees random ids, how many Macs there are,
-  sizes and times and, for the relay, IP addresses. A sign-in travels only when its account moves between
-  your Macs, sealed to a key that is deleted once the move is over.
+  it: the relay or the folder's host can't read or change one. It sees when which Mac talks to it, how much
+  and, for the relay, from which IP address; the paths carry random ids of the link and of the Macs. What
+  Cloudflare itself keeps of that, with the relay's logs off, is checked when the relay is set up. A sign-in
+  travels only when its account moves between your Macs, sealed to a key that is deleted once the move is
+  over.
 - **Nothing else leaves the Mac.** No telemetry, no analytics and no crash reports. AccountDeck's own log
   never contains tokens, cookies, keys or email addresses. `logs/agy-usage.log`, which `agy` writes during
   a usage read, can name your email address; only you can read it.

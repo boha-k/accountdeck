@@ -209,8 +209,10 @@ On a Mac that is or was [linked](GUIDE.md#linked-macs), a second keychain item, 
 which sign-ins this Mac gave away and which it holds. A restore puts the data folder back, but not that item. So a data
 folder put back from a copy (a snapshot from `update-backups/`, Time Machine, a copy of your own), also one put back
 after the link has ended, is brought in line with the item at the next start: before anything uses an account, with no
-network and without waiting for the other Macs. AccountDeck then says "AccountDeck's data on this Mac was restored from
-a copy" and names what it put away:
+network and without waiting for the other Macs. AccountDeck then says "AccountDeck's data on MacBook Pro was restored
+from a copy", names what it put away ("It still held Work, which is on Mac Studio. That old sign-in was put away.") and
+the accounts that need a new sign-in ("Lambda needs a new sign-in. The one in the copy was out of date."). The
+guide's [Known limits](GUIDE.md#known-limits) say when it can't name them. What it does:
 
 - A sign-in in the copy for an account that another Mac has now is put away, so that two Macs never use one sign-in.
 - An account that changed hands after the copy was made may ask you to **Sign In Again**: the copy has no sign-in of

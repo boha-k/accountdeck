@@ -184,9 +184,9 @@ totals.
 
 ### Things AccountDeck never does
 
-Never use `/login` or `/logout` in Claude Code to change accounts; use AccountDeck (the one exception:
+Never use `/login` or `/logout` in Claude Code to change accounts; use AccountDeck (the exceptions:
 when AccountDeck's banner about an interrupted switch asks for it, because the login can't be confirmed
-or belongs to another account). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes
+or belongs to another account, and on a Mac set up from another one, as [Known limits](#known-limits) says). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes
 terminal management read-only. AccountDeck never renews a token an app is using; inactive tokens are
 renewed with an encrypted recovery stash written first, and an uncertain renewal (one that may have
 reached Claude) asks for sign-in again instead of replaying a refresh token. While an interrupted
@@ -544,24 +544,41 @@ auto-switch for its own terminals. Every other Mac is a **Linked Mac**: it shows
 and holds a Claude Code or Codex sign-in only while it uses one. At any moment at most one Mac holds a usable copy of a
 sign-in. Claude Desktop and Antigravity stay each Mac's own. Linking is off until you turn it on.
 
-The Macs talk only through sealed notes, which a carrier passes on and can neither read nor change: **your relay**, a
-small Cloudflare Worker that you deploy yourself from this repository
-([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how), or **a shared folder**
-that both Macs can open. AccountDeck still listens on 127.0.0.1 only and makes outgoing HTTPS requests only.
+The Macs talk only through sealed notes, which a carrier passes on and can neither read nor change: **a shared
+folder** that both Macs can open, such as one in iCloud Drive, or **your own relay**, a small Cloudflare Worker that
+you deploy yourself from this repository
+([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how). The folder is the
+simplest; through the relay, changes arrive in seconds instead of minutes. AccountDeck still listens on 127.0.0.1
+only.
 
 ### Linking a Mac
 
-On the Mac that is to keep the sign-ins, open **Settings → Macs** and choose **Keep the sign-ins on this Mac**: it
-becomes the Main Mac. Under **Link through** choose **Your relay** (its address, such as
-`https://relay.example.workers.dev`, and the setup token you made when you deployed it, which is used once and never
-stored; updates arrive within seconds) or **A shared folder** (its full path on this Mac; updates can take a few
-minutes). Then **Add a Mac…** makes an invite. It works once, for the next 15 minutes, and it is a secret: paste it
-only on your own Mac. There, open **Settings → Macs** and choose **Link to a Main Mac…** under **Use another Mac's deck
-here**, and paste it; for a shared folder that Mac asks where the folder is on it. It then shows a code of 8
-characters, such as `ABCD-EFGH`: type it on the Main Mac. A slip of the finger costs one of five tries and changes
-nothing; after five wrong codes the invite is burned, and you make a new one (if you typed the code as it was shown,
-the invite was changed on its way). If the invite was swapped on its way, or the code is typed on another Mac than the
-one that made the invite, the new Mac says that the invite didn't come from that Mac: nothing was sent.
+You start on the Mac that is to keep the sign-ins, then go to the other Mac. To link through a relay, deploy it first
+([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md)).
+
+1. **On the Main Mac**, open **Settings → Macs** and choose **Add a Mac…** beside **Keep the sign-ins on this Mac**.
+   **Set up linking** asks how your Macs reach each other:
+   - **A shared folder** (the simplest; changes can take a few minutes). Type or paste the folder's full path on this
+     Mac. To copy it, select the folder in Finder and press ⌥⌘C (Option-Command-C).
+   - **Your own relay** (changes arrive in seconds). Its address, such as `https://relay.example.workers.dev`, and
+     the setup token you made when you deployed it. The token is used once and never stored.
+
+   Choose **Continue**. This Mac is the Main Mac from now on.
+2. The sheet shows an invite. **Copy Invite** and paste it on the other Mac. It works once, for the next 15 minutes,
+   and it is a secret: paste it only on your own Mac.
+3. **On the other Mac**, open **Settings → Macs** and choose **Link to a Main Mac…** beside **Use another Mac's deck
+   here** (a Mac with no account yet also offers it on its first page). Paste the invite. For a shared folder it then
+   asks where that folder is on this Mac: type or paste its path, ⌥⌘C copies it here too.
+4. That Mac now shows a code of 8 characters, such as `ABCD-EFGH`: "Enter this code on Mac Studio".
+5. **On the Main Mac**, the sheet asks "Link MacBook Pro?" and says what that Mac may do (below). Type the code there
+   and choose **Link MacBook Pro**.
+6. **On the other Mac**, review what linking does there (below) and choose **Link to Mac Studio**. Until you do,
+   nothing changes on either Mac, and Needs you on both says "Review linking".
+
+A slip of the finger costs one of five tries and changes nothing; after five wrong codes the invite is burned, and you
+make a new one (if you typed the code as it was shown, the invite was changed on its way). If the invite was swapped on
+its way, or the code is typed on another Mac than the one that made the invite, the new Mac says that the invite is not
+from your Main Mac: nothing about your accounts was sent.
 
 Before you type the code, the Main Mac says what the new Mac may do: it shows this deck and can act on it as you can
 at the Main Mac (switch the Main Mac's terminals, Claude Desktop and Codex, quit Claude Desktop or end a Codex session
@@ -569,17 +586,21 @@ there for such a switch, use limit resets, rename, reorder and remove accounts, 
 use one Claude Code and one Codex account of the deck at a time. Each change that a Linked Mac makes leaves a line with
 that Mac's name in the Main Mac's history.
 
-Nothing changes on the new Mac until you have reviewed there what linking does with its own Claude Code and Codex
-sign-ins. One for an account that the Main Mac already has is put away (unlink within 7 days and it comes back); one
-for an account only that Mac has goes to the Main Mac ("Lambda is only on this Mac. Its sign-in goes to Mac Studio.");
-one that works nowhere asks for a sign-in. A sign-in in use waits until its session ends, so nothing is interrupted.
-Confirm with **Link to Mac Studio**. Linking can't, by itself, cost a Mac a sign-in it had: a put-away one stays at
-least 7 days, and as long as no other Mac is known to have a working one. One that went to the Main Mac stays there,
-though, and a data folder put back from a copy loses the way back too.
+The review on the new Mac comes once the Main Mac's deck is there, and says what linking does with that Mac's own
+Claude Code and Codex sign-ins. The deck of the Main Mac replaces its list. A sign-in for an account that both Macs
+have is put away (unlink within 7 days and it comes back); one for an account only that Mac has goes to the Main Mac
+("Lambda is only on this Mac. Its sign-in goes to Mac Studio."); one that works nowhere asks for a sign-in. Claude
+Desktop and Antigravity stay as they are. In the first minutes after you confirm, those sign-ins go one at a time,
+each once no session has used it there for 2 minutes, so nothing is interrupted. Linking can't, by itself, cost a Mac
+a sign-in it had: a put-away one stays at least 7 days, and as long as no other Mac is known to have a working one. One
+that went to the Main Mac stays there, though, and a data folder put back from a copy loses the way back too.
 
-Over SSH, without a window: `run.py --link-invite` on the Main Mac, `run.py --link-join` on the new Mac (it reads the
-invite from the terminal, shows the code, then the review), then `run.py --link-confirm` on the Main Mac (see
-[Command line](#command-line)).
+From then on you sign in once: a new sign-in or **Sign In Again** on either Mac reaches the Main Mac by itself, and
+every Mac of the link can use it from there.
+
+Over SSH, without a window: `run.py --link-setup --relay URL` (or `--folder DIR`) and `run.py --link-invite` on the
+Main Mac, `run.py --link-join` on the new Mac (it reads the invite from the terminal, shows the code, then the review),
+then `run.py --link-confirm` on the Main Mac (see [Command line](#command-line)).
 
 ### Working from a Linked Mac
 
@@ -623,9 +644,10 @@ in its list, shows on the Mac you used last. What a Linked Mac has to say about 
 one you used last, or while the Main Mac can't be reached. Its critical alerts always show there, also in quiet hours: a
 swap that can't be made, a switch that failed, and usage credits being spent as described above.
 
-What another Mac did that needs your eye (it says it has an account, it added one, it sent a sign-in of another
-account, or it removed one) is also told on the Main Mac itself, whichever Mac you use, and can't be put away from
-another Mac. Quiet hours are each Mac's own (see [Usage and alerts](#usage-and-alerts) for what comes through them).
+Five alerts tell what another Mac did or holds: it says it has an account, it added one, it sent a sign-in of another
+account, it removed one, or it holds an account and hasn't been heard from for 3 days. They are also told on the Main
+Mac itself, whichever Mac you use and also with alerts turned off, and they can't be put away from another Mac. Quiet
+hours are each Mac's own (see [Usage and alerts](#usage-and-alerts) for what comes through them).
 
 ### Removing a Mac, unlinking, stopping
 
@@ -698,6 +720,33 @@ plan.
 
 ### Known limits
 
+- **The Main Mac can change nothing on a Linked Mac** but asking for an account back (**Ask for It Back**) and removing
+  that Mac. What a Linked Mac holds goes back by itself after the time you set, or with **Give Back** there.
+- **A Codex sign-in that stops working while Codex uses it** is noticed only at the next switch or the next sign-in.
+  Until then that account looks fine, and a copy of it that AccountDeck put away, which would still work, stays put
+  away. Sign in to it again: nothing is lost.
+- **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
+  worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
+  sign-in.
+- **A data folder put back from a copy made before linking** loses the sign-ins that linking put away on that Mac.
+  That costs nothing while the Main Mac's sign-in for the account works. If that one stopped working while the other
+  Mac was off, the account asks for a new sign-in.
+- **A data folder put back in the first minutes after you confirmed linking, from a copy made before you confirmed
+  it**: the accounts whose sign-ins were still on their way to the Main Mac ask for a new sign-in on that Mac (not the
+  one Claude Code or Codex is signed in to there), and AccountDeck's notice about the restore names them. No other Mac
+  has their sign-in, so sign in to each again.
+- **AccountDeck stopping at one exact moment while it puts a data folder right**: the notice about the restore then
+  doesn't name the accounts that need a new sign-in. They still ask for one in the list.
+- **A whole Mac put back from a backup** (Time Machine, Migration Assistant) can bring back a newer Codex sign-in of a
+  borrowed account than the one that Mac gave back, if somebody typed another sign-in over Codex's before AccountDeck
+  saved its renewal. AccountDeck then takes that copy out of use, and the account asks for a new sign-in, as it did
+  before the backup was put back.
+- **An account that shows as moving and says nothing more**: a step of the move fails again and again. The health
+  report (`run.py --doctor`) counts it among the last hour's warnings as `link.part_failed`, and that line in the log
+  names the step and its error.
+- **A Mac set up from another one that keeps saying "AccountDeck is still signing Claude Code out. Try again in a
+  minute."**: AccountDeck can't sign Claude Code out there. Sign out of Claude Code by hand on that Mac (`/logout`), or
+  the account on the other Mac will ask for a new sign-in.
 - The Main Mac has to be awake for 11 minutes in a row to tell whether another Mac is silent. Until then a new sign-in
   for an account that another Mac has waits, sealed, on the Mac where it was made.
 - A clock that jumps forward can delete a put-away sign-in before its 7 days are over, though only while another Mac

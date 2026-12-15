@@ -60,43 +60,55 @@ e-mails, plans and readings, and control of what the Main Mac does. It protects 
 reaches the carrier (Cloudflare, the shared folder's host, anyone who learns the relay's address), the network,
 someone who sees an invite, and someone with a lost or stolen Linked Mac.
 
-**What the relay or the folder's host sees and can do.** It sees the link's random id, random ids of the Macs and
-how many there are, which slot is written, sizes and times, IP addresses (the relay) and hashes of tokens, and from
-that rhythm when somebody is looking. It can drop, delay, replay or reorder notes, or delete the link. Then linking
-stops and moves stay unconfirmed, but no sign-in is doubled or lost, and a request held back for more than about
-two minutes (over a folder, about twenty) never runs. It can't read a note, forge one or open a recorded sign-in
-later, and it never sees an invite, only a value derived from it. Without the setup token nobody can make a link on
-your relay, and AccountDeck sends that token only to an address whose health check showed a relay.
+**What the relay or the folder's host sees and can do.** The notes are sealed: it can't read one, forge one or open
+a recorded sign-in later, and it never sees an invite, only a value derived from it. It does see when which Mac talks
+to it, how much, and, for the relay, from which IP address. The relay's paths carry the link's id and the Macs' ids
+(random ones), and so do the folder's names. It also sees how many Macs there are, which slot is written, and hashes
+of tokens, and from that rhythm when somebody is looking. What Cloudflare itself keeps of the relay's requests, with
+the relay's own logs (`observability`) off, is checked when the relay is set up. The host can drop, delay, replay or
+reorder notes, or delete the link. Then linking stops and moves stay unconfirmed, but no sign-in is doubled or lost,
+and a request held back for more than about two minutes (over a folder, about twenty) never runs. Without the setup
+token nobody can make a link on your relay, and AccountDeck sends that token only to an address whose health check
+showed a relay.
 
 **The relay's free plan.** Anybody who knows the relay's address can use up the free plan's daily requests with
 nonsense, and those limits belong to the whole Cloudflare account: other Workers on it stop too. Put the relay on
 an account of its own, or on a paid plan, and give its name a random part.
 
-**What a Linked Mac in the wrong hands can do.** What the Main Mac's own dashboard can, with a few exceptions. It
-can switch the Main Mac's terminals, Codex, Antigravity and Claude Desktop to any account you accepted; for Claude
-Desktop that closes and reopens Claude there, with the same plan and confirmation as at the Main Mac, so also
-**Switch Now**, which ends running work. It can end a running Codex session there (`stop-consumer`), quit Claude
-Desktop there (`quit-claude`), choose in Recover, and cancel a switch or a job. It can use limit resets, which can't
-be undone; rename, reorder and remove accounts (one removed from another Mac is gone for good); change every shared
-setting; and put away the Main Mac's lines, notices and most alerts. It sees every account's label, e-mail, plan and
-readings, and the names and folders of sessions. It can use one Claude Code and one Codex sign-in at a time, and by
-giving one back and taking the next, every one the Main Mac can lend, one after another; never a copy of the vault.
-It can keep copies of Codex sign-ins as they pass, because nothing renews a Codex sign-in on its way.
+**What a Linked Mac in the wrong hands can do.**
 
-Each of these changes leaves a line with that Mac's name in the Main Mac's history; a removal also raises an alert
-there. A Linked Mac can't accept an account, switch to one that waits, change the Main Mac's own settings (its quiet
-hours, its notifications, and **Ask me here before this Mac uses an account that another Mac added**), or put away
-the four alerts that tell what another Mac did: that it says it has an account, added one, sent a sign-in of
-another account, or removed one. Those show at the Main Mac whichever Mac is in use, also with the shared alert
-switch off. An account it brings waits for you at the Main Mac, named by the e-mail its provider gave, and at most
-16 wait from one Mac. A sign-in it sends for one of your accounts is checked with the provider before it is used.
-Every text and list in a note has a limit, so it can't fill the Main Mac's disk or break its pages, and it can't
-take another Mac's name.
+- **Act as the Main Mac's own dashboard can**, with the exceptions below. It can switch the Main Mac's terminals,
+  Codex, Antigravity and Claude Desktop to any account you accepted; for Claude Desktop that closes and reopens Claude
+  there, with the same plan and confirmation as at the Main Mac, so also **Switch Now**, which ends running work. It
+  can end a running Codex session there (`stop-consumer`), quit Claude Desktop there (`quit-claude`), choose in
+  Recover, and cancel a switch or a job. It can use limit resets, which can't be undone; rename, reorder and remove
+  accounts (one removed from another Mac is gone for good); change every shared setting; and put away the Main Mac's
+  lines, notices and most alerts. It sees every account's label, e-mail, plan and readings, and the names and folders
+  of sessions. Each of these changes leaves a line with that Mac's name in the Main Mac's history; a removal also
+  raises an alert there.
+- **Use the accounts it holds, and ask for more.** It can use one Claude Code and one Codex sign-in at a time, and by
+  giving one back and taking the next, every one the Main Mac can lend, one after another; never a copy of the vault.
+  It can keep copies of Codex sign-ins as they pass, because nothing renews a Codex sign-in on its way.
+- **Send sign-ins.** An account it brings waits for you at the Main Mac, named by the e-mail its provider gave, and at
+  most 16 wait from one Mac.
+- **Say that it has accounts which the Main Mac never lent it.** The Main Mac then puts its own sign-ins for them
+  away, because after a restore of its own the claim can be true. Removing that Mac brings the Claude Code ones back;
+  a Codex account asks for a new sign-in. With a third Mac in the link, such a claim can also cost that Mac a sign-in
+  it borrowed: at most one of each app for each Mac that has borrowed one.
 
-It can say that it has accounts which the Main Mac never lent it. The Main Mac then puts its own sign-ins for them
-away and tells you, because after a restore of its own the claim can be true. Removing that Mac brings the Claude
-Code ones back; a Codex account asks for a new sign-in. With a third Mac in the link, such a claim can also cost that
-Mac a sign-in it borrowed: at most one of each app for each Mac that has borrowed one.
+**What it can't do.**
+
+- **Put away the five alerts that tell what another Mac did or holds**: that it says it has an account, added one,
+  sent a sign-in of another account, removed one, or holds an account and hasn't been heard from for 3 days. Those
+  show at the Main Mac whichever Mac is in use, also with the shared alert switch off.
+- **Decide what is the Main Mac's own**: it can't accept an account, switch to one that waits, or change the Main
+  Mac's own settings (its quiet hours, its notifications, and **Ask me here before this Mac uses an account that
+  another Mac added**).
+- **Push the other lines out of the Main Mac's history**: a request that changed nothing leaves no line, and one
+  Mac's requests write at most 60 lines an hour, then "MacBook Pro asked for more. The rest isn't listed."
+- **Break the Main Mac's pages**: every text and list in a note has a limit.
+- **Take another Mac's name as it is written**: a name that differs from another Mac's only in capitals or extra
+  spaces gets a number ("MacBook Pro 2").
 
 **A lost or stolen Linked Mac.** Switched off, or locked with FileVault, its keychain is locked and none of the
 above applies. Otherwise choose **Remove…** for it on the Main Mac: from then on it gets no deck and no sign-in, no

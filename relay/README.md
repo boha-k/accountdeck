@@ -86,9 +86,11 @@ These run in a `relay` folder whose `wrangler.toml` has the relay's name.
 ## What it knows
 
 A note is encrypted and signed by the Mac that sends it, for the one Mac it is meant for. The relay cannot read it, and
-a note it changed or made up is thrown away by the Mac that gets it. It does see which Mac leaves a note for which (as
-random ids), when, how big it is, and the Macs' internet addresses. It stores no token, only fingerprints. Somebody who
-took it over could hold notes back, but not get at a sign-in.
+a note it changed or made up is thrown away by the Mac that gets it. It does see when which Mac talks to it, how much,
+and from which internet address, and the paths of the requests carry the link's id and the Macs' ids (random ones).
+It stores no token, only fingerprints. What Cloudflare itself keeps of the requests, with `observability` off in
+`wrangler.toml`, is checked when the relay is set up. Somebody who took it over could hold notes back, but not get at
+a sign-in.
 
 Anyone can reach its address, but without the setup token, an invite or a linked Mac's own token every request is
 refused.

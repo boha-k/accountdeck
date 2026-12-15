@@ -24,9 +24,10 @@ runs read-only.
 | `ad2-agy-usage` | one run of Antigravity's usage command, started by **Refresh Usage** or for the user opening AccountDeck, never on a timer (`agy_accounts.py`) |
 | `ad2-agy-version` | `agy --version` when the user opens AccountDeck or acts on Antigravity, at most once per installed `agy` file during a service run (`agy_accounts.py`) |
 | `ad2-menubar` | the menu bar's content and commands, re-read from the snapshot every 5 s (`platform/menubar.py`) |
-| `ad2-link` | on a linked Mac: the carrier, a long poll of the relay or a look into the shared folder, and the notes that come and go (`link/service.py`) |
-| `ad2-link-act` | on the Main Mac: the actions that Linked Macs ask for, one at a time (`link/service.py`) |
-| `ad2-link-move` | the steps of a sign-in that moves between two Macs, one at a time (`link/moves.py`) |
+| `ad2-link` | on a Mac in a link: turns of the link. Each sends what is due, asks the carrier for what is new (a long poll of the relay of up to 25 s while this Mac waits on it, else a look every 60 s; the shared folder every 2 s or 15 s), takes what came, a `ctl` before a `deck`, and does pairing's part. After failures it waits longer, doubling up to 5 minutes, and past the day's budget of requests it looks once a minute (`link/service.py`) |
+| `ad2-link-send` | on a Mac in a link: sends at once what may not wait for the long poll in progress, and what falls due by time; it looks every 2 s (`link/service.py`) |
+| `ad2-link-act` | on the Main Mac, from the first request of a Linked Mac: runs each request once, in order, as a click on this Mac would (`link/service.py`) |
+| `ad2-link-move` | from its first job: all that gives, takes or puts away a sign-in, one job after another, since a renewal inside a move can take minutes (`link/moves.py`) |
 | `ad2-update` | the update check: one bodiless HEAD to GitHub every 5 minutes and when the user opens the menu or the dashboard (longer apart after failures), only in an installed copy (`updates.py`) |
 
 A watchdog (`engine.py`, started by `run.py`) restarts the process when the tick loop or every usage
@@ -274,7 +275,11 @@ Linking is off until the owner sets it up, and a Mac that is not linked behaves 
 - **The deck.** The Main Mac publishes its state as the deck (`deck.py`): at most every 2 seconds while a Linked
   Mac watches, every 30 otherwise. A Linked Mac shows it as the Main Mac's view beside its own state. What
   somebody does in that view rides in the Linked Mac's `ctl` as a request, which the Main Mac runs once, with its
-  own plans and checks, or refuses (`route`); one not confirmed within 60 seconds is dropped.
+  own plans and checks, or refuses (`route`); one not confirmed within 60 seconds (10 minutes over a shared folder)
+  is no longer sent. Each change made from afar leaves a line with that Mac's name in the Main Mac's history
+  (`_serve_one`). A plan or the history that it asks for, `refresh`, `verify` and a request that changed nothing
+  leave none, and one Mac's requests write at most 60 lines an hour, then one that says it asked for more
+  (`AFAR_LINES`).
 - **Moves.** A sign-in moves by "freeze, then send; take, then confirm" (`moves.py`). The giver makes its own
   copy unusable (owner `moved`) before the sign-in leaves, sealed to a one-time key of the receiver. The
   receiver checks it (a Claude Code sign-in with one renewal), puts it in place, and only then answers. Silence
@@ -291,7 +296,9 @@ Linking is off until the owner sets it up, and a Mac that is not linked behaves 
   which nothing changes there. An account that a Linked Mac adds waits for the owner at the Main Mac
   (`link-accept`, which never runs for a request from another Mac).
 - **Notifications.** The Main Mac gives each of its alerts to one Mac, the one used last (`notify.Router`, with
-  `platform/idle.py`), so an alert is shown once.
+  `platform/idle.py`), so an alert is shown once. The five that tell what another Mac did or holds
+  (`notify.ABOUT_A_MAC`) are shown on the Main Mac as well, also with alerts off, and no request from afar puts one
+  away.
 - **Tests.** `tests/link_rig.py` links two or three Macs, each the real engine on a synthetic home, and checks
   after every step that no two hold a usable copy of one sign-in. `link/fake_relay.py` passes the same
   conformance items as the Worker (`tests/test_link_relay.py`).
