@@ -108,9 +108,11 @@
         const said = (...parts) => parts.filter(Boolean).join(' ');
         // What can't come back, what that Mac had lately, and what comes back here that it may still have (SPEC §0A A41
         // point 2). What to do at the provider names them all, once, after the last of these, in a paragraph of its own
-        // so that each can be found: in the red box when the box is the last (the lead, after 825dbfa).
-        const told = [gone(labels(holds), labels(going), about),
-          lately.length ? t(L.removeLately, { ...about, names: list(labels(lately)) }) : null,
+        // so that each can be found: in the red box when the box is the last (the lead, after 825dbfa). What it had lately
+        // says "also" only after the red box, the one other sentence about accounts before it (§0A A45 point 3).
+        const heldThere = gone(labels(holds), labels(going), about);
+        const told = [heldThere,
+          lately.length ? t(heldThere ? L.removeLately : L.removeLatelyFirst, { ...about, names: list(labels(lately)) }) : null,
           some(labels(back), L.removeBackOne, L.removeBack, about)];
         const last = told[2] ? 2 : told[1] ? 1 : 0;
         const advice = ifLost([...holds, ...going, ...lately, ...back], about).join(' ') || null;

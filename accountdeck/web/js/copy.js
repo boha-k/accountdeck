@@ -616,7 +616,6 @@
 
     remove: {
       title: 'Remove {label}?',
-      effect: 'AccountDeck forgets this sign-in. The account itself isn’t affected, and you can add it again later.',
       changed: 'Something changed since you opened this. Check it and confirm again.',
       ok: 'Remove',
       // An account another Mac added, at the Main Mac: the bigger step, said once here (DESIGN §0 point 28).
@@ -821,7 +820,9 @@
       // Accounts that share a fate share a sentence (DESIGN §0 point 28): what that Mac has and what was on its way there.
       removeHeldMoving: '{held} is on {mac} and {moving} was on its way there. Neither can come back by itself; here they will show Sign In Again.',
       removeHeldMovingMany: '{held} on {mac}, and {moving} on the way there, can’t come back by themselves. Here they will show Sign In Again.',
+      // "also" only after another sentence about accounts; with none before it, the first (SPEC §0A A45 point 3, as run.py).
       removeLately: 'In the last 30 days {mac} also had {names}.',
+      removeLatelyFirst: 'In the last 30 days {mac} had {names}.',
       // What the owner can do at the provider if that Mac is lost (SPEC §0A A20): each app in its own sentence, Claude's first,
       // naming the accounts it is about (DESIGN §0 point 28).
       lostClaude: 'If {mac} is lost, also end {label}’s session in your Claude account settings.',
