@@ -35,7 +35,7 @@ import uuid
 from . import __version__, alerts, contract, diagnostics, fixtures, intel, needs, rules, switching, updates
 from .cli_accounts import login_ends
 from .config import Paths, SafetyViolation
-from .core import DeckError, Vault, agy_transaction_key, atomic_write, is_frozen, json_bytes
+from .core import DeckError, FileTransaction, Vault, agy_transaction_key, atomic_write, is_frozen, json_bytes, read_json
 from .diagnostics import Manifest
 from .engine import Engine
 from .link import crypto, pairing, protocol, words
@@ -117,11 +117,20 @@ class DemoClaude(FakeClaude):
 
 class DemoCodex(FakeCodex):
     gate = None
+    refused = None          # refresh token -> (message, code) of a login its scenario shows as signed out
 
     def _probe(self, work, identity, refresh):
         if self.gate is not None:
             self.gate.wait()
         return super()._probe(work, identity, refresh)
+
+    def usage(self, profile, **options):
+        """A login its scenario shows as signed out stays so: every read of it is refused, the one Codex uses too,
+        which a read would otherwise show as live (accounts._read_codex). A new sign-in brings another login."""
+        said = (self.refused or {}).get(((profile or {}).get("tokens") or {}).get("refresh_token"))
+        if said is not None:
+            raise DeckError(*said)
+        return super().usage(profile, **options)
 
 
 class DemoCLI(ClaudeCLI):
@@ -1405,6 +1414,7 @@ class _Builder:
                 self._seed(engine, signed_in)
                 self._seed_resets(engine)
                 self._seed_agy(engine)
+                self._seed_recovery(engine)
             else:            # the engine saved the signed-in terminal login by itself (CLIAccounts.mirror)
                 a = self._active("claude_cli")
                 key = engine.store.find("claude_cli", self.ids[a["id"]])["id"]
@@ -1658,6 +1668,8 @@ class _Builder:
             flags["error_since"] = a["error"]["since"]
             fields.update(error=a["error"]["message"], error_code=a["error"]["code"])
         store.update(key, **fields)
+        if provider == "codex" and (a["error"] or {}).get("code") == "reauth_required" and not elsewhere:
+            self._refuse(engine, key, a)
         if elsewhere:
             self.records[key] = engine.vault.get(key)   # for when the sign-in comes back here
             engine.vault.remove(key)
@@ -1668,6 +1680,31 @@ class _Builder:
                                     previous_used=refill["from"])
         if a["last_good_at"] is not None:        # an account with no reading yet is read at once
             engine.scheduler.defer(key, base + self._quiet(a))
+
+    def _refuse(self, engine, key, a):
+        """The demo's Codex refuses the logins of a Codex account its scenario shows as signed out (DemoCodex.usage):
+        the saved one and, while Codex uses the account, the one in Codex's own files."""
+        logins = [engine.vault.get(key)]
+        if a["active"]:
+            logins.append(read_json(Path(self.paths.codex_home) / "auth.json"))
+        tokens = [(login.get("tokens") or {}).get("refresh_token") for login in logins]
+        codex = engine.providers["codex"]
+        codex.refused = {**(codex.refused or {}), **{token: (a["error"]["message"], a["error"]["code"])
+                                                     for token in tokens if token}}
+
+    def _seed_recovery(self, engine):
+        """A Claude Desktop switch the scenario shows as cut short leaves its `transaction-` record as the switch
+        would, before it changed a file (switch_claude, `_new_transaction`): it waits for Recover, which puts the
+        account it left back."""
+        cut = self.spec["recovery"]
+        if not cut["pending"] or cut["provider"] != "claude":
+            return
+        keys = {a["label"]: self.keys.get(a["id"]) for a in self.accounts if a["provider"] == "claude"}
+        tx = FileTransaction(engine.vault, engine.roots())
+        tx.doc.update(at=self.base - 120, provider="claude", purpose="switch", outgoing_id=keys.get(cut["from"]),
+                      target_id=keys.get(cut["to"]))
+        tx.save()
+        engine.recovery = engine._scan_recovery()
 
     def _seed_resets(self, engine):
         """The providers' limit resets (the ledger) and what AccountDeck last read of them (resets.MEMORY): Claude's
