@@ -1843,7 +1843,8 @@ class LinkService:
         return self._plan("link-remove-plan", mac, **self.moves.remove_plan(mac))
 
     def _link_remove(self, body):
-        """Remove This Mac (§6.9). What it asked and what it was to be told go with it."""
+        """Remove This Mac (§6.9). What it asked and what it was to be told go with it, and what it said it holds, its
+        readings and its reads at once (§0A A34 point 7)."""
         mac = self._linked_mac(body.get("mac"))
         self._confirmed("link-remove-plan", body, mac)
         self.moves.remove(mac)
@@ -1852,6 +1853,10 @@ class LinkService:
             self.asked = collections.deque(one for one in self.asked if one[0] != mac)
             for key in [key for key in self.lending if key[0] == mac]:
                 del self.lending[key]
+            for key in [key for key in self.reads if key[0] == mac]:
+                del self.reads[key]
+            self.said.pop(mac, None)
+            self.readings = {key: one for key, one in self.readings.items() if key[0] != mac}
         return {}
 
     def _link_forget_plan(self, body):
@@ -2817,9 +2822,11 @@ class LinkService:
             self._line(sender, words.calls_itself(*renamed))
         self.pairing.on_note(header, note)
         if self.hellos.get(sender) != note["hello"]:
-            self.hellos[sender], self.unsent = note["hello"], True      # a peer that started anew is answered at once
-            self.decks.pop(sender, None)                                # ... and gets a new deck
-            self._kick.set()
+            self.hellos[sender] = note["hello"]         # the next ctl echoes it: a removed Mac hears of it so (§6.9 M3)
+            if not removed:                             # a peer that started anew is answered at once, and gets a new
+                self.unsent = True                      # deck; a removed one at the next heartbeat, so its new hellos
+                self.decks.pop(sender, None)            # make no notes (§0A A34 point 7)
+                self._kick.set()
         if not fresh:
             return
         self.first.setdefault(sender, header.seq)

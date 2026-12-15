@@ -771,7 +771,7 @@ class ActionTests(RigTestCase):
     def test_a_removed_mac_that_was_off_learns_it_when_it_starts_also_after_the_main_mac_restarted(self):
         """§6.9 M3: the ctl to a removed Mac says `removed`, sent again after every start of the Main Mac; the removed
         Mac acts on it in a fresh note, so a start of its own, with a new hello, hears it from the ctl that answers that
-        hello."""
+        hello. That is the next heartbeat's, as a removed Mac's new hello makes no ctl at once (§0A A34 point 7)."""
         rig, main, laptop = self.linked(moves=RemovingMoves)
         rig.run()
         there = protocol.short_ref("mac", laptop.id)
@@ -787,6 +787,8 @@ class ActionTests(RigTestCase):
             self.assertEqual(RemovingMoves.heard, [])
             laptop.start()
             rig.run()
+            self.assertEqual(RemovingMoves.heard, [])
+            rig.live(protocol.HEARTBEAT + 30)
             self.assertEqual(set(RemovingMoves.heard), {laptop.id})
             self.assertIsNotNone(main.link.store.peers(removed=True)[0]["removed"])
 
@@ -1572,6 +1574,31 @@ class NoteTests(RigTestCase):
         self.assertEqual((lent, higher, claimed), ((True, False, "needs_signin", True), (False, False, True),
                                                    [(False, False, "ok", False)] * 2))
         self.assertEqual([mac for mac, _key in main.link.readings], [])
+
+    def test_remove_this_mac_forgets_what_that_mac_said_and_read_and_no_longer_answers_its_hello(self):
+        """§0A A34 point 7, the service's half: Remove This Mac drops what the removed Mac said it holds (`said`), its
+        readings and its reads at once, beside `asked`, `lending` and `results`. A new hello of that Mac is kept, so
+        the next heartbeat's ctl echoes it and that Mac can still hear of its removal (§6.9 M3), but it makes no ctl
+        at once."""
+        rig = self.rig(moves=Moves)                 # the real one, with Remove This Mac
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        rig.link(main, laptop, air)
+        codex = main.add("codex", CODEX)
+        rig.lend(codex, laptop)
+        rig.run()
+        key, link, ref = main.account(CODEX)["id"], main.link, protocol.short_ref("mac", laptop.id)
+        for mac in (laptop.id, air.id):
+            link.readings[mac, key], link.reads[mac, "refresh", key] = {"main_id": key}, 0.0
+        self.assertIn(laptop.id, link.said)
+        plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+        main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+        self.assertIsNotNone(link.store.peer(laptop.id)["removed"])
+        self.assertEqual((laptop.id in link.said, list(link.readings), list(link.reads)),
+                         (False, [(air.id, key)], [(air.id, "refresh", key)]))
+        link.unsent = False
+        self.send(laptop, lambda note: {**note, "hello": "cd" * 16})
+        self.take(main)
+        self.assertEqual((link.hellos[laptop.id], link.unsent), ("cd" * 16, False))
 
     def test_a_goodbye_that_comes_again_does_nothing(self):
         """REVIEW-SECURITY-2 V9, §0A A34 point 6: the last ctl of the Laptop's Unlink is taken once (`info.goodbye`, then
