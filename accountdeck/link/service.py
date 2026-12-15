@@ -81,6 +81,8 @@ UNTOLD = ("switch-plan", "reset-plan", "remove-plan", "history", "refresh", "ver
 # One Linked Mac's requests write at most AFAR_LINES lines in AFAR_HOUR; the next says it asked for more, and the rest
 # of that hour isn't listed, so that one Mac can't push the other lines out of the history (§0A A34 point 2).
 AFAR_LINES, AFAR_HOUR = 60, 3600.0
+# At most ASKED_MAX requests of one Linked Mac wait to run; more are answered `busy` (§0A A34 point 4).
+ASKED_MAX = 64
 
 # ---- where an action runs (§5.3) ----
 # Every name of contract.ACTIONS is a `link-*` one, or in protocol.REMOTE_ACTIONS, or in one of the next two: a new one
@@ -1320,11 +1322,16 @@ class LinkService:
         if name in ("dismiss-alert", "snooze-alert") and self._about_a_mac(body.get("alert")):
             raise DeckError(words.do_this_on(self.name()), "unsupported")
         if name in ("refresh", "verify"):
-            key, now = (via, name, body.get("id") if isinstance(body.get("id"), str) else None), self._uptime()
-            with self._lock:
-                if now - self.reads.get(key, -READ_GAP) < READ_GAP:
+            target = body.get("id") if isinstance(body.get("id"), str) else None
+            key, now = (via, name, target), self._uptime()
+            named = target is None or self._account_named(target)[0] is not None     # None: every account
+            with self._lock:                    # kept for READ_GAP, and only for an id that names an account (A34)
+                for old in [old for old, at in self.reads.items() if now - at >= READ_GAP]:
+                    del self.reads[old]
+                if key in self.reads:
                     return {}
-                self.reads[key] = now
+                if named:
+                    self.reads[key] = now
         return self.engine.action(name, {**body, "via": via})
 
     def _about_a_mac(self, alert_id):
@@ -1422,7 +1429,8 @@ class LinkService:
     def _requests(self, mac, listed):
         """The Main Mac takes the requests in a fresh ctl of Linked Mac `mac` (§5.3 point 3): the results that ctl no
         longer lists go; a request it hasn't taken in REQUEST_MEMORY waits to run once, in order, when the ctl is
-        recent. One in a ctl with an older echo is neither run nor refused: that Mac is sent a ctl at once, which it
+        recent, while fewer than ASKED_MAX of that Mac's wait; one past them never runs and is answered `busy` (§0A A34
+        point 4). One in a ctl with an older echo is neither run nor refused: that Mac is sent a ctl at once, which it
         answers with the request again. One whose result is kept here is answered with a ctl at once too: the last one
         that carried it may be lost."""
         ids, now = {one["id"] for one in listed}, self._uptime()
@@ -1441,10 +1449,17 @@ class LinkService:
                 self.owed.add(mac)
                 self._kick.set()
                 return
+            waiting = sum(1 for asker, _one in self.asked if asker == mac)
             for one in listed:
-                if (mac, one["id"]) not in self.served:
-                    self.served[mac, one["id"]] = now
+                if (mac, one["id"]) in self.served:
+                    continue
+                self.served[mac, one["id"]] = now
+                if waiting < ASKED_MAX:
                     self.asked.append((mac, one))
+                    waiting += 1
+                else:                           # it never runs (§0A A34 point 4)
+                    self._answer(mac, {"id": one["id"], "ok": False, "error": words.wait_for_answers(self.name()),
+                                       "code": "busy"})
 
     def _run_asked(self):
         """What a fresh ctl asked runs on `ad2-link-act`, started at the first request; inline where the engine is."""
@@ -2741,7 +2756,7 @@ class LinkService:
         self.moves.on_moves(sender, note["moves"])
         if self.role == "main":
             self.said[sender] = note["holdings"]
-            self.readings.update({(sender, one["main_id"]): one for one in note.get("readings", [])})
+            self._keep_readings(sender, note.get("readings", []))
             self.moves.on_holdings(sender, note["holdings"])
             self._requests(sender, note.get("requests", []))
         else:
@@ -2749,6 +2764,14 @@ class LinkService:
             self._results(sender, note.get("results", []))
             self.moves.on_recall(note.get("recall", []))
         self.engine.bump()
+
+    def _keep_readings(self, sender, readings):
+        """The Main Mac keeps the readings of a Linked Mac only for the accounts that the link rows say it holds, and
+        they go with the holding (§0A A34 point 4): with each ctl, of every Mac, what the rows don't give it goes."""
+        held = {(row["holder"], row["main_id"]) for row in self.store.accounts() if row["holder"] and row["main_id"]}
+        kept = {key: one for key, one in self.readings.items() if key in held}
+        kept.update({(sender, one["main_id"]): one for one in readings if (sender, one["main_id"]) in held})
+        self.readings = kept
 
     def _version_of(self, peer, note):
         """A note whose `pv` this build doesn't speak: its versions, app and name are stored, and nothing else of it is

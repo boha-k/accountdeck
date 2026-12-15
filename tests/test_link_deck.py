@@ -1366,6 +1366,69 @@ class NoteTests(RigTestCase):
         self.assertTrue(main.link.fresh(air.id))
         self.assertGreaterEqual(main.link.store.epoch_floor(), 2 * high)
 
+    @staticmethod
+    def asking(laptop, main, asked, numbers):
+        """The Laptop sends one ctl that asks for these (action, body), with new ids; the Main Mac takes it."""
+        NoteTests.send(laptop, lambda note: {**note, "requests": [
+            {"id": f"{next(numbers):016x}", "action": action, "body": body} for action, body in asked]})
+        NoteTests.take(main)
+
+    def test_a_mac_s_readings_are_kept_only_for_what_it_holds_and_go_with_the_holding(self):
+        """REVIEW-SECURITY-2 V4, §0A A34 point 4: a ctl with readings of an account the Main Mac holds itself and of 62
+        ids that name none leaves only the reading of the one the Laptop holds; that one goes when it gives it back."""
+        rig, main, laptop = self.linked()
+        codex = main.add("codex", CODEX)
+        main.add("codex", "spare@example.com")
+        held, other = main.account(CODEX)["id"], main.account("spare@example.com")["id"]
+        rig.lend(codex, laptop)
+        rig.run()
+        laptop.link.send_soon()
+        rig.run()
+        self.assertEqual((rig.where(codex)["on"], set(main.link.readings)), (["Laptop"], {(laptop.id, held)}))
+        own, = laptop.link._readings()
+        made_up = [{**own, "main_id": f"acct_{number:04d}"} for number in range(protocol.READINGS_MAX - 2)]
+        self.send(laptop, lambda note: {**note, "readings": [own, {**own, "main_id": other}, *made_up]})
+        self.take(main)
+        self.assertEqual((set(main.link.readings), main.link.reading(other)), ({(laptop.id, held)}, None))
+        rig.give_back(codex)
+        rig.run()
+        laptop.link.send_soon()
+        rig.run()
+        self.assertEqual((rig.where(codex)["on"], main.link.readings), (["Main"], {}))
+
+    def test_reads_are_kept_for_read_gap_and_only_for_an_id_that_names_an_account(self):
+        """REVIEW-SECURITY-2 V4, §0A A34 point 4: `refresh` from afar of 30 ids that name no account leaves no entry in
+        `reads`; one of an account, and one of every account, do, until READ_GAP is over."""
+        rig, main, laptop = self.linked()
+        main.add("codex", CODEX)
+        key, numbers = main.account(CODEX)["id"], iter(range(1, 1_000_000))
+        self.asking(laptop, main, [("refresh", {"id": f"acct_{number:04d}"}) for number in range(protocol.LIST_MAX - 2)]
+                    + [("verify", {"id": key}), ("refresh", {})], numbers)
+        self.assertEqual(set(main.link.reads), {(laptop.id, "verify", key), (laptop.id, "refresh", None)})
+        rig.pass_time(service_module.READ_GAP)
+        laptop.link.send_soon()
+        rig.run()
+        self.asking(laptop, main, [("refresh", {"id": key})], numbers)
+        self.assertEqual(set(main.link.reads), {(laptop.id, "refresh", key)})
+
+    def test_at_most_asked_max_requests_of_one_mac_wait_and_the_rest_are_answered_busy(self):
+        """REVIEW-SECURITY-2 V4, §0A A34 point 4: while what was asked can't run, the Main Mac keeps ASKED_MAX of one
+        Mac's requests waiting; the next ones are answered `busy` and never run."""
+        rig, main, laptop = self.linked()
+        main.add("codex", CODEX)
+        key, numbers, cap = main.account(CODEX)["id"], iter(range(1, 1_000_000)), service_module.ASKED_MAX
+        with mock.patch.object(main.link, "_run_asked"):           # `ad2-link-act` is busy with something long
+            for start in range(0, cap + protocol.LIST_MAX, protocol.LIST_MAX):
+                self.asking(laptop, main, [("rename", {"id": key, "label": f"Name {number}"})
+                                           for number in range(start, start + protocol.LIST_MAX)], numbers)
+        waiting = [one["body"]["label"] for mac, one in main.link.asked if mac == laptop.id]
+        busy = [result for result, _sizes in main.link.results.get(laptop.id, {}).values()]
+        self.assertEqual((len(waiting), waiting[-1], len(busy)), (cap, f"Name {cap - 1}", protocol.LIST_MAX))
+        self.assertEqual({(one["ok"], one["code"], one["error"]) for one in busy},
+                         {(False, "busy", words.wait_for_answers("Main"))})
+        main.link._run_asked()
+        self.assertEqual((main.account(CODEX)["label"], len(main.link.asked)), (f"Name {cap - 1}", 0))
+
 
 class SleepTests(RigTestCase):
     """§0A A10 and A11 on the real service, with the clock that goes on while a Mac sleeps (Engine.real_uptime, which
