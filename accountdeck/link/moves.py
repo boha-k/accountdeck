@@ -42,6 +42,7 @@ from ..switching import context
 from . import crypto, protocol
 from .carrier import CarrierError
 from .keyring import came_along
+from .pairing import own_name, same_name
 from .store import TYPED
 
 CLAUDE, CODEX = "claude_cli", "codex"
@@ -2686,7 +2687,9 @@ class Moves:
         It is no way round a claim (§0A A45 point 1, REVIEW-RECHECK-END N2): where the link row names that Mac `lent`,
         by a lend or by a claim, it changes nothing; where the row names nobody and the holding's epoch is above the
         row's, it is the claim it is, believed and told as any claim (`_now_there`, A10, A38 points 1 and 4). The row's
-        epoch never goes down."""
+        epoch never goes down. One honest case is no claim (added 00:43, the second re-check's N-B): a Mac that the
+        owner removed here while it had the account, and linked again since (`_here_again`). Its holding is shown, as
+        before, and the merge plan there gives the account to this Mac."""
         provider, identity = one["provider"], one["identity"]
         row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
         if one["health"] == "needs_signin" or row is not None and (not is_frozen(row) or link is None) or (
@@ -2695,7 +2698,8 @@ class Moves:
         if link is not None and (one["epoch"] < link["epoch"] or link["holder"] == peer and (
                 link["status"] != "adopted" or link["epoch"] >= one["epoch"])):
             return
-        if row is not None and link["holder"] is None and one["epoch"] > link["epoch"]:
+        if row is not None and link["holder"] is None and one["epoch"] > link["epoch"] and not self._here_again(
+                peer, provider, identity):
             self._now_there(peer, row, one["epoch"], status="lent", claim=not self._lent_to(
                 peer, provider, identity, one["epoch"]))
             return
@@ -2715,6 +2719,17 @@ class Moves:
         diagnostics.log("link.shown", provider=provider, acct=diagnostics.account_ref(key),
                         mac=protocol.short_ref("mac", peer))
         self._changed()
+
+    def _here_again(self, peer, provider, identity):
+        """Linked Mac `peer` is one that the owner removed here while it had this account, linked again since (§0A A45
+        point 1, added 00:43): the `had` of a removed Mac names the account, that removal isn't later than this Mac's
+        linking, and both gave themselves one name (`own_name`, `same_name`), as a Mac that is linked again has a new
+        id. This Mac does have a record of lending it then. Not a Mac linked before the removal, also one that calls
+        itself by that name now; not an account the removed Mac didn't have."""
+        known, ref = self.store.peer(peer), protocol.account_ref(provider, identity)
+        return known is not None and any(
+            gone["removed"] is not None and gone["removed"] <= known["added"] and ref in (gone["info"].get("had") or ())
+            and same_name(own_name(gone), own_name(known)) for gone in self.store.peers(removed=True))
 
     def _unshown(self, peer, link):
         """Linked Mac `peer` names its own sign-in no more (it is removed there, or put away): a row that only showed it,

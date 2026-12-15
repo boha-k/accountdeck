@@ -4134,6 +4134,89 @@ class OwnReportTests(EpochTestCase):
 
 
 
+class HereAgainTests(EpochTestCase):
+    """§0A A45 point 1, added 00:43 (the second re-check's N-B): the owner removes the Laptop here while it has Work,
+    and links it again later. It brings Work as its own (`adopted`), above a row that names nobody. This Mac does have
+    a record of lending it, the removal's `info.had`: no line, no notice, and the merge plan gives Work to the Main
+    Mac. What stays the claim it is: an account the removed Laptop didn't have, here; the rest in StillAClaimTests."""
+    service = LinkService
+    says = staticmethod(UnexplainedHoldingTests.says)
+
+    @staticmethod
+    def told(main, mac, since=0):
+        """What the Main Mac says of `mac` as a claim: its history lines after the first `since`, its `claimed`
+        notices, and that Mac's `claimed`."""
+        events = main.engine.store.events(400)
+        return ([event["message"] for event in events[:len(events) - since] if f"{mac.name} says it has" in (
+            event["message"])], [one for one in main.engine.snapshot()["link"]["notice"] if one["kind"] == "claimed"],
+            main.link.store.peer(mac.id)["info"].get("claimed") or {})
+
+    def go_on(self, rig, main, laptop, times=3):
+        for _ in range(times):
+            self.settle(rig, main, laptop, rounds=2)
+            rig.live(protocol.OWN_SETTLE / 4 + 30)
+
+    def test_a_mac_linked_again_after_its_removal(self):
+        """While a session there uses Work, the plan's step waits for it, and nothing is told; then Work goes to the
+        Main Mac. Before, the Main Mac told a claim and advised removing the Laptop again."""
+        for provider, kind in (("claude_cli", "terminal"), ("codex", "codex")):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                main.link.moves.remove(laptop.id)
+                self.settle(rig, main, laptop, rounds=4)
+                session = laptop.session(kind)
+                since = len(main.engine.store.events(400))
+                rig.live(3600, step=600)
+                rig.link(main, laptop)
+                self.go_on(rig, main, laptop)
+                self.assertEqual(self.told(main, laptop, since), ([], [], {}))
+                session.end()
+                self.go_on(rig, main, laptop, 4)
+                self.assertEqual((self.told(main, laptop, since), rig.where(work)["on"]), (([], [], {}), ["Main"]))
+                rig.check()
+                rig.nothing_lost()
+                spare = main.add(provider, LAMBDA)              # one it didn't have, at a row that names nobody
+                rig.lend(spare, laptop)
+                rig.run()
+                laptop.tick()
+                epoch = self.link_of(main, spare, provider)["epoch"]
+                main.link.moves.on_holdings(laptop.id, [dict(self.says(provider, spare.identity, epoch),
+                                                             health="needs_signin")])
+                main.link.moves.on_holdings(laptop.id, [self.says(provider, spare.identity, epoch + 5, "adopted")])
+                self.assertEqual(list(self.told(main, laptop, since)[2]), [protocol.account_ref(provider,
+                                                                                               spare.identity)])
+
+
+class StillAClaimTests(EpochTestCase):
+    """§0A A45 point 1, added 00:43: beside the Laptop, removed here with Work, Work stays a claim from a Mac linked
+    before the removal, also one that calls itself Laptop now; in a `held` holding; and from a Mac linked after it under
+    another name."""
+    says = staticmethod(UnexplainedHoldingTests.says)
+    three = UnexplainedHoldingTests.three
+
+    def test_what_stays_a_claim(self):
+        for provider in ("claude_cli", "codex"):
+            for case in ("linked before, as Laptop", "held", "another name"):
+                with self.subTest(provider=provider, case=case):
+                    rig, main, laptop, hostile, work = self.three(provider)
+                    rig.lend(work, laptop)
+                    rig.run()
+                    laptop.tick()
+                    main.link.moves.remove(laptop.id)
+                    self.assertEqual(self.link_of(main, work, provider)["holder"], None)
+                    if case == "linked before, as Laptop":
+                        main.link.store.note_peer(hostile.id, own_name="Laptop")
+                    if case == "another name":
+                        rig.live(60)
+                        hostile = rig.mac("Desk")
+                        rig.link(main, hostile)
+                    epoch = self.link_of(main, work, provider)["epoch"]
+                    main.link.moves.on_holdings(hostile.id, [self.says(provider, work.identity, epoch + 4,
+                                                                       "held" if case == "held" else "adopted")])
+                    self.assertIn(protocol.account_ref(provider, work.identity),
+                                  main.link.store.peer(hostile.id)["info"].get("claimed") or {})
+
+
 class ExpireTests(EpochTestCase):
     """T5 of §6.14: a put-away sign-in goes after 7 days only when somebody has a working one of the account that was
     renewed since (§0A A14); never by the clock alone (§0A A13), never on a refused look (§0A A29 point 1); after a claim

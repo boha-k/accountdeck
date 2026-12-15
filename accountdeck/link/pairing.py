@@ -342,7 +342,7 @@ class Pairing:
         # has sent no ctl cannot have been lent anything; all it does is take a place and look like a second Mac.
         peers = [peer for peer in store.peers() if peer["mac"] != joiner.mac]
         earlier = [peer["mac"] for peer in peers
-                   if same_name(_own_name(peer), joiner.name) and "ctl" not in peer["seq_in"]]
+                   if same_name(own_name(peer), joiner.name) and "ctl" not in peer["seq_in"]]
         # Two Macs of one name can't be told apart on any page: the one that comes last gets a number (§0A A18, S7).
         # One name is what reads as one, whatever letters it is written in (same_name, §0A A34 point 6).
         name = numbered(joiner.name, [service.name(), *(peer["name"] for peer in peers if peer["mac"] not in earlier)])
@@ -1109,8 +1109,9 @@ def _name_key(name):
     return " ".join(unicodedata.normalize("NFKC", text.casefold().translate(_AS_I)).split())
 
 
-def _own_name(peer):
-    """The name a Mac of the link gave itself, before `numbered` set it apart (link_peers.info's `own_name`)."""
+def own_name(peer):
+    """The name a Mac of the link gave itself, before `numbered` set it apart (link_peers.info's `own_name`). The moves
+    ask it too (`Moves._here_again`)."""
     return peer["info"].get("own_name") or peer["name"]
 
 
