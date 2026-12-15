@@ -8,6 +8,7 @@ import json
 import threading
 import time
 import unittest
+import uuid
 from unittest import mock
 
 from accountdeck import __version__, alerts, cli_accounts, cli_auto, contract, fixtures
@@ -16,6 +17,7 @@ from accountdeck.link import carrier as carrier_module, deck, merge, protocol, s
 from accountdeck.link.moves import Moves
 from accountdeck.link.service import LinkService
 from accountdeck.platform.credstore import SERVICE
+from accountdeck.providers import fake
 from accountdeck.switch_cli import CLISwitch
 from tests import test_link_copied, test_link_merge
 from tests.test_link_rig import CODEX, SmallMoves
@@ -249,6 +251,27 @@ class DeckTests(RigTestCase):
         self.assertEqual(said(view), said(own))
         self.assertEqual((len(own["providers"]["antigravity"]["accounts"][0]["usage"]["groups"][0]["buckets"]) > 0,
                           [len(ids) for ids in said(own)[1]]), (True, [2]))
+
+    def test_an_account_in_use_that_is_not_saved_leaves_the_view_whole(self):
+        """§5.1: an unsaved row never travels, so `active` is null in the deck where the account in use isn't saved. Claude
+        Desktop on the Main Mac is on one, and Codex after `codex login` in a terminal. The deck named those rows, the
+        Linked Mac's view of the Main Mac broke the contract, and its page said AccountDeck isn't responding."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        main.add("codex", "work@example.test", live=True)
+        fake.build_fake_home(main.paths, claude_identity=str(uuid.UUID(int=1)), claude_org=str(uuid.UUID(int=2)),
+                             codex_identity=str(uuid.UUID(int=3)), now=rig.clock())
+        main.type_login("codex", "new@example.test")
+        rig.pass_time(protocol.DECK_GAP)
+        main.tick()
+        rig.run()
+
+        def in_use(state):
+            self.assertEqual(contract.validate_state(state), [])
+            return [state["providers"][app]["active"] for app in ("claude", "codex")]
+        self.assertEqual(in_use(main.engine.snapshot()), ["unsaved-claude", "unsaved-codex"])
+        self.assertEqual(in_use(laptop.engine.snapshot(main=True)), [None, None])
 
     def test_a_deck_is_cut_exactly_where_its_reader_would_refuse_it(self):
         """§0A A50: in each free part of a deck (protocol.DECK) stays what protocol.check allows there, to the last level."""

@@ -634,7 +634,8 @@ The dashboard shows one Mac at a time; the picker at the top right chooses which
 Mac: its whole deck with all four apps, and every button acts there, with the Main Mac's own plans and confirmations.
 While the Main Mac can't be reached its buttons are off, and the deck says when it was last heard from. A click that
 the Main Mac hasn't confirmed within 60 seconds (10 minutes over a shared folder) says so; it may still have run, and
-the next deck shows it.
+the next deck shows it. Where an app on the Main Mac uses an account AccountDeck hasn't saved, a Linked Mac says "No
+saved account in use": choose **Save** for it on the Main Mac.
 
 In the Linked Mac's own view, **Switch** on a Claude Code or Codex account of the deck brings that sign-in here; the
 Main Mac's copy goes out of use before the sign-in leaves it. The account goes back after 30 minutes without a session

@@ -82,6 +82,7 @@
       againIn: 'Again in {countdown}',
       agyHow: 'Runs agy’s own usage command once. AccountDeck never does that by itself.',
       none: 'No account in use',
+      noneThere: 'No saved account in use',      // another Mac's: one that isn't saved there is not told here
       noneHere: 'No account in use here',
       noneLead: 'Switch to one to use it.',
       noneLeadHere: 'Switch to one for {app} here. It goes back to {main} 30 minutes after the last session.',
@@ -111,6 +112,7 @@
     card: {
       region: 'Apps',
       notInUse: 'No account in use',
+      notInUseThere: 'No saved account in use',
       notInUseHere: 'No account in use here',
       notHeld: 'No account from {main}',
       out: 'Out',

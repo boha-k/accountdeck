@@ -16,8 +16,7 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   - The Macs pass notes through a relay that you deploy on your own Cloudflare account (`relay/`,
     [relay/README.md](relay/README.md)) or through a shared folder. Each note is encrypted and signed on the Mac
     that writes it, so the relay can neither read nor change one.
-  - The relay refuses made-up tokens sooner, and its README says how to name it and which Cloudflare account to put
-    it on; the app trusts a relay's answers and a shared folder's files less.
+  - The relay's README says which Cloudflare account to put it on, and why under a name nobody can guess.
   - Linking a Mac takes an invite that works once for 15 minutes, a code of 8 characters that the new Mac shows
     and you type on the Main Mac, and your review of what linking does with the new Mac's own sign-ins. Nothing
     changes there before you confirm.

@@ -126,7 +126,10 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
     if len(accounts) > protocol.ACCOUNTS_MAX:       # an honest sender never sends more (§0A A18): cut, and said
         diagnostics.log("link.deck_cut", lvl="warning", accounts=len(accounts), kept=protocol.ACCOUNTS_MAX)
         accounts = accounts[:protocol.ACCOUNTS_MAX]
-    providers = copy.deepcopy(raw["providers"])
+    providers, sent_ids = copy.deepcopy(raw["providers"]), {account["id"] for account in accounts}
+    for app in DECK_APPS:                           # the account in use isn't saved, or was cut: no row of it travels
+        if (block := providers.get(app)) and block.get("active") not in sent_ids:
+            block["active"] = None
     providers.get("claude_cli", {}).pop("enrollment", None)
     settings = {key: value for key, value in raw["settings"].items() if key not in LOCAL_SETTINGS}
     sent = raw["alerts"][:protocol.DECK_ALERTS]

@@ -141,7 +141,7 @@
       best ? button(t(H.switchTo, { label: AD.accounts.label(best) }), () => AD.app.run('switch', { provider: app, id: best.id }), { kind: 'primary', large: true, disabled: ctx.off }) : null,
     ];
     return el('section', { class: 'hero hero--empty', 'aria-labelledby': 'open-app', key: `${app} empty` }, top(app),
-      el('div', 'hero__none', el('p', 'hero__title', own ? H.noneHere : H.none), !own ? fill() : AD.macs ? AD.macs.foot(null, ctx) : null));
+      el('div', 'hero__none', el('p', 'hero__title', own ? H.noneHere : ctx.away ? H.noneThere : H.none), !own ? fill() : AD.macs ? AD.macs.foot(null, ctx) : null));
   }
 
   // ---- The other apps --------------------------------------------------------------------------------------------------
@@ -156,7 +156,7 @@
     const coming = pending && pending.kind === 'switch' && pending.provider === app ? maskEmail(pending.label) : null;
     const label = account ? AD.accounts.label(account) : '';
     const who = coming ? t(C.switching, { label: coming })
-      : !account ? (ctx.own && AD.model.SHARED.has(app) ? C.notInUseHere : C.notInUse)
+      : !account ? (ctx.own && AD.model.SHARED.has(app) ? C.notInUseHere : ctx.away ? C.notInUseThere : C.notInUse)
         : AD.model.signedOut(account, ctx) ? t(C.signedOut, { label }) : account.health === 'on_hold' ? t(C.onHold, { label }) : label;
     const binding = account && account.health !== 'on_hold' ? AD.model.limits(account, ctx).binding : null;
     const out = !!binding && binding.left <= AD.model.OUT;
