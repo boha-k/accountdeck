@@ -250,12 +250,28 @@ class _Restore:
 
     def _out_of_use(self, row):
         """"away": another Mac has the sign-in; "signin": nobody is known to. Frozen first, then the record, its stash and
-        the epoch beside it go, so that no moment has a usable row without its own sign-in."""
+        the epoch beside it go, so that no moment has a usable row without its own sign-in. A row with the mark of a
+        copied Mac has its sign-in put away before that (§0A A46)."""
         key, flags = row["id"], dict(row["flags"] or {})
         mark = flags.pop("copied", None) if not self.copy else None
+        if mark is not None:
+            self._put_copied_away(row, mark)
         if not is_frozen(row) or mark is not None:
             self.rows.update(key, owner="moved", flags=flags)
         _drop(self.vault, row)
+
+    def _put_copied_away(self, row, mark):
+        """§0A A46: the sign-in in a row with the mark, which may be the only one that works (N41), as J1 puts it away
+        (copied.copy_away): a `link-retired` with the mark, under J1's name for this copy and row, so that a second try
+        after a crash writes the same one, and the one J1 wrote, and J2's move, have that name too. The folder is from
+        before the join, as J2 takes `link_meta.copied` away: J1's put-away went with it. A folder from after J2 still
+        has J1's, and nothing here can make its name."""
+        from . import copied                    # here, not at the top: copied.py reads moves' names
+        state, provider, key = copied._state(self.moves), row["provider"], row["id"]
+        record = self.moves._record(key)
+        if state is None or _fingerprint(provider, record) is None:
+            return
+        self.moves._put_away(copied._away_id(state, key), provider, row["identity"], record, copied=mark)
 
     def _source(self, row):
         """The record a "here" account without one gets back (§6.11 step 1, §0A A10 point 9): only this holding's

@@ -12,7 +12,7 @@ from unittest import mock
 from accountdeck.config import SafetyViolation
 from accountdeck.core import VAULT_SUFFIX, DeckError, Store, is_frozen
 from accountdeck.engine import Engine
-from accountdeck.link import merge, moves as moves_module, protocol, restore
+from accountdeck.link import copied, merge, moves as moves_module, protocol, restore
 from accountdeck.link.service import LinkService
 from accountdeck.platform.keychain import KeychainError
 from accountdeck.providers import codex
@@ -667,6 +667,27 @@ class MergeTests(RestoreTestCase):
                 self.assertEqual((self.plan(laptop)["state"], rig.where(other)["on"]), ("done", ["Main"]))
                 rig.nothing_lost(solo)
 
+    def test_a_folder_from_before_k4_puts_nothing_away(self):
+        """§0A A33 point 5 stays for a row without the mark (A46 point 3). The data folder from right after the confirm,
+        put back once K4 has put the Laptop's own Work away, as the Main Mac has one that works: K4's `link-retired`
+        went with the folder. Step 1 takes Work's row out of use, and its sign-in goes with it, as before: nothing puts
+        it away again, and the plan ends."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, laptop, work, _solo, _other = self.merging(provider)
+                merge.confirm(laptop.link, self.plan(laptop)["rows"])
+                saved = laptop.copy()
+                rig.live(SETTLE + 90)
+                self.assertEqual((self.plan(laptop)["state"], len(laptop.link.moves._ids("link-retired-"))),
+                                 ("done", 1))
+                self.put_back(laptop, saved)
+                self.assertEqual((laptop.link.moves._ids("link-retired-"), laptop.record(work)), ([], None))
+                rig.live(SETTLE + 60)
+                self.assertEqual((self.plan(laptop)["state"], laptop.link.moves._ids("link-retired-"), laptop.asks()),
+                                 ("done", [], set()))
+                self.assertTrue(rig.where(work)["lost"])
+                rig.nothing_lost()          # the Main Mac's sign-in of Work works
+
     def test_a_folder_from_before_the_link_after_a_sign_in_by_hand(self):
         """§0A A31 point 2's walk. The Laptop came with Work; K3 adopted it and K4 gave it to the Main Mac. Then the
         owner signed in to Work by hand on the Laptop, and `adopt` holds that sign-in as `adopted` at a new epoch, the
@@ -908,6 +929,97 @@ class UnlinkPutBackTests(RestoreTestCase):
                     found.moves = Fake(_record={"link-retired-" + name: one}.get)
                     found.item = Fake(held={protocol.account_ref(provider, identity): Fake(move=move)})
                     self.assertEqual(found._named_put_away(row), expected)
+
+
+class CameAlongTests(RestoreTestCase):
+    """§0A A46 (P8-18): a restore puts away what came with a copied Mac; it doesn't delete it. The Air was set up from a
+    copy of the Laptop, which had borrowed Work, and a session on the Air renewed Work's login before AccountDeck first
+    started there (N41): the Laptop's is used up, and the Air has the only one that works. The Air joins, and J1 puts
+    that login away; then its folder from before the join is put back. Step 1 puts it away again, as J1 did and under
+    J1's name, before its row goes out of use. The real LinkService."""
+    service = LinkService
+
+    def air(self, provider):
+        """(rig, Main, Laptop, Work, the Air, a copy of the Air from before its join, J1's name for Work's row there,
+        which J2's move has too)."""
+        rig, main, laptop, work = self.two_macs(provider)
+        rig.lend(work, laptop)
+        settle(rig)
+        air = rig.mac("Air", copy_of=laptop.copy(), start=False)
+        session = air.session("terminal" if provider == "claude_cli" else "codex")
+        self.assertEqual(session.renew(), "saved")
+        session.end()                           # a copied Mac joins once no session uses what came along
+        air.start()
+        settle(rig)                             # F1 to F4
+        name = copied._away_id(copied._state(air.link.moves), air.account(work)["id"])
+        saved = air.copy()
+        rig.link(main, air)
+        settle(rig)
+        self.assertEqual([move["id"] for move in air.tables().moves if move["kind"] == "retire"], [name])
+        return rig, main, laptop, work, air, saved, name
+
+    def put_away(self, rig, air, work, name):
+        """Work's sign-in that works lies on the Air in J1's `link-retired`, with the mark, and nowhere else; its row is
+        out of use, without the mark and without a record."""
+        kept, row, where = air.link.moves._record("link-retired-" + name) or {}, air.account(work), rig.where(work)
+        self.assertEqual((kept.get("copied"), kept.get("identity"), row["owner"], row["flags"].get("copied"),
+                          air.record(work)), ("Laptop", work.identity, "moved", None, None))
+        self.assertEqual((where["on"], len(where["put away"]), air.link.moves._ids("link-retired-")), ([], 1, [name]))
+
+    def test_the_only_sign_in_that_came_along_is_put_away(self):
+        """Both apps, and then the rules for a marked one hold: once the Laptop says that its own is dead, T6 sends it
+        and the Main Mac takes it. (Codex's own is found dead by AccountDeck's renewal, once Codex there is on another
+        account: §0A A35 point 5.) Before, step 1 deleted it, and J1's had gone with the folder."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, _main, laptop, work, air, saved, name = self.air(provider)
+                self.put_back(air, saved)
+                settle(rig)
+                self.put_away(rig, air, work, name)
+                self.assertNotIn((provider, work.identity), air.asks())
+                if provider == "claude_cli":
+                    self.assertEqual(laptop.session().renew(), "refused")
+                else:
+                    laptop.add(provider, SOLO, live=True)
+                    settle(rig)
+                    laptop.renew(work, provider)
+                rig.live(1800, step=60)
+                self.assertEqual([move["state"] for move in air.tables().moves if move["kind"] == "deliver"], ["took"])
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_a_crash_at_every_step(self):
+        """The Air's start that puts its folder right, cut short after any step or before one, also by a power cut: the
+        next start puts the same sign-in away under the same name, and nothing is lost."""
+        kept = {}
+
+        def make(provider):
+            rig, _main, _laptop, kept["work"], air, saved, kept["name"] = self.air(provider)
+            air.stop()
+            air.put_back(saved)
+            return rig
+
+        def then(rig, _last):
+            settle(rig)
+            self.put_away(rig, rig["Air"], kept["work"], kept["name"])
+
+        for provider, power in ((provider, power) for provider in APPS for power in (False, True)):
+            with self.subTest(provider=provider, power=power):
+                self.assertGreater(crash_everywhere(lambda: make(provider), lambda rig: rig["Air"].start(), then,
+                                                    on="Air", meanwhile=(False,), power=power), 3)
+
+    def test_a_marked_row_without_a_record(self):
+        """Only the Air's database put back, beside today's vault: J3 deleted the row's record, and J1's put-away is
+        there. Nothing is put away again, and the row goes out of use as before."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, _main, _laptop, work, air, saved, name = self.air(provider)
+                self.assertIsNone(air.record(work))
+                at = air.link.moves._record("link-retired-" + name)["at"]
+                self.put_back(air, saved, "database")
+                settle(rig)
+                self.put_away(rig, air, work, name)
+                self.assertEqual(air.link.moves._record("link-retired-" + name)["at"], at)
 
 
 class VaultOnlyTests(RestoreTestCase):
