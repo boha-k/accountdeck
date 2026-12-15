@@ -1525,6 +1525,8 @@ class Moves:
         if provider == CLAUDE:                  # these say something about the Mac it comes from
             record = {part: value for part, value in record.items() if part not in (
                 "verified", "touched", "signed_in", "link_epoch", "link_move", "refresh_attempt")}
+            # The one its credentials give, as checked above: the other Mac may have written none, or another.
+            record["fingerprint"] = _fingerprint(provider, record)
         return {"v": 1, "move": move["id"], "record": record, "proof": None, **{part: move[part] for part in (
             "kind", "provider", "identity", "main_id", "giver", "epoch", "fingerprint", "swap_for")}}
 
@@ -1772,8 +1774,9 @@ class Moves:
             if row is None or is_frozen(row):
                 raise _Wait(CHANGED)
             if provider == CLAUDE:
-                works, named = self._works(row) and self._record(key) is not None, record.get("verified") == record.get(
-                    "fingerprint")
+                verified = record.get("verified")       # a `verified` that isn't there names nothing
+                works = self._works(row) and self._record(key) is not None
+                named = verified is not None and verified == record.get("fingerprint")
             else:
                 works, named = row["credential_state"] != "reauth_required" and self._record(key) is not None, True
             outcome = None

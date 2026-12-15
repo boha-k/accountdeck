@@ -1125,11 +1125,13 @@ class UnnamedDeliveryTests(DeliverTestCase):
     named never replaces one that works on the Main Mac. It goes into a row whose own doesn't work, unnamed, as before;
     and every delivery from another Mac leaves a line in the Main Mac's history that says what became of it."""
 
-    def forged(self, rig, main, laptop, work, email="evil@example.test", *, answers=False, checked=True):
+    def forged(self, rig, main, laptop, work, email="evil@example.test", *, answers=False, checked=True, keyless=False,
+               lost=False):
         """A Laptop in the wrong hands delivers a login of an account of its own, written as Work's. The Main Mac renews
         it (it is a real login), and its lookup of whose it is gets no answer, unless `answers`. Its SignIn. Not
         `checked`: where that login ends up filed under Work by the forgery itself (on the Laptop, which keeps a
-        declined one, or in a row whose own sign-in doesn't work), the rig's check would stop at it."""
+        declined one, or in a row whose own sign-in doesn't work), the rig's check would stop at it. `keyless`: the
+        record has no `fingerprint` key; `lost`: the Main Mac's renewal of it gets no answer."""
         if not checked:
             rig.check = lambda *args, **kwargs: None
         evil, (credentials, account) = rig.authority.sign_in("claude_cli", email)
@@ -1144,6 +1146,10 @@ class UnnamedDeliveryTests(DeliverTestCase):
                 return asks(method, url, token=token, **how)
             adapter.http = http
         rig.may_lose(evil)
+        if keyless:
+            del record["fingerprint"]
+        if lost:
+            rig.authority.next("lost", mac=main.name, identity=evil.identity)
         laptop.link.moves.deliver("claude_cli", record, discard=lambda: None)
         for _ in range(4):
             rig.run()
@@ -1169,6 +1175,21 @@ class UnnamedDeliveryTests(DeliverTestCase):
         main.use(WORK)
         self.assertEqual(main.live(), work.identity)
         rig.nothing_lost(evil)                          # the forged one lies put away
+
+    def test_one_without_its_fingerprint_whose_renewal_gets_no_answer(self):
+        """The lead's reading of `90314e8`: a sealed record may carry no `fingerprint` key, and after a renewal that gets
+        no answer it goes on as it came. The key is the one its credentials give, and only a `verified` that is there
+        names a sign-in: it is put away unnamed, the stored one stays, and the move ends. Before, None read as named,
+        and saving it failed on the missing key at each pass, so the move never ended."""
+        rig, main, laptop, work = self.two_macs()
+        before = main.record(work)["fingerprint"]
+        evil = self.forged(rig, main, laptop, work, keyless=True, lost=True)
+        (away,) = [main.link.moves._record("link-retired-" + name) for name in main.link.moves._ids("link-retired-")]
+        self.assertEqual((main.record(work)["fingerprint"], away["unnamed"], [(move["kind"], move["state"]) for move in (
+            main.tables().moves)]), (before, True, [("deliver", "took")]))
+        self.assertEqual(away["record"]["fingerprint"], main.tables().moves[0]["fingerprint"])
+        self.assertEqual([place.partition(":")[0] for place in rig.where(evil)["put away"]], ["Main"])
+        rig.nothing_lost(evil)
 
     def test_the_next_one_is_declined_while_one_lies_put_away(self):
         """They don't pile up: one put away for each account, and the next is declined `unverified`. Before, three of
