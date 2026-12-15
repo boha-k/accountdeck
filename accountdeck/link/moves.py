@@ -653,9 +653,9 @@ class Moves:
         return max(0.0, min(pause, tries[0]["closed"] + pause - self.engine.clock()))       # whatever the clock says
 
     # ---- a give: what lend and give back share (§6.3, §6.4) ----
-    def _begin(self, kind, row, receiver, *, swap_for=None, main_id=None, epoch=None):
+    def _begin(self, kind, row, receiver, *, swap_for=None, main_id=None, epoch=None, next_to=None):
         """G1, B2, T2: the move is on record, and the account is nobody else's to touch (CLIAccounts.moving). `epoch`:
-        the move's, else next_epoch()."""
+        the move's, else next_epoch(). `next_to`: the take that a retire may stand beside (`_own_out`)."""
         provider, identity, key = row["provider"], row["identity"], row["id"]
         me, link = self.store.meta("mac"), self.store.account(provider, identity)
         # A row whose record is gone is retired as a dead one is: T3 keeps nothing of it (the merge plan's ask).
@@ -675,7 +675,8 @@ class Moves:
             move = os.urandom(16).hex()
             self.store.add_move(move, kind=kind, provider=provider, identity=identity, giver=me, receiver=receiver,
                                 epoch=self.store.next_epoch() if epoch is None else epoch, side="giver", state="freezing",
-                                main_id=main_id, fingerprint=fp, spent=self._older(provider, key, fp), swap_for=swap_for)
+                                main_id=main_id, fingerprint=fp, spent=self._older(provider, key, fp),
+                                swap_for=swap_for, next_to=next_to)
         self.engine.bump()
         return self.store.move(move)
 
@@ -1379,6 +1380,29 @@ class Moves:
             if move["state"] == "taking" and move["id"] not in listed and not self.vault.path(IN + move["id"]).exists():
                 self._try(self._decline, move, "forgotten")         # its giver doesn't offer it any more
 
+    def _own_out(self, move):
+        """§0A A35 point 1, before a return is declined: where it met this Mac's own sign-in of the account usable above
+        its epoch (a Codex one that works stays for the take, `_newer_back`), that one goes out of use first, as
+        `_holding` would take it out at the giver's next ctl: kept, a claim where no lend to that Mac at that epoch is
+        on record here, and the giver the holder at the return's epoch. Else the giver, which takes the account back on
+        the decline, and this Mac would both have it usable. False while that can't be done yet (another move of the
+        account is open, a lock is busy): the decline waits, and the giver's next ctl brings the return again."""
+        provider, identity, giver, me = move["provider"], move["identity"], move["giver"], self.store.meta("mac")
+        peer = self.store.peer(giver)
+        if move["kind"] != "return" or self.store.role() != "main" or peer is None or peer["removed"] is not None:
+            return True
+        row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
+        if row is None or is_frozen(row) or link is not None and link["holder"] not in (None, me) or (
+                self._known_epoch(provider, identity) >= move["epoch"]):
+            return True
+        beside = self.store.open_move(provider, identity)
+        if beside is not None and beside["id"] != move["id"]:
+            return False
+        self._now_there(giver, row, move["epoch"], status="lent", next_to=beside and beside["id"],
+                        claim=not self._lent_to(giver, provider, identity, move["epoch"]))
+        row = self.rows.find(provider, identity)
+        return row is None or is_frozen(row)
+
     def _decide(self, peer, offer):
         """R1 and R2. While this Mac can't decide, it gives no answer, for DECIDE_WITHIN at most. It has no copy of the
         sign-in then, so "busy" is always safe."""
@@ -1392,6 +1416,8 @@ class Moves:
             removed = self.store.peer(peer)["removed"] is not None
             if removed or self._too_many(peer):
                 if name not in self._unwritten.setdefault(peer, {}):
+                    if offer["kind"] == "return" and not self._own_out({**offer, "id": name}):
+                        return
                     self._unwritten[peer][name] = (offer["epoch"], reason or "busy")
                     if not removed:
                         self._changed()
@@ -1410,6 +1436,8 @@ class Moves:
                           receiver=self.store.meta("mac"), epoch=offer["epoch"], main_id=offer["main_id"],
                           fingerprint=offer["fingerprint"], otk=offer["otk"], swap_for=offer["swap_for"])
             if reason is not None:
+                if offer["kind"] == "return" and not self._own_out({**fields, "id": name}):
+                    return                      # decided again at the giver's next ctl, once that can be done
                 with self._step():
                     self.store.add_move(name, state="declined", reason=reason, **fields)
                     if reason == "stale_epoch":     # the giver goes again above it: this note's floor tells it (§6.2)
@@ -1936,7 +1964,10 @@ class Moves:
             self.vault.remove(IN + move["id"])
 
     def _decline(self, move, reason):
-        """Nothing usable was stored, or the `link-in` says why not. Written down before it is answered."""
+        """Nothing usable was stored, or the `link-in` says why not. Written down before it is answered, and only once
+        this Mac's own sign-in of a return's account is out of use where it must be (`_own_out`): till then it waits."""
+        if not self._own_out(move):
+            return
         with self._step():
             self.store.set_move(move["id"], "declined", reason=reason)
         diagnostics.log("link.declined", kind=move["kind"], move=protocol.short_ref("mv", move["id"]), reason=reason)
@@ -2451,7 +2482,8 @@ class Moves:
         lists it neither in `holdings` nor in `moves`, or says its sign-in is dead: a holder without a working sign-in
         does not hold. A `refused` one still holds (§0A A29 point 1). Then each of its holdings (`_holding`), and each
         sign-in of its own (`adopted`, `_shown`); one that it no longer names goes (`_unshown`). An open move of the
-        account comes first. A claim's notice goes once that Mac no longer names the account."""
+        account comes first. A claim's notice goes once that Mac no longer names the account, in its holdings or in its
+        moves: one on its way is in neither, and a claim made as its return is declined (`_own_out`) stands."""
         for peer, held in list(self._held_there.items()):
             known = self.store.peer(peer)
             if known is None or known["removed"] is not None:
@@ -2480,8 +2512,8 @@ class Moves:
                     self._holding(peer, one)
                 elif one["status"] == "adopted":
                     self._shown(peer, one)
-            claimed = known["info"].get("claimed") or {}
-            refs = {protocol.account_ref(*key) for key in held}
+            claimed = self.store.peer(peer)["info"].get("claimed") or {}     # with the claims made just now
+            refs = {protocol.account_ref(*key) for key in (*held, *listed)}
             ended = {ref: self.engine.clock() for ref, gone in claimed.items() if gone is None and ref not in refs}
             if ended:
                 self.store.note_peer(peer, claimed={**claimed, **ended})
@@ -2608,18 +2640,18 @@ class Moves:
         diagnostics.log("link.unshown", provider=provider, mac=protocol.short_ref("mac", peer), removed=only_shows)
         self._changed()
 
-    def _now_there(self, holder, row, epoch, *, status, claim=False):
+    def _now_there(self, holder, row, epoch, *, status, claim=False, next_to=None):
         """The Main Mac writes who has the account now. Its own usable copy is put away first, in the same retire (T3,
         T4): else the next `/login` here would be saved as this Mac's own, and two Macs would have the account. A claim
         is told in the same step, wherever it is met (§0A A38 point 1): by `_retired` where this Mac's own sign-in was
         put away for it, else here, where nothing of this Mac's own was. A Mac named the holder is noted as such
-        (`_named_holder`)."""
+        (`_named_holder`). `next_to`: `_begin`'s."""
         provider, identity = row["provider"], row["identity"]
         if not is_frozen(row):
             if holder is not None:
                 self._named_holder(holder, provider, identity, epoch)
             self._retire(provider, identity, lambda _answer: None, epoch=epoch, checks=False, receiver=holder,
-                         status=status, claim=claim and holder is not None)
+                         status=status, claim=claim and holder is not None, next_to=next_to)
             return
         new = False
         with self._step():
@@ -3264,7 +3296,8 @@ class Moves:
         answer = self.queue.ask(lambda tell: self._retire(provider, identity, tell), None)
         return {"waiting": self._say(BUSY)} if answer is None else answer
 
-    def _retire(self, provider, identity, tell, *, epoch=None, checks=True, receiver=None, status=None, claim=False):
+    def _retire(self, provider, identity, tell, *, epoch=None, checks=True, receiver=None, status=None, claim=False,
+                next_to=None):
         """T1 to T4 of §6.14: B1 to B5 of §6.4 with a move of kind `retire`, whose giver is this Mac, then the sign-in is
         put away and the account is nobody's here. `checks`: T1, and the sessions of B2 and B4; a copy that a higher
         epoch elsewhere outdated goes without them, a running session going on with the access token it has, and a
@@ -3272,7 +3305,8 @@ class Moves:
         account's own. On the Main Mac (§6.11) its own sign-in is kept, Codex's too, and a login that is live in Claude
         Code is a ghost from then on (§6.1) instead of being taken out; `receiver` is the Mac that has the account now,
         `status` what T4 writes into the link row, and `claim` says that Mac's word alone tells it (§0A A10). A row whose
-        record is gone goes as a dead one does; a login live in the app is saved again first, as always."""
+        record is gone goes as a dead one does; a login live in the app is saved again first, as always. `next_to`:
+        `_begin`'s."""
         me, main = self.store.meta("mac"), self.store.role() == "main"
         row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
         if row is None or is_frozen(row) or link is not None and link["holder"] not in (None, me):
@@ -3304,7 +3338,7 @@ class Moves:
                             self._unused(provider, record, live)
                         # On the Main Mac its own row's id is the account's `main_id`, by which readings are found.
                         move = self._begin("retire", row, receiver or me, epoch=max(own, epoch or 0),
-                                           main_id=key if main else link and link["main_id"])
+                                           main_id=key if main else link and link["main_id"], next_to=next_to)
                         tell({"move": move["id"]})
                         if clear:
                             self._clear(move, check, sessions=checks)

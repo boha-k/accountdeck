@@ -3212,6 +3212,42 @@ class NewerReturnTests(TwoMacsTestCase):
                                            "than the sign-in here, which was put away.")
                 rig.nothing_lost(*[work] * dead)
 
+    def test_a_declined_one_leaves_no_second_usable_copy(self):
+        """§0A A35 point 1 (P8-9, S19's walk 17 in its shape): the whole Main Mac is put back from a copy made before it
+        lent Work (Codex), and the Laptop's return of Work comes after. It is above the epoch the Main Mac knows, and
+        the Main Mac's own Work works, so that stays for the take (§0A A18 point 3 c); but the return can't be opened,
+        as the key it is sealed to is newer than the copy: declined `unreadable`. Before that is told, the Main Mac's
+        own goes out of use: kept, a claim (no lend to the Laptop at that epoch is on record), the Laptop the holder at
+        the return's epoch. The Laptop has Work back, and only it can use it. Before, both could, until its next ctl."""
+        rig, main, laptop, work = self.two_macs("codex")
+        saved = main.copy()
+        rig.lend(work, laptop)
+        rig.run()
+        rig.give_back(work)                     # its take uses the Main Mac's key, which the copy has, and replaces it
+        rig.run()
+        rig.lend(work, laptop)
+        rig.run()
+        laptop.tick()
+        rig.partition(main, laptop)
+        rig.give_back(work)
+        rig.run()
+        main.stop()
+        main.put_back(saved, "whole")
+        main.start()
+        rig.partition(main, laptop, on=False)
+        self.settle(rig, laptop, main)
+        (back,) = [move for move in main.tables().moves if move["kind"] == "return"]
+        (away,) = [move for move in main.tables().moves if move["kind"] == "retire"]
+        link = main.link.store.account("codex", work.identity)
+        self.assertEqual((back["state"], back["reason"], away["state"], away["epoch"]),
+                         ("declined", "unreadable", "retired", back["epoch"]))
+        self.assertEqual((link["holder"], link["status"], link["epoch"]), (laptop.id, "lent", back["epoch"]))
+        self.assertEqual(main.link.store.peer(laptop.id)["info"]["claimed"],
+                         {protocol.account_ref("codex", work.identity): None})
+        self.assertEqual((rig.where(work)["on"], [place.partition(":")[0] for place in rig.where(work)["put away"]]),
+                         (["Laptop"], ["Main"]))
+        rig.nothing_lost()
+
     def test_a_newer_return_cut_short(self):
         """R2 and R5's crash column: the return is taken, or declined and back on the Laptop, and one Mac at most can
         use the sign-in. Once the Main Mac has put its own away at the return's epoch, the same offer is `stale_epoch`

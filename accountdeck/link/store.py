@@ -422,11 +422,12 @@ class LinkStore:
                                (fingerprint,)))
 
     def add_move(self, move_id, *, kind, provider, identity, giver, receiver, epoch, side, state, main_id=None,
-                 reason=None, fingerprint=None, spent=None, otk=None, swap_for=None):
+                 reason=None, fingerprint=None, spent=None, otk=None, swap_for=None, next_to=None):
         """Writes a new move in its first state; False, changing nothing, when the id is known: a move is decided once
         (§6.1). Refuses a second open move of one account, but for one that may wait beside it (`waiting`): a delivery,
-        and a retire whose reason is TYPED. A `kind` of protocol.LOCAL_KINDS is this Mac's alone. `spent`: one
-        fingerprint or a list."""
+        and a retire whose reason is TYPED; and but for the retire of this Mac's own sign-in beside `next_to`, the take
+        of a return that is declined next (§0A A35 point 1). A `kind` of protocol.LOCAL_KINDS is this Mac's alone.
+        `spent`: one fingerprint or a list."""
         if protocol.HEX32.fullmatch(move_id or "") is None:
             raise ValueError("A move id is 32 hex digits.")
         if kind not in protocol.MOVE_KINDS + protocol.LOCAL_KINDS or provider not in protocol.LINK_PROVIDERS or (
@@ -442,6 +443,9 @@ class LinkStore:
                 beside = [move for move in self.waiting(provider, identity) if move["kind"] == kind]
             else:
                 beside = state in protocol.OPEN_STATES and self.open_move(provider, identity)
+                if beside and kind == "retire" and (beside["id"], beside["kind"], beside["side"], beside["state"]) == (
+                        next_to, "return", "receiver", "taking"):
+                    beside = None
             if beside:
                 raise ValueError("That account already has an open move.")
             spent = _spent(spent)
