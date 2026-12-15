@@ -817,9 +817,10 @@ class EndTests(RestoreTestCase):
 class UnlinkPutBackTests(RestoreTestCase):
     """§0A A40 point 8 (REVIEW-END-CODE F5): the Laptop's own sign-in of Work (S1) was put away at linking and its
     folder copied; at Unlink U4 brought S1 back, and then the copy was put back. The start finds the link ended. Only
-    the put-away sign-in that the item's `held` names goes back into its row, and ask F5-1 of reports/P3-restore.md has
-    the item name the one that U4 brought back. One that a delivery of T6 took to the Main Mac since the copy never
-    comes back: it went when the Main Mac took it, so U4 can't have brought it back. The real LinkService."""
+    the put-away sign-in that the item's `held` names goes back into its row. That the item Unlink leaves doesn't name
+    the one U4 brought back is a limit of 2.4 (§0A A40 point 8, A48 point 7). One that a delivery of T6 took to the
+    Main Mac since the copy never comes back: it went when the Main Mac took it, so U4 can't have brought it back. The
+    real LinkService."""
     service = LinkService
 
     def own(self, provider):
@@ -833,7 +834,7 @@ class UnlinkPutBackTests(RestoreTestCase):
     def unlink_and_put_back(self, rig, laptop, saved, work, *, named=True):
         """Unlink until the Laptop's link has ended, then its copy put back and AccountDeck started; answers the item as
         Unlink left it. With `named` the item's `held` of Work names the put-away one that U4 brought back, the newest,
-        as ask F5-1 will have it."""
+        as an item that named it would; Unlink's doesn't (a limit of 2.4, §0A A40 point 8)."""
         provider, moves = work.provider, laptop.link.moves
         newest = (moves._put_aways().get((provider, work.identity)) or [(None, None)])[0][0]
         moves.unlink()
@@ -867,7 +868,7 @@ class UnlinkPutBackTests(RestoreTestCase):
         """Before, the Laptop asked for a sign-in of Work, and in a30d S1 had been the only one that worked."""
         self.walks(named=True)
 
-    @unittest.expectedFailure       # waits for ask F5-1 of reports/P3-restore.md: the item names what U4 brought back
+    @unittest.expectedFailure       # a limit of 2.4 (§0A A40 point 8, A48 point 7): it waits for nothing
     def test_what_u4_brought_back_comes_back_with_the_item_unlink_leaves(self):
         self.walks(named=False)
 
@@ -1275,23 +1276,27 @@ class TookFromTheItemTests(RestoreTestCase):
         """Point 3, the Main Mac as the one that took: it takes a return, and its terminals switch to the account; its
         whole data folder is put back from before the take, and the Laptop from before it heard the answer, so it offers
         the return again. The Main Mac answers "took": by the restore's step 4, which brings the move back from the item
-        where the folder has the account's row, else by R1 (point 2). Its login comes back into the row from the
-        terminals (`mirror`). (Codex: reports/P3.md, A43.)"""
-        rig, main, laptop, work = self.two_macs("claude_cli")
-        rig.lend(work, laptop)
-        rig.run()
-        laptop.tick()
-        move = rig.give_back(work)["move"]
-        mid, before = laptop.copy(), main.copy()
-        rig.run()
-        main.use(work, "claude_cli")
-        self.put_back(main, before)
-        self.put_back(laptop, mid, "whole")
-        rig.live(protocol.HEARTBEAT + 60, step=60)
-        self.assertEqual((laptop.link.store.move(move)["state"], main.link.store.move(move)["state"],
-                          rig.where(work)["on"]), ("took", "took", ["Main"]))
-        rig.check()
-        rig.nothing_lost()
+        where the folder has the account's row, else by R1 (point 2). Its login comes back into the row: Claude Code's
+        from the terminals (`mirror`), Codex's by the repair after the restore, as it has come back (point 6,
+        CameBackTests)."""
+        for provider in APPS:
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.two_macs(provider)
+                rig.lend(work, laptop)
+                rig.run()
+                laptop.tick()
+                move = rig.give_back(work)["move"]
+                mid, before = laptop.copy(), main.copy()
+                rig.run()
+                main.use(work, provider)
+                self.put_back(main, before)
+                self.put_back(laptop, mid, "whole")
+                rig.live(protocol.HEARTBEAT + 60, step=60)
+                self.assertEqual((laptop.link.store.move(move)["state"], main.link.store.move(move)["state"],
+                                  rig.where(work)["on"]), ("took", "took", ["Main"]))
+                self.assertIsNotNone(main.record(work))
+                rig.check()
+                rig.nothing_lost()
 
     def test_not_where_the_sign_in_is_gone_here_too(self):
         """Where the app here is on another account by then, the folder put back lost the sign-in here: the offer is
@@ -1368,6 +1373,29 @@ class CameBackTests(RestoreTestCase):
     def put_away_on_main(self, rig, work):
         self.assertEqual(([place.partition(":")[0] for place in rig.where(work)["put away"]], rig.where(work)["lost"]),
                          (["Main"], False))
+
+    def test_a_login_renewed_while_it_was_away(self):
+        """The Main Mac's walk with a login that the Laptop's Codex renewed while it had Work: not one the Main Mac gave
+        away, so the repair saved it before this rule too, and still does."""
+        rig, main, laptop, work, move = self.returned(renewed=True)
+        rig.live(protocol.HEARTBEAT + 60, step=60)
+        self.assertEqual((main.link.store.move(move)["state"], rig.where(work)["on"], main.record(work) is not None),
+                         ("took", ["Main"], True))
+        rig.check()
+        rig.nothing_lost()
+
+    def test_a_linked_mac_that_borrows_the_same_login_twice(self):
+        """The Laptop's folder put back from between the return and the second take, Codex on the login: the repair
+        after the restore saves it, the account asks for nothing, and a switch away keeps it."""
+        rig, main, laptop, work = self.lent_twice()
+        rig.live(protocol.HEARTBEAT + 60, step=60)
+        self.assertEqual((rig.where(work)["on"], laptop.record(work) is not None), (["Laptop"], True))
+        rig.nothing_lost()
+        laptop.add("codex", OTHER)
+        laptop.use(OTHER, "codex")
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        rig.check()
+        rig.nothing_lost()
 
     def test_before_the_repair(self):
         """With the record missing and the restore's repair not run, Work leaves Codex on the Main Mac by a claim, by a
