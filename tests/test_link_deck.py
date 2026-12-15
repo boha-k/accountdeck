@@ -2111,6 +2111,36 @@ class ClaimTests(RigTestCase):
         self.assertEqual(deck._claimed(main.link), {})
 
 
+class EndOfLinkTests(RigTestCase):
+    """§6.8 and §6.9: the end of a Linked Mac's link leaves one line in its own history, from `link_meta.left`, which
+    the moves write (reports/P3.md, "For the lead" 44)."""
+    service = LinkService
+
+    @staticmethod
+    def lines(mac):
+        return [event["message"] for event in mac.engine.store.events(50) if "this Mac" in event["message"]]
+
+    def test_unlink_and_a_removal_each_leave_one_line_on_the_mac_that_leaves(self):
+        rig = self.rig(moves=Moves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        rig.link(main, laptop, air)
+        laptop.link.moves.unlink()
+        ref = protocol.short_ref("mac", air.id)
+        plan = main.engine.action("link-remove-plan", {"mac": ref})["plan"]
+        main.engine.action("link-remove", {"mac": ref, "plan_id": plan["plan_id"]})
+        for _ in range(6):
+            for mac in rig.macs:
+                mac.tick()
+            rig.run()
+        laptop.link.connect(None)               # once: the link's end is not told again
+        self.assertEqual([(mac.link.store.role(), self.lines(mac)) for mac in (laptop, air)], [
+            ("standalone", ["Unlinked this Mac from Main."]),
+            ("standalone", ["Main removed this Mac from the link. What it held stays here."])])
+        self.assertEqual(self.lines(main), [])
+        self.assertEqual(words.ended("removed", words.THE_MAIN),
+                         "The Main Mac removed this Mac from the link. What it held stays here.")
+
+
 class SettingsTests(RigTestCase):
     """What the Engine reads of its settings when it starts."""
     service = LinkService

@@ -261,6 +261,13 @@ def not_finished(mac, text, error):
     return f"{mac}’s request “{text}” didn’t finish: {error}"
 
 
+def ended(why, main):
+    """The line in this Mac's own history when its link has ended (§6.8, §6.9): `why` as link_meta.left says it."""
+    if why == "removed":
+        return f"{'The Main Mac' if main == THE_MAIN else main} removed this Mac from the link. What it held stays here."
+    return f"Unlinked this Mac from {main}."
+
+
 def calls_itself(old, new):
     """The Main Mac's history line when a Linked Mac renamed itself (§0A A18 point 6): `new` as the Main Mac shows it."""
     return f"{old} now calls itself {new}."

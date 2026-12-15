@@ -2114,10 +2114,22 @@ class LinkService:
                 pass
         self.role = "standalone" if self.copied else self.store.role()
         self.unsent, self._renew, self.failures, self.failing, self.retry_at = True, False, 0, None, 0.0
+        if self.role == "standalone" and not self.copied:
+            self._told_the_end()
         if carrier is not None:
             self._threads_up()
             self._wake.set()
             self._kick.set()
+
+    def _told_the_end(self):
+        """The line in this Mac's own history that its link has ended (§6.8, §6.9), once: from `link_meta.left`, which
+        the moves write at Unlink and when the Main Mac removed this Mac. `told` in it says the line is written."""
+        left = self.store.meta("left")
+        if not isinstance(left, dict) or left.get("told") or left.get("why") not in ("removed", "unlinked"):
+            return
+        main = left.get("main") if isinstance(left.get("main"), str) and left.get("main") else words.THE_MAIN
+        self.engine.store.event("link", words.ended(left["why"], main))
+        self.store.set_meta(left={**left, "told": True})
 
     def _open_link(self):
         """The carrier of this Mac's link, once its start is through: from the secrets item. Not on a copied Mac, nor
