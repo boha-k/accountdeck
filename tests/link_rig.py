@@ -1320,7 +1320,7 @@ class RigLink(LinkService):
                 self.ready = self.copied = True
                 return True
             if standing.data == "restored":
-                self.moves.restore(standing)
+                self.told = self.moves.restore(standing)       # as the service keeps it: Engine._finish_start reads it
             elif standing.data == "ahead":         # as the service: the item, then the barrier (§0A A27 point 2)
                 self.raise_ledger()
             self.role = self.store.role()
