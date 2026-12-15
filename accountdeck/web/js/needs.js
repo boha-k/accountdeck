@@ -128,13 +128,20 @@
     link_keys: ({ args }) => [say(N.keysTitle, args), tell(N.keysDetail, args)],
     relay_lost: ({ args }) => [N.relayLostTitle,
       args.deleted ? (args.main ? t(N.relayDeletedThere, args) : N.relayDeleted) : args.main ? t(N.relayLostThere, args) : N.relayLostDetail],
-    // Read on the Mac it names (its key ends in that Mac's ref), it can't tell the owner to remove the Mac they sit at.
-    // Made in a goodbye (`left`), it stands after that Mac has gone: no Mac to remove is named (§0A A36 point 2).
+    // Read on the Mac it names (its key holds that Mac's ref), it can't tell the owner to remove the Mac they sit at.
+    // Made in a goodbye (`left`), it stands after that Mac has gone: no Mac to remove is named (§0A A36 point 2). Where
+    // the Main Mac had no sign-in of its own to put away (`away: false`, keyed `claimed:unlent:`), it says there is no
+    // record of lending it, never that one was put away (§0A A38 point 4), as its alert does.
     claimed: ({ args, key }, ctx) => {
       const values = { ...args, main: args.main || ctx.main, names: together(args.labels), label: (args.labels || [])[0] };
-      if (args.left) return [say(N.claimedTitle, values), tell(plural((args.labels || []).length, N.claimedLeft, N.claimedLeftMany), values)];
-      const here = !!ctx.me.ref && key === `claimed:${ctx.me.ref}`;
-      const detail = here ? plural((args.labels || []).length, N.claimedHere, N.claimedHereMany) : plural((args.labels || []).length, N.claimedOne, N.claimedMany);
+      const n = (args.labels || []).length;
+      if (args.left) {
+        const gone = args.away === false ? plural(n, N.claimedNoneLeft, N.claimedNoneLeftMany) : plural(n, N.claimedLeft, N.claimedLeftMany);
+        return [say(N.claimedTitle, values), tell(gone, values)];
+      }
+      const here = !!ctx.me.ref && String(key || '').split(':').includes(ctx.me.ref);
+      const detail = args.away === false ? (here ? plural(n, N.claimedNoneHere, N.claimedNoneHereMany) : plural(n, N.claimedNone, N.claimedNoneMany))
+        : here ? plural(n, N.claimedHere, N.claimedHereMany) : plural(n, N.claimedOne, N.claimedMany);
       return [say(N.claimedTitle, values), tell(detail, values), here];
     },
     // Whose account it is, by the e-mail its proof showed: never by its label alone, which the other Mac chose. Read on

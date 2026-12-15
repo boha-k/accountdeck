@@ -1430,9 +1430,11 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 
 .choice__pick input { width: var(--dot); height: var(--dot); margin: 2px 0 0; accent-color: var(--accent); }
 /* The ring takes the radio's shape (REVIEW-DESIGN-2 F6). WebKit draws a radio's own outline square whatever its radius, so
-   the ring is drawn round, over the radio, by its label. */
-.choice__pick input[type="radio"]:focus-visible { outline: none; }
-.choice__pick:has(> input[type="radio"]:focus-visible)::before {
+   the ring is drawn round, over the radio, by its label. In a sheet it follows the keyboard (data-pointer, sheet.js), not
+   :focus-visible alone: WebKit doesn't count a radio the arrow keys moved to as :focus-visible. */
+.choice__pick input[type="radio"]:focus { outline: none; }
+.choice__pick:has(> input[type="radio"]:focus-visible)::before,
+.sheet:not([data-pointer]) .choice__pick:has(> input[type="radio"]:focus)::before {
   content: '';
   position: absolute;
   left: var(--pad-x);
@@ -1446,7 +1448,8 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 }
 .sheet[data-pointer] .choice__pick:has(> input[type="radio"]:focus-visible)::before { content: none; }
 @media (forced-colors: active) {
-  .choice__pick:has(> input[type="radio"]:focus-visible)::before { outline-color: Highlight; }
+  .choice__pick:has(> input[type="radio"]:focus-visible)::before,
+  .sheet:not([data-pointer]) .choice__pick:has(> input[type="radio"]:focus)::before { outline-color: Highlight; }
 }
 .choice__name { font-weight: var(--weight-bold); }
 .choice__what { grid-column: 2; color: var(--label-2); }

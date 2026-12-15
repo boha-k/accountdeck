@@ -116,10 +116,11 @@
     const card = (drained, ...parts) => el('section', { class: ['hero', drained && 'hero--drained'], 'aria-labelledby': 'open-app', key: `${app} ${account.id}` }, parts);
     const name = AD.accounts.nameButton(account, ctx, 'hero__name');
     // Nothing works with it: words where the number was. The item beside the card has the button; a Linked Mac's own view
-    // has no such item, so there the card says where to sign in.
+    // has no such item for the Main Mac's sign-in, so there the card says where to sign in. One this Mac holds is signed
+    // in again here, as on a Mac on its own (SPEC §6.5).
     const signedOut = AD.model.signedOut(account, ctx);
     if (!ctx.loading && (signedOut || account.health === 'on_hold')) {
-      const why = !signedOut ? maskEmail((account.error || {}).message) : own ? t(AD.copy.hero.signedOutThere, { main: ctx.main }) : null;
+      const why = !signedOut ? maskEmail((account.error || {}).message) : own && account.place !== 'here' ? t(AD.copy.hero.signedOutThere, { main: ctx.main }) : null;
       return card(true, top(app, AD.accounts.more(account, ctx)),
         el('div', 'hero__none', name, el('p', 'hero__state', signedOut ? AD.copy.hero.signedOut : AD.copy.row.onHold), why ? el('p', 'hero__lead', why) : null));
     }

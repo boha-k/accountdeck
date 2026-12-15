@@ -57,11 +57,14 @@
   // ---- Remove a Mac -------------------------------------------------------------------------------------
 
   /** What the owner can do at the provider if that Mac is lost: one sentence per app, Claude's first, each naming the
-   * accounts it is about (SPEC §0A A20; DESIGN §0 point 28). A Codex account never gets Claude's sentence. */
+   * accounts it is about (SPEC §0A A20; DESIGN §0 point 28). A Codex account never gets Claude's sentence. "If {mac} is
+   * lost" is said once: after Claude's sentence, Codex's goes without it (the lead, follow-up 7). */
   function ifLost(items, about) {
     const L = words();
     const of = (provider) => [...new Set(items.filter((item) => item.provider === provider).map((item) => item.label))];
-    return [some(of('claude_cli'), L.lostClaude, L.lostClaudeMany, about), some(of('codex'), L.lostCodex, L.lostCodexMany, about)].filter(Boolean);
+    const claude = some(of('claude_cli'), L.lostClaude, L.lostClaudeMany, about);
+    const codex = claude ? some(of('codex'), L.lostCodexToo, L.lostCodexTooMany, about) : some(of('codex'), L.lostCodex, L.lostCodexMany, about);
+    return [claude, codex].filter(Boolean);
   }
 
   /** What can't come back from that Mac by itself: what it has, and what was on its way there. Accounts that share a fate

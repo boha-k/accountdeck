@@ -31,7 +31,8 @@
    *   bare      all of the sheet's content in place of title, body and actions (Settings), with className and label.
    *             It calls `said()` (the function's second argument) where a refusal may stand.
    * The focus starts on the element with data-focus, else the default button, else the first control, else the title; and
-   * again when the sheet goes on to another title or step. */
+   * again when the sheet goes on to another title or step, unless it was on a choice (a radio): then it stays on the one
+   * now chosen. */
   function show(what) {
     const draw = typeof what === 'function' ? what : () => what;
     const { el } = AD.dom;
@@ -43,6 +44,7 @@
       on: {
         keydown: onKey,
         pointerdown: () => { node.dataset.pointer = ''; },          // the ring follows the keyboard, not the mouse (F6)
+        click: (event) => keepChoice(event.target),                   // a radio clicked, or its label
         cancel: (event) => { if (event.target === node) { event.preventDefault(); close(); } },      // a file chooser's Cancel comes by here too
         close: () => { if (open && open.node === node) close(); },
       },
@@ -79,6 +81,7 @@
     open.spec = spec;
     const { el, fill } = AD.dom;
     const focused = node.contains(document.activeElement);
+    const choice = focused && document.activeElement.type === 'radio' ? document.activeElement.name : null;
     node.className = ['sheet', spec.size && `sheet--${spec.size}`, spec.className].filter(Boolean).join(' ');
     if (spec.bare) {
       node.setAttribute('aria-label', spec.label);
@@ -91,7 +94,22 @@
       fill(parts.actions, actions.filter((action) => action.left).map(make), el('span', 'spacer'), actions.filter((action) => !action.left).map(make));
       fill(node, parts.head, parts.body, actions.length ? parts.actions : null);
     }
-    if (focused && (next || !node.contains(document.activeElement))) focusFirst();
+    const chosen = choice && chosenOf(choice);
+    if (chosen) {
+      if (document.activeElement !== chosen) chosen.focus({ preventScroll: true });
+    } else if (focused && (next || !node.contains(document.activeElement))) focusFirst();
+  }
+
+  /** The radio of the group `name` that is chosen now, if it can take the focus. */
+  function chosenOf(name) {
+    return open && open.node.querySelector(`input[type="radio"][name="${CSS.escape(name)}"]:checked:not(:disabled)`);
+  }
+
+  /** A radio clicked takes the focus, so the arrow keys go on from it: WebKit gives none to a radio that is clicked
+   * (follow-up 7). Its ring waits for a key, as after any click in a sheet. */
+  function keepChoice(target) {
+    const chosen = target && target.type === 'radio' ? chosenOf(target.name) : null;
+    if (chosen && document.activeElement !== chosen) chosen.focus({ preventScroll: true });
   }
 
   function make(action) {

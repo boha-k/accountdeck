@@ -294,6 +294,13 @@
       claimedHereMany: '{main} put its own sign-ins for {names} away. If that’s wrong, open Settings › Macs on {main}.',
       claimedLeft: '{main} put its own sign-in for it away when {mac} was unlinked. To use it on {main}, sign in again.',
       claimedLeftMany: '{main} put its own sign-ins for them away when {mac} was unlinked. To use them on {main}, sign in again.',
+      // A claim for which the Main Mac had no sign-in of its own to put away (§0A A38 point 4).
+      claimedNone: '{main} has no record of lending it to {mac}. If {mac} shouldn’t have it, remove {mac} in Settings › Macs.',
+      claimedNoneMany: '{main} has no record of lending them to {mac}. If {mac} shouldn’t have them, remove {mac} in Settings › Macs.',
+      claimedNoneHere: '{main} has no record of lending it to {mac}. If {mac} shouldn’t have it, open Settings › Macs on {main}.',
+      claimedNoneHereMany: '{main} has no record of lending them to {mac}. If {mac} shouldn’t have them, open Settings › Macs on {main}.',
+      claimedNoneLeft: '{main} has no record of lending it to {mac}.',
+      claimedNoneLeftMany: '{main} has no record of lending them to {mac}.',
       // E4, from P9's hand-over (P9-contract §9): an account a Linked Mac brought waits for the owner (SPEC §0A A18).
       addedTitle: '{mac} added {email}',
       // The bigger step, Remove {mac}, is in the account's Remove sheet (DESIGN §0 point 28): remove.addedBy.
@@ -814,6 +821,9 @@
       lostClaudeMany: 'If {mac} is lost, also end the sessions of {names} in your Claude account settings.',
       lostCodex: 'If {mac} is lost, ChatGPT can’t end just {label}’s sign-in. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
       lostCodexMany: 'If {mac} is lost, ChatGPT can’t end just the sign-ins of {names}. Logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      // After Claude's sentence, which says "If {mac} is lost" for both.
+      lostCodexToo: 'ChatGPT can’t end just {label}’s sign-in: logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
+      lostCodexTooMany: 'ChatGPT can’t end just the sign-ins of {names}: logging out of all devices in your ChatGPT account settings is the closest, and OpenAI doesn’t say whether that reaches Codex.',
       removeBackOne: '{label} comes back to this Mac: {mac} only said it had it.',
       removeBack: '{names} come back to this Mac: {mac} only said it had them.',
       forgetEffectHere: '{label} shows Sign In Again on this Mac. If {mac} has it, it keeps working there.',
