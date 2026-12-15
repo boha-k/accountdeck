@@ -13,7 +13,7 @@ from unittest import mock
 
 from tests.helpers import SyntheticTestCase, new_uuid, terminal_login     # safe mode before accountdeck loads
 
-from accountdeck import config, core
+from accountdeck import accounts, config, core
 from accountdeck.link import keyring, moves
 from accountdeck.link.store import LINK_SCHEMA
 from accountdeck.platform import hwid, keychain
@@ -171,6 +171,31 @@ class LinkedMacsIdentifierTests(Frozen, SyntheticTestCase):
         for name in ("MacBook Pro", True):
             engine.store.update(claude, owner="moved", flags={"copied": name})
             self.frozen(keyring.came_along(engine.store.account(claude)), True, "The mark `copied` in accounts.flags")
+
+    def test_the_marks_in_an_account_s_flags(self):
+        """Read from rows as 2.4.0 writes them into `accounts.flags`: `brought`, on an account another Mac brought to
+        the Main Mac, which waits for the owner while its `accepted` is empty (link/moves.py and link/restore.py write
+        it); `shows`, on the Main Mac's frozen row that only shows what a Linked Mac holds as its own (link/moves.py);
+        `refused`, when a look at the Codex sign-in in this Mac's own auth.json was refused although its token had more
+        than an hour left (accounts.py writes it, link/moves.py reads it)."""
+        engine = self.make_engine()
+        mac, other = "ab" * 16, "cd" * 16
+        claude = self.save_terminal(engine, *terminal_login(new_uuid(), "ada@example.test"))
+        waits = []
+        for accepted in (None, 1765000000.0):
+            engine.store.update(claude, flags={"brought": {"mac": mac, "name": "MacBook Pro", "at": 1765000000.0,
+                                                           "accepted": accepted}})
+            waits.append(moves._waits(engine.store.account(claude)))
+        self.frozen((moves.BROUGHT, waits), ("brought", [True, False]),
+                    "The mark `brought` in accounts.flags and its `accepted` (link/moves.py BROUGHT)")
+        engine.store.update(claude, owner="moved", flags={"shows": mac})
+        row = engine.store.account(claude)
+        self.frozen((moves.SHOWS, moves.Moves._new_to(mac, row), moves.Moves._new_to(other, row)),
+                    ("shows", True, False), "The mark `shows` in accounts.flags (link/moves.py SHOWS)")
+        codex = engine.store.save_account("codex", "acct-1", "Codex", "ada@example.test")
+        engine.store.update(codex, flags={"refused": 1765000000.0})
+        self.frozen((moves.Moves._refused(engine.store.account(codex)), "refused" in accounts.READ_FLAGS), (True, True),
+                    "The mark `refused` in accounts.flags, which accounts.py writes and link/moves.py reads")
 
     def test_the_marks_of_a_claude_code_signin(self):
         """`touched` in an account's record, which `cli-live` vouches for with its "v"."""
