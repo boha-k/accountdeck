@@ -390,6 +390,35 @@ class AuthorityTests(RigTestCase):
         main.start()                                                # and that is nobody's fault
         main.tick()
 
+    def test_a_renewal_cut_short_before_its_answer(self):
+        """AccountDeck ends between the note that it renews a login and the provider's answer. It can't tell whether the
+        login was used up, and asks for a new sign-in rather than try it again (the rule since 2.2). The login still
+        works: the check takes it for given up on that Mac, so the end of a walk lets that Mac ask. A Mac that asks for
+        a sign-in that works without such a crash is caught as before."""
+        for step in ("the note", "provider:ask", None):
+            with self.subTest(step=step):
+                rig = self.rig()
+                main = rig.mac("Main")
+                work = main.add("claude_cli", WORK)
+                key = main.account(work)["id"]
+                if step is None:
+                    main.engine.store.update(key, credential_state="reauth_required")
+                else:
+                    with main.crash(after="vault:cli-stash-" + key if step == "the note" else step):
+                        main.renew(work)
+                    main.start()
+                    main.tick()
+                rig.check()
+                self.assertEqual((main.asks(), rig.where(work)["on"]), ({work.account}, ["Main"]))
+                self.assertEqual(work in rig._kept, step is None)
+                if step is None:
+                    with self.assertRaisesRegex(AssertionError, "Main asks for a new sign-in of work"):
+                        rig.nothing_lost()
+                else:
+                    rig.nothing_lost(work)
+                    with self.assertRaisesRegex(AssertionError, "no login of work's Claude Code sign-in 1 works"):
+                        rig.nothing_lost()
+
 
 class CheckTests(RigTestCase):
     """Every place of SPEC §6.12's table, planted on a second Mac while Main holds the account."""

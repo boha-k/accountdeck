@@ -111,6 +111,15 @@ def sweep_stride(default):
     return max(1, int(RIG_EVERY)) if RIG_EVERY else default
 
 
+RENEWAL_NOTES = ("vault:cli-stash-", "vault:codex-stash-")      # the step that writes down that a renewal asks
+
+
+def _asks(row):
+    """Whether an account's row asks for a new sign-in."""
+    return not is_frozen(row) and (row["credential_state"] == "reauth_required"
+                                   or row["flags"].get("health") == "needs_signin")
+
+
 def _stamp(path):
     """What changes whenever a file does; None when there is none."""
     try:
@@ -147,6 +156,7 @@ class Copy:
     usable: bool
     judged: bool = True
     row: tuple | None = None            # (provider, identity) of the account whose saved record this is
+    given_up: bool = False              # AccountDeck asks for a new sign-in rather than try it (`Mac._cut_short`)
     KINDS = {
         "record": "an account's saved record",
         "older": "an older generation of one",
@@ -168,11 +178,12 @@ class Copy:
     @property
     def kept(self):
         """AccountDeck still has the account by this copy: it comes to it by itself, or when its owner decides."""
-        return self.works and (self.kind in ("transit", "put away", "waiting")
-                               or self.usable and self.kind not in ("older", "memory"))
+        return self.works and not self.given_up and (
+            self.kind in ("transit", "put away", "waiting") or self.usable and self.kind not in ("older", "memory"))
 
     def __str__(self):
         state = "" if self.works else ", used up" if self.login < self.sign_in.newest else ", over"
+        state += ", given up after a renewal that was cut short" if self.given_up else ""
         return f"{self.mac}: {self.place} (login {self.login}{state})"
 
 
@@ -665,9 +676,31 @@ class Mac:
             line = next(use["sign_in"] for use in reversed(self.rig.authority.uses)
                         if (use["mac"], use["by"]) == (self.name, "AccountDeck"))
             line.stray = line.newest
+        elif self.last == "provider:ask" or self.last.startswith(RENEWAL_NOTES):
+            self._cut_short()
         self._dead = self._power or self._now()
         self.rig.note(f"{self.name}: CRASH")
         raise Crash(f"AccountDeck on {self.name} crashes here")
+
+    def _cut_short(self):
+        """AccountDeck ends between the note that it renews a saved login and the answer on the disk. Once it runs again
+        it can't tell whether the provider got the request, so whether that login is used up, and it asks for a new
+        sign-in rather than try it again (`CLIAccounts._adopt`, `AccountService.settle_renewal`: the rule since 2.2,
+        which `RenewingTests` plays step by step). Where no request left, the login still works: the check takes it for
+        given up on this Mac for as long as the account asks here (`_in_the_vault`), so that a Mac which asks for a
+        sign-in that works is caught everywhere else."""
+        rows = self.tables().accounts
+        for path in sorted(self.paths.data_dir.glob("vault/*-stash-*" + VAULT_SUFFIX)):
+            try:
+                note = json.loads(self.opened(path.read_bytes()) or b"{}")
+            except ValueError:
+                continue
+            key = path.name.removesuffix(VAULT_SUFFIX).rpartition("-")[2]
+            if not isinstance(note, dict) or note.get("result") or note.get("spent") or key not in rows:
+                continue
+            for line, login in self._logins(self.paths.data_dir / "vault" / (key + VAULT_SUFFIX), record=True)[0]:
+                self.rig._cut[line] = self.name, login
+                self.rig.note(f"{self.name}: the renewal of {line} is cut short before its answer")
 
     def _bury(self):
         engine, self.engine = self.engine, None
@@ -887,8 +920,9 @@ class Mac:
         what a session remembers nobody can take from it."""
         found, judged = [], not (self.restored or self.unheard or self.unseen)
 
-        def add(place, kind, usable, logins, row=None, passed_over=()):
-            found.extend(Copy(self.name, place, kind, line, login, usable, judged and line not in passed_over, row)
+        def add(place, kind, usable, logins, row=None, passed_over=(), given_up=False):
+            found.extend(Copy(self.name, place, kind, line, login, usable, judged and line not in passed_over, row,
+                              given_up and self.rig._cut.get(line) == (self.name, login))
                          for line, login in logins)
         self._in_the_vault(add)
         for pattern, place, kind in (("work/login-*/auth.json", "a Codex sign-in folder", "sign-in"),
@@ -929,7 +963,7 @@ class Mac:
                 if is_frozen(row) and "copied" in row["flags"]:
                     kind, state = "waiting", ", which came with a copied Mac"
                 add(f"{whose}{' (' + older + ')' if older else ''}{state}", kind, not is_frozen(row), logins,
-                    row and (row["provider"], row["identity"]))
+                    row and (row["provider"], row["identity"]), given_up=bool(row) and _asks(row))
             elif key.startswith("transaction-"):
                 # §0A A32 point 1: F3's and F4's own switch holds the copied login it takes out of the app, until it is
                 # over; a start rolls it back into the app. The same login on the same Mac, while it is still a copy.
@@ -966,8 +1000,7 @@ class Mac:
     def asks(self):
         """{(provider, identity)}: the accounts for which this Mac asks for a new sign-in, as the disk has it."""
         rows = self.tables()
-        return {(row["provider"], row["identity"]) for row in rows.accounts.values() if not is_frozen(row)
-                and (row["credential_state"] == "reauth_required" or row["flags"].get("health") == "needs_signin")
+        return {(row["provider"], row["identity"]) for row in rows.accounts.values() if _asks(row)
                 } | {(row["provider"], row["identity"]) for row in rows.linked if row["status"] == "signin"}
 
     # ---- the accounts ----
@@ -1746,6 +1779,7 @@ class Rig:
         self.deaths = []                        # [Death], with `reuse="end"`
         self._checked = self._mourned = 0       # the faults and deaths a test has already seen
         self._kept, self._may_go = {}, set()    # SignIn -> where AccountDeck had it at the last look; `may_lose`
+        self._cut = {}                          # SignIn -> (the Mac, the login) of a renewal cut short there
         self._agreed = set()                    # the ids of the moves both Macs say were taken
         self.excused = set()                    # SignIns that two Macs had before they were linked, until that is over
         self._patches, self._luck = self._patched(), random.getstate()
@@ -2081,15 +2115,16 @@ class Rig:
     def _look_for_losses(self, copies):
         """Fails when an account had a login that works at the last look and has none now: it asks for a new sign-in,
         which SPEC §6.13 allows in a few cases only. Those that no AccountDeck brought about excuse themselves: the
-        provider ended the sign-in, its answer reached nobody, AccountDeck crashed on that answer, a session keeps the
-        new login to itself, the test put back a folder without it, or one from before the link's end, in which it
-        `_was_on_its_way`. For the others, what an owner's click gives up (Forget This Move, Unlink Anyway...), the test
-        says `may_lose` first."""
+        provider ended the sign-in, its answer reached nobody, AccountDeck crashed on that answer or just before it
+        (`Mac._cut_short`), a session keeps the new login to itself, the test put back a folder without it, or one
+        from before the link's end, in which it `_was_on_its_way`. For the others, what an owner's click gives up
+        (Forget This Move, Unlink Anyway...), the test says `may_lose` first."""
         before, self._kept = self._kept, self._places(copies)
         accounts = {sign_in.account for sign_in in self._kept}
         for sign_in, places in before.items():
             if sign_in.account not in accounts and sign_in.works(sign_in.newest) and not (
-                    sign_in in self._may_go or sign_in.stray == sign_in.newest or self._was_on_its_way(places)):
+                    sign_in in self._may_go or sign_in.stray == sign_in.newest or self._was_on_its_way(places)
+                    or self._cut.get(sign_in, (None, None))[1] == sign_in.newest):
                 self._fail(f"{sign_in} is lost. It was still in: {'; '.join(map(str, places))}",
                            [one for one in copies if one.sign_in.account == sign_in.account])
 

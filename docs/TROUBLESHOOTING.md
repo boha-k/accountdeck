@@ -259,6 +259,9 @@ An account shows **Signed out** and **Sign In Again…** when its saved login ca
 - Claude or OpenAI refused the saved login when AccountDeck tried to renew it;
 - a renewal got no clear answer: AccountDeck never sends the same refresh token twice, so it asks you to
   sign in instead;
+- the Mac's clock was set back by more than a few minutes while Claude Code was signed in: AccountDeck can
+  then take that login for ended although it still works. It stops asking once a Claude Code session renews
+  that login; otherwise sign in again;
 - Google refused an Antigravity account's sign-in when its usage was read, or its saved copy is missing.
 
 For a Claude Code account, choose **Sign In Again…**: a Terminal window opens, you sign in with that
