@@ -2654,14 +2654,25 @@ class Moves:
         account. Without a row here a frozen one is made that only shows it (`flags.shows`), from the holding's `label`,
         `plan` and `org`, never its e-mail, which is that Mac's word: R5 gives the row the provider's once the sign-in
         comes (§0A A21, A23 point 3); at most ADOPTED_ROWS_MAX of them for one Mac (§0A A11). A frozen row whose link row
-        names nobody shows it too. A row this Mac holds, one another Mac holds or that is in `conflict`, and one that 2.3
-        froze, without a link row, stay as they are; a holding whose sign-in is dead holds nothing."""
+        names that Mac `adopted`, or nobody at the same epoch (its own sign-in, which died and works again), shows it
+        too. A row this Mac holds, one another Mac holds or that is in `conflict`, and one that 2.3 froze, without a
+        link row, stay as they are; a holding whose sign-in is dead holds nothing.
+
+        It is no way round a claim (§0A A45 point 1, REVIEW-RECHECK-END N2): where the link row names that Mac `lent`,
+        by a lend or by a claim, it changes nothing; where the row names nobody and the holding's epoch is above the
+        row's, it is the claim it is, believed and told as any claim (`_now_there`, A10, A38 points 1 and 4). The row's
+        epoch never goes down."""
         provider, identity = one["provider"], one["identity"]
         row, link = self.rows.find(provider, identity), self.store.account(provider, identity)
         if one["health"] == "needs_signin" or row is not None and (not is_frozen(row) or link is None) or (
                 link is not None and (link["holder"] not in (None, peer) or link["status"] == "conflict")):
             return
-        if link is not None and (link["holder"], link["status"]) == (peer, "adopted") and link["epoch"] >= one["epoch"]:
+        if link is not None and (one["epoch"] < link["epoch"] or link["holder"] == peer and (
+                link["status"] != "adopted" or link["epoch"] >= one["epoch"])):
+            return
+        if row is not None and link["holder"] is None and one["epoch"] > link["epoch"]:
+            self._now_there(peer, row, one["epoch"], status="lent", claim=not self._lent_to(
+                peer, provider, identity, one["epoch"]))
             return
         if row is None:
             if sum(other["flags"].get(SHOWS) == peer for other in self.rows.accounts()
@@ -4178,17 +4189,16 @@ class Moves:
 
     def _given(self, mac, provider, identity, epoch):
         """A give on record explains that Mac `mac` holds the account at `epoch`, for `_believed` only (§0A A41 point 1):
-        a lend to it at exactly that epoch, the ledger's out mark where it names a move, or its own `adopted` row. Never
-        a mark without a move, `info.named` or a link row a claim wrote: a claim this Mac believed leaves all three, so
-        `_explained`'s test would let a goodbye after fresh claims through."""
+        a lend to it at exactly that epoch, or the ledger's out mark where it names a move. Never a mark without a move,
+        `info.named` or a link row a claim wrote: a claim this Mac believed leaves all three, so `_explained`'s test
+        would let a goodbye after fresh claims through. Nor that Mac's own `adopted` row, which only its word wrote: an
+        honest goodbye never names its own sign-ins `kept` (`holdings`), so it only explained one that lies
+        (REVIEW-RECHECK-END N2)."""
         if self._lent_to(mac, provider, identity, epoch):
             return True
         ledger = self.service.keyring.load_ledger()
         mark = ledger and ledger.out.get(protocol.account_ref(provider, identity))
-        if mark and (mark.to, mark.epoch) == (mac, epoch) and mark.move is not None:
-            return True
-        link = self.store.account(provider, identity)
-        return link is not None and (link["holder"], link["epoch"], link["status"]) == (mac, epoch, "adopted")
+        return bool(mark) and (mark.to, mark.epoch) == (mac, epoch) and mark.move is not None
 
     def _kept_there(self, mac, kept):
         """Step 4 of the goodbye (§6.8): each account that Mac names `kept` is `kept` there ("Kept by MacBook Pro after it

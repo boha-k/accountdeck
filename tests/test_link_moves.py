@@ -16,7 +16,7 @@ from accountdeck import cli_accounts, diagnostics
 from accountdeck.cli_locks import credential_locks
 from accountdeck.core import DeckError, is_frozen, json_bytes, read_json, recover_transactions
 from accountdeck.link import protocol
-from accountdeck.link.moves import CLOSED_A_DAY, Moves, _Queue
+from accountdeck.link.moves import CLAIM_UNLENT, CLOSED_A_DAY, Moves, _Queue
 from accountdeck.link.service import AFAR_LINES, LinkService
 from accountdeck.link.store import TYPED
 from accountdeck.platform.credstore import SERVICE
@@ -3971,6 +3971,61 @@ class ShownTests(EpochTestCase):
         self.settle(rig, main, laptop)
         self.assertEqual([one for one in main.engine.store.accounts() if one["identity"] == lam.identity], [])
         self.assertIsNone(self.link_of(main, lam))
+
+
+class OwnReportTests(EpochTestCase):
+    """§0A A45 point 1 and A41 point 1 (REVIEW-RECHECK-END N2): "this is my own sign-in" (`adopted`) is no way round a
+    claim. Where the Main Mac's row names that Mac `lent` it changes nothing; where the row names nobody, above its
+    epoch it is the claim it is, believed and told, and below it nothing. Nor does it explain a goodbye (`_given`)."""
+
+    says = staticmethod(UnexplainedHoldingTests.says)
+    own = ShownTests.own
+
+    @staticmethod
+    def row(main, work, provider):
+        link = main.link.store.account(provider, work.identity)
+        return link["holder"], link["status"], link["epoch"]
+
+    def test_beside_a_lend_it_changes_nothing(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                before = self.row(main, work, provider)
+                main.link.moves.on_holdings(laptop.id, [self.says(provider, work.identity, before[2] + 5, "adopted")])
+                self.assertEqual(self.row(main, work, provider), before)
+
+    def test_above_a_row_that_names_nobody_it_is_a_claim(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, laptop, work = self.lent(provider)
+                epoch = self.row(main, work, provider)[2]
+                dead = dict(self.says(provider, work.identity, epoch), health="needs_signin")
+                main.link.moves.on_holdings(laptop.id, [dead])
+                self.assertEqual(self.row(main, work, provider), (None, "signin", epoch))
+                if epoch > 1:
+                    main.link.moves.on_holdings(laptop.id, [self.says(provider, work.identity, epoch - 1, "adopted")])
+                    self.assertEqual(self.row(main, work, provider), (None, "signin", epoch))
+                main.link.moves.on_holdings(laptop.id, [self.says(provider, work.identity, epoch + 5, "adopted")])
+                self.assertEqual(self.row(main, work, provider), (laptop.id, "lent", epoch + 5))
+                ref = protocol.account_ref(provider, work.identity)
+                self.assertIn(ref, main.link.store.peer(laptop.id)["info"].get("claimed") or {})
+                self.assertIn(CLAIM_UNLENT.format(mac="Laptop", label=main.account(work, provider)["label"]),
+                              [event["message"] for event in main.engine.store.events(10)])
+
+    def test_it_explains_no_goodbye(self):
+        """Two sign-ins of the Laptop's own, shown here as `adopted`, and a goodbye that names both `kept` (an honest
+        one never names its own): no give explains them, two of one app, so neither is believed."""
+        rig, main, laptop, work = self.two_macs()
+        mine = [self.own(rig, main, laptop), self.own(rig, main, laptop, "kappa@example.test")]
+        kept = [self.says("claude_cli", one.identity, self.link_of(main, one)["epoch"], "kept") for one in mine]
+        self.assertEqual([self.link_of(main, one)["status"] for one in mine], ["adopted", "adopted"])
+        with mock.patch.object(laptop.link.moves, "holdings", return_value=kept):
+            GoodbyeTests.says_goodbye(laptop)
+            rig.run()
+            main.tick()
+            rig.run()
+        self.assertIsNotNone(main.link.store.peer(laptop.id)["removed"])
+        self.assertNotIn("kept", [(self.link_of(main, one) or {}).get("status") for one in mine])
 
 
 
