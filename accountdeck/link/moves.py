@@ -122,6 +122,8 @@ TYPED_HERE = "{label} was signed in by hand on this Mac, while {mac} is using it
 WAITS_FOR_OWNER = "Accept {label} on {main} first."
 FORGET_NOT_YET = "Only the Mac that sent a move can forget it, once nobody has confirmed it for 24 hours."    # §6.9
 UNLINKING = "This Mac is unlinking from {main}."                # a give asked for after U5 (§6.8)
+STOP_LINKED = "Remove each Linked Mac here, or unlink it there, first."        # X1 (§6.8)
+STOP_MOVING = "Stop Linking waits until nothing is on its way."                 # X1
 # What a "declined" delivery leads to (§6.2): the same record again, with a new id, after `_rest`'s pause; one that a
 # restore marked `rebuilt` also after these three, as nothing would ever send it where it is put away (§0A A19 N61).
 # `taken` deletes it, `held_elsewhere` puts it away, and any other keeps it here as an account this Mac holds
@@ -340,6 +342,7 @@ class Moves:
         # Unlink in this run (§6.8): U2's {"since", "accounts"} still to go, None before it began; when U5 asked for
         # the last word; and the leftovers that U4 last named in the log.
         self._giving = self._unlinked_at = self._waits_told = None
+        self._group_tried = False               # X2 asked the relay to delete the group in this run (§6.8)
         self._idle, self._ticked = {}, None     # §6.10
         self._codex_seen = False                # whom Codex here uses is known since this start (`_watch_codex`)
         self._passing = False                   # a `_pass` is queued
@@ -2589,7 +2592,10 @@ class Moves:
             self._try(self._holders)
             self._try(self._bring_back)
             self._try(self._watch_codex, machine)
-            self._try(self._lend_again)
+            if self.store.meta("status") == "leaving":
+                self._try(self._stopping)       # X2 to X4 again, after a crash or while a leftover waits (§6.8)
+            else:
+                self._try(self._lend_again)
         else:
             self._try(self._adopt_rows)
             self._try(self._outdated)
@@ -3902,9 +3908,10 @@ class Moves:
         if self.queue.ask(lambda tell: tell(self._remove(mac) or True), None) is None:
             raise DeckError(self._say(BUSY), "busy")
 
-    def _remove(self, mac):
+    def _remove(self, mac, *, brought=True):
         """M1: each take from that Mac with a `link-in` is finished, any other is declined `removed`. M2: first each
-        account it brought that waits for the owner goes, as Remove does, wherever its sign-in is (§0A A18, A21); then one
+        account it brought that waits for the owner goes, as Remove does, wherever its sign-in is (§0A A18, A21), but not
+        at Stop Linking (`brought` False: they go on waiting, §0A A23 point 4); then one
         transaction: the peer `removed`, each lend still `sent` to it `forgotten`, each account it held, and each of
         those, nobody's (`signin`; those at the move's epoch; a row that only showed one of its own goes, as at its
         goodbye), and their refs in `info.had` (§0A A12); `ledger` + 1, then the ledger item. Then those lends'
@@ -3918,7 +3925,7 @@ class Moves:
                     self._try(self._take, move)
                 else:
                     self._try(self._decline, move, "removed")
-        for row in self._brought_by(mac):
+        for row in self._brought_by(mac) if brought else ():
             if _waits(row) and row["identity"] != self.engine.active_identity.get(row["provider"]):
                 self._try(self._remove_row, row["id"])  # one in use waits, as Remove refuses it (engine.py)
         sent = [move for move in self.store.moves(open_only=True, peer=mac)
@@ -4005,12 +4012,80 @@ class Moves:
                 self._try(self._bring, name, one, row["id"])
 
     def stop_plan(self) -> dict:
-        """The plan of Stop Linking with Linked Macs left: {"plan_id", "expires", "macs", "moves"} (§6.8, §8.3)."""
-        raise NotImplementedError("Moves.stop_plan: P3")
+        """The plan of Stop Linking (§6.8, §8.3), but for its id and end: for each Linked Mac the accounts it holds, the
+        open moves, and the accounts that go on waiting for the owner on this Mac on its own (`waiting`, `mac` the Mac
+        that brought it; §0A A21). Refused while a Linked Mac is left, unless the relay said the link is `gone`."""
+        self._stoppable()
+        macs = [{"mac": protocol.short_ref("mac", peer["mac"]), "holds": [
+            self._entry(row) for link in self.store.accounts() if link["holder"] == peer["mac"] and (
+                row := self.rows.find(link["provider"], link["identity"])) is not None]} for peer in self.store.peers()]
+        waiting = [{**self._entry(row), "mac": protocol.short_ref("mac", mac) if isinstance(
+            mac := row["flags"][BROUGHT].get("mac"), str) else None} for row in self.rows.accounts() if _waits(row)]
+        return {"macs": macs, "moves": [protocol.short_ref("mv", move["id"]) for move in self.store.moves(
+            open_only=True) if move["kind"] in protocol.MOVE_KINDS], "waiting": waiting}
+
+    def _stoppable(self):
+        """X1's refusals: only on the Main Mac; while a Linked Mac is left, or a move is open, only after the relay said
+        that the link is `gone`, as then nobody can be unlinked or told any more (§0A A9)."""
+        if self.store.role() != "main":
+            raise DeckError("Stop Linking is done on the Main Mac.", "invalid")
+        if getattr(self.service, "last_error", None) == "gone":
+            return
+        if self.store.peers():
+            raise DeckError(STOP_LINKED, "invalid")
+        if any(move["kind"] in protocol.MOVE_KINDS for move in self.store.moves(open_only=True)):
+            raise DeckError(STOP_MOVING, "busy")
 
     def stop(self) -> None:
-        """Stop Linking on the Main Mac, X1-X4 (§6.8). It ends with Keyring.forget(store)."""
-        raise NotImplementedError("Moves.stop: P3")
+        """Stop Linking on the Main Mac (§6.8): X1 on the move thread, then X2 to X4 (`_stopping`), which each pass and
+        each start (`finish_leaving`) do again until the link is over. It ends with Keyring.forget(store)."""
+        if self.store.meta("status") != "leaving":
+            self._stoppable()
+        if self.queue.ask(lambda tell: tell(self._stop() or True), None) is None:
+            raise DeckError(self._say(BUSY), "busy")
+
+    def _stop(self):
+        """X1: after `gone`, M1 and M2 for every Linked Mac, without M2's removal of the accounts they brought that wait
+        (§0A A21, A23 point 4), one Mac after another; nobody is told. Then the invite goes and `status` is `leaving`."""
+        if self.store.meta("status") != "leaving":
+            self._stoppable()
+            for peer in self.store.peers():
+                self._remove(peer["mac"], brought=False)
+            self.service.pairing.cancel_invite()
+            self.store.set_meta(status="leaving")
+            diagnostics.log("link.stopping")
+        self._stopping()
+
+    def _stopping(self):
+        """X2 to X4 (§6.8). X2: the relay deletes the group, one try in each run, not after `gone`. X3: first the
+        leftovers, and while one is left nothing after it runs; then what this Mac put away comes back where nobody has
+        the account any more (T7 for every account at once, as U4 does it: `_all_back`, a Codex one only into its own
+        account's row), and every row the link froze becomes `v2` without a record (`_end_rows`). X4: the one-time keys
+        and what is left of `link-retired-*`, then Keyring.forget."""
+        store = self.store
+        if store.role() != "main" or store.meta("status") != "leaving":
+            return
+        if not self._group_tried and getattr(self.service, "last_error", None) != "gone" and (
+                self.service.carrier is not None):
+            self._group_tried = True
+            try:
+                self.service.carrier.delete_group()
+            except CarrierError as exc:
+                diagnostics.log("link.group_kept", lvl="warning", code=exc.kind)
+        self._leftovers()
+        if self._leftovers_left() or not self._all_back():
+            return
+        with store.transaction():
+            self._end_rows()
+        self.service.connect(None)              # no note of this link leaves any more, and no new key
+        for prefix in (OTK, RETIRED):           # first: once the tables are gone, no start comes back here
+            for name in self._ids(prefix):
+                self.vault.remove(prefix + name)
+        self.service.keyring.forget(store)
+        self._ended_here()
+        self.service.connect(None)              # the service takes the role the database has now
+        diagnostics.log("link.left", why="stopped")
+        self.engine.bump()
 
     # ---- the end of a link ----
     def unlink(self, *, anyway: bool = False) -> None:
@@ -4252,11 +4327,8 @@ class Moves:
             copied.finish_use(self)
             self.started = self.store.role() == "standalone"
             return
-        if self.store.role() == "linked":
-            self.started = True                 # should it fail now, each pass tries again (`_unlinking`)
-            self._try(self._leave)
-            return
-        raise NotImplementedError("Moves.finish_leaving: P3, Stop Linking")
+        self.started = True                     # should it fail now, each pass tries again
+        self._try(self._leave if self.store.role() == "linked" else self._stopping)
 
     def end_rows(self, *, copied: bool = False) -> None:
         """The account rows as the end of this link leaves them: on the Main Mac each row the link froze becomes "v2"

@@ -4667,3 +4667,97 @@ class RemoveTests(EpochTestCase):
             rig.nothing_lost()
         self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].link.moves.remove(self.laptop_id), then,
                                             on="Main"), 3)
+
+
+class StopTests(EpochTestCase):
+    """§6.8 Stop Linking on the Main Mac, X1 to X4."""
+
+    signed_in = DeliverTestCase.signed_in
+
+    def alone(self, provider="claude_cli"):
+        """(rig, Main, Laptop, Work): the Laptop borrowed Work and unlinked, and no Linked Mac is left."""
+        rig, main, laptop, work = self.lent(provider)
+        UnlinkTests.unlink(rig, laptop)
+        self.assertEqual(main.link.store.peers(), [])
+        return rig, main, laptop, work
+
+    def assertStopped(self, main):
+        """No link any more, no one-time key or put-away sign-in left, and no row the link froze."""
+        store = main.link.store
+        self.assertEqual((store.role(), store.meta("status")), ("standalone", None))
+        self.assertEqual((main.link.moves._ids("link-otk-"), main.link.moves._ids("link-retired-")), ([], []))
+        self.assertEqual([row["email"] for row in main.engine.store.accounts() if is_frozen(row)], [])
+
+    def test_without_a_linked_mac_left_the_link_ends(self):
+        for provider in ("claude_cli", "codex"):
+            with self.subTest(provider=provider):
+                rig, main, _laptop, work = self.alone(provider)
+                self.assertEqual(main.link.moves.stop_plan(), {"macs": [], "moves": [], "waiting": []})
+                main.link.moves.stop()
+                self.assertStopped(main)
+                self.assertEqual(rig.where(work)["on"], ["Main"])
+                rig.nothing_lost()
+
+    def test_refused_while_a_linked_mac_is_left(self):
+        rig, main, _laptop, _work = self.lent()
+        for ask in (main.link.moves.stop_plan, main.link.moves.stop):
+            with self.assertRaises(DeckError) as caught:
+                ask()
+            self.assertEqual(caught.exception.code, "invalid")
+        self.assertEqual((main.link.store.role(), main.link.store.meta("status")), ("main", "active"))
+        rig.nothing_lost()
+
+    def test_after_the_relay_deleted_the_link_every_mac_is_removed(self):
+        """X1 after `gone`: the Laptop can't be told any more. It is removed here as M2 removes one, so Work, which it
+        holds, asks for a sign-in here and stays there; Lambda, which it brought and nobody accepted, goes on waiting
+        here (§0A A21, A23 point 4)."""
+        rig, main, laptop, work = self.lent()
+        laptop_id = laptop.id
+        lam = self.signed_in(laptop, LAMBDA)
+        rig.run()
+        laptop.tick()
+        rig.run()
+        main.link.last_error = "gone"
+        row, waits = (main.engine.store.find("claude_cli", who.identity) for who in (work, lam))
+        self.assertEqual(main.link.moves.stop_plan(), {
+            "macs": [{"mac": protocol.short_ref("mac", laptop_id), "holds": [
+                {"account": row["id"], "label": row["label"], "provider": "claude_cli"}]}],
+            "moves": [], "waiting": [{"account": waits["id"], "label": waits["label"], "provider": "claude_cli",
+                                      "mac": protocol.short_ref("mac", laptop_id)}]})
+        main.link.moves.stop()
+        self.assertStopped(main)
+        row = main.engine.store.find("claude_cli", work.identity)
+        self.assertEqual((row["owner"], main.engine.vault.path(row["id"]).exists()), ("v2", False))
+        self.assertIsNone(main.engine.store.find("claude_cli", lam.identity)["flags"]["brought"]["accepted"])
+        self.assertEqual((rig.where(work)["on"], rig.where(lam)["on"]), (["Laptop"], ["Main"]))
+        rig.nothing_lost(work)
+
+    def test_it_waits_while_a_leftover_is_there(self):
+        """X3 (§0A A29 point 2): a record of a move that the database doesn't know keeps Stop Linking at this step, and
+        each pass tries again."""
+        rig, main, _laptop, _work = self.alone()
+        name = "c" * 32
+        main.engine.vault.put("link-out-" + name, {"v": 1, "move": name}, generation=False)
+        main.link.moves.stop()
+        main.tick()
+        self.assertEqual((main.link.store.role(), main.link.store.meta("status")), ("main", "leaving"))
+        main.engine.vault.remove("link-out-" + name)
+        main.tick()
+        self.assertStopped(main)
+        rig.nothing_lost()
+
+    def test_stop_linking_cut_short_anywhere(self):
+        """The crash column of X1 to X4: before `leaving` the owner stops the link again; after it, the start goes on."""
+        def make():
+            rig, _main, _laptop, self.work = self.alone()
+            return rig
+
+        def then(rig, _last):
+            main = rig["Main"]
+            if main.link.store.role() == "main" and main.link.store.meta("status") != "leaving":
+                main.link.moves.stop()
+            main.tick()
+            self.assertStopped(main)
+            self.assertEqual(rig.where(self.work)["on"], ["Main"])
+            rig.nothing_lost()
+        self.assertGreater(crash_everywhere(make, lambda rig: rig["Main"].link.moves.stop(), then, on="Main"), 3)
