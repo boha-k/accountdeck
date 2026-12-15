@@ -3430,12 +3430,15 @@ class Moves:
         clock alone (§0A A13), nor on the strength of a refused look, which counts as working for nobody (§0A A29
         point 1). While a sign-in of the account was put away for a claim, all of it waits until 7 days after the notice
         went (§6.11; on a Linked Mac while the deck's `link.claimed` names it, N64). After DECIDED_DAYS it goes in any
-        case. Not one whose own move is open, nor one that a delivery of T6 waiting for its answer carries; a leftover
-        `link-out` doesn't hold it back (§0A A28 point 4). A crash anywhere: the next pass does it."""
+        case, by the wall clock, so only where its time lies after the link began, and at the second pass that finds
+        it that old, 7 days after the first (`aged`): a clock that was far behind when it was put away, or that is far
+        ahead for a while, deletes nothing (REVIEW-CODE-2 R2-5). Not one whose own move is open, nor one that a delivery
+        of T6 waiting for its answer carries; a leftover `link-out` doesn't hold it back (§0A A28 point 4). A crash
+        anywhere: the next pass does it."""
         put_aways = self._put_aways()
         if not put_aways:
             return
-        now = self.engine.clock()
+        now, began = self.engine.clock(), self.store.meta("created")
         carried = {(self._record(OUT + move["id"]) or {}).get("retired") for move in self.store.moves(open_only=True)
                    if (move["side"], move["kind"]) == ("giver", "deliver")}
         for (provider, identity), kept in put_aways.items():
@@ -3444,11 +3447,16 @@ class Moves:
                 move = self.store.move(name)
                 if name in carried or move is not None and move["closed"] is None:
                     continue
-                at, seen = (value if _number(value) else None for value in (one.get("at"), one.get("seen")))
+                at, seen, aged = (value if _number(value) else None for value in (
+                    one.get("at"), one.get("seen"), one.get("aged")))
                 age = now - at if at is not None else 0.0      # a record without its time is kept: U4 decides
-                if age >= protocol.DECIDED_DAYS * DAY:
+                old = age >= protocol.DECIDED_DAYS * DAY and _number(began) and at >= began
+                if old and aged is not None and now - aged >= protocol.RETIRED_DAYS * DAY:
                     self.vault.remove(RETIRED + name)
                     event = "link.put_away_gone"
+                elif old and aged is None:
+                    self.vault.put(RETIRED + name, {**one, "aged": now})
+                    event = "link.put_away_old"
                 elif seen is None and ends is not None:
                     self.vault.put(RETIRED + name, {**one, "seen": ends})
                     event = "link.put_away_seen"

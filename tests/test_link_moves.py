@@ -3834,14 +3834,37 @@ class ExpireTests(EpochTestCase):
         rig.nothing_lost()
 
     def test_after_decided_days_it_goes_in_any_case(self):
+        """By the wall clock (R2-5): in a link that began more than DECIDED_DAYS ago, the first pass that finds the
+        record that old only notes it (`aged`); it goes at a pass 7 days after that one."""
         rig, main, laptop, work, mine = self.own()
+        store = laptop.link.store
+        store.set_meta(created=store.meta("created") - (protocol.DECIDED_DAYS + 1) * 86400)
         self.aged(laptop, protocol.DECIDED_DAYS - 1)
         self.deck_says(laptop, work, refused=True)
         laptop.tick()
         self.assertEqual(len(self.kept(laptop)), 1)
         self.aged(laptop, 1)
         laptop.tick()
-        self.assertEqual(self.kept(laptop), {})
+        (one,) = self.kept(laptop).values()
+        self.assertIsNotNone(one.get("aged"))
+        for days, stays in ((6, True), (7, False)):
+            self.aged(laptop, 0, aged=one["aged"] - days * 86400)
+            laptop.tick()
+            self.assertEqual(len(self.kept(laptop)), 1 if stays else 0)
+        rig.nothing_lost()
+
+    def test_by_age_only_what_was_put_away_after_the_link_began(self):
+        """R2-5: a record whose time lies before the link began was written by a clock far behind, as on a Mac that
+        started with its date reset; its age says nothing, so it stays however long ago it says it was put away."""
+        rig, main, laptop, work, mine = self.own()
+        self.aged(laptop, protocol.DECIDED_DAYS + 30)
+        self.deck_says(laptop, work, refused=True)
+        laptop.tick()
+        (one,) = self.kept(laptop).values()
+        self.assertIsNone(one.get("aged"))
+        self.aged(laptop, 0, aged=laptop.engine.clock() - 30 * 86400)
+        laptop.tick()
+        self.assertEqual(len(self.kept(laptop)), 1)
         rig.nothing_lost()
 
     def test_a_claim_holds_it_until_7_days_after_its_notice_went(self):
