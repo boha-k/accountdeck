@@ -341,8 +341,8 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
                    else "Stop linking, then set it up again. ") + f"{stays}." if gone else
                 "The relay doesn’t know this link any more. "
                 + (f"{stays}. Set the relay up again on {main}." if linked else f"{stays} until the relay is set up again."))
-    elif kind == "claimed":
-        level, actions = "warn", ["open_macs", "dismiss"]
+    elif kind == "claimed":             # made in a goodbye (`left`): no Mac to remove, only putting it away (§0A A36)
+        level, actions = "warn", ["dismiss"] if args.get("left") is True else ["open_macs", "dismiss"]
         text = _told("claimed", now, main=me, **args)
     elif kind == "unusable":
         level, actions = "warn", ["lend_again"]

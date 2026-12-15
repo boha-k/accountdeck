@@ -791,9 +791,11 @@ def _link_news(view):
         elif kind == "relay_lost":
             yield _item("relay_lost", {"main": main, "deleted": told.get("deleted") is True, "text": text}, **about)
         elif kind == "claimed":
-            mac = view.mac(told.get("mac"))
-            yield _item("claimed", {"mac": mac, "main": view.main, "labels": labels, "text": text},
-                        key=_key("claimed", _ref_of((mac,), view)), **about)
+            # Made in a goodbye (`left`), it stands after that Mac has gone, which has no ref then (SPEC §0A A36).
+            mac, left = view.mac(told.get("mac")), told.get("left") is True
+            yield _item("claimed", {"mac": mac, "main": view.main, "labels": labels, "text": text,
+                                    **({"left": True} if left else {})},
+                        key=_key("claimed", mac if left else _ref_of((mac,), view)), **about)
         elif kind == "unusable":
             giver, taker = view.mac(told.get("from")), view.mac(told.get("to"))
             yield _item("unusable", {"from": giver, "to": taker, "label": label, "text": text}, **about,

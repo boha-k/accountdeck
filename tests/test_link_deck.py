@@ -1873,6 +1873,88 @@ class ClaimTests(RigTestCase):
         rig.live(120)
         self.assertEqual((self.notices(main), self.told(main, first)), ([], (said[0], [])))     # it doesn't come back
 
+    def goodbye(self):
+        """(rig, Main, Laptop, Air, Work): the Laptop's last word keeps Work at an epoch that no give explains, so it
+        is a claim made in a goodbye (§0A A34 point 3), played as P3's GoodbyeTests.last_word does. The Laptop has gone
+        then; the Air stays."""
+        rig = self.rig(moves=Moves)
+        main, laptop, air = rig.mac("Main"), rig.mac("Laptop"), rig.mac("Air")
+        main.add("claude_cli", test_link_copied.HOME, live=True)
+        work = main.add("claude_cli", WORK_EMAIL)
+        main.engine.update_settings({"quiet_hours": None})
+        rig.link(main, laptop, air)
+        for mac in (main, laptop, air):
+            mac.tick()
+        rig.run()
+        rig.may_lose(work)                      # the Laptop has no sign-in of it
+        kept = {"provider": "claude_cli", "identity": work.identity, "main_id": None, "epoch": 5, "status": "kept",
+                "keep": False, "idle_s": 0.0, "login_ends_at": None, "health": "ok"}
+        main.link.store.note_peer(laptop.id, goodbye={"holdings": [kept], "answers": []})
+        main.link.moves.left(laptop.id, [], [])
+        laptop.stop()
+        rig.live(alerts.HOLD + 30)
+        self.assertIsNotNone(main.link.store.peer(laptop.id)["removed"])
+        return rig, main, laptop, air, work
+
+    @staticmethod
+    def found(mac):
+        """What the Main Mac shows of claims: the notices and the Needs-you items `claimed`, and the alerts."""
+        state = mac.engine.snapshot()
+        assert contract.validate_state(state) == [], contract.validate_state(state)
+        return ([one for one in state["link"]["notice"] if one["kind"] == "claimed"],
+                [one for one in state["needs"]["items"] if one["kind"] == "claimed"],
+                [(alert["title"], alert["message"]) for alert in mac.engine.store.alerts(include_dismissed=True,
+                                                                                        limit=1000)
+                 if alert["window"] == "claimed"])
+
+    def deck_of(self, rig, air, work):
+        rig.pass_time(protocol.DECK_GAP)
+        air.link.send_soon()
+        rig.run()
+        return self.in_deck(air, work)
+
+    def test_a_claim_made_in_a_goodbye_stands_after_that_mac_has_gone(self):
+        """§0A A36 points 1 and 2: the notice carries `left` and only Dismiss, the Needs-you item is keyed by the gone
+        Mac's name, one alert says it in the same words, and the deck's `link.claimed` names it."""
+        rig, main, laptop, air, work = self.goodbye()
+        label = main.account(work)["label"]
+        detail = "Main put its own sign-in for it away when Laptop was unlinked. To use it on Main, sign in again."
+        (notice,), (item,), said = self.found(main)
+        self.assertEqual((notice["args"], notice["actions"], notice["text"]), (
+            {"mac": "Laptop", "labels": [label], "left": True}, ["dismiss"], f"Laptop says it has {label}. {detail}"))
+        self.assertEqual((item["key"], item["args"]["left"], [button["id"] for button in item["actions"]]),
+                         ("claimed:Laptop", True, ["dismiss"]))
+        self.assertEqual(said, [(f"Laptop says it has {label}", detail)])
+        # The Air's claim of Work was put away long ago: it doesn't hide the one that stands.
+        air_claimed = {protocol.account_ref("claude_cli", work.identity): main.engine.clock() - self.DAY}
+        main.link.store.note_peer(air.id, claimed=air_claimed)
+        self.assertEqual(self.deck_of(rig, air, work), {"gone": None})
+        rig.live(120)
+        self.assertEqual(len(self.found(main)[2]), 1)                   # said once
+
+    def test_putting_it_away_writes_the_time_on_the_removed_mac(self):
+        rig, main, laptop, air, work = self.goodbye()
+        ref = protocol.account_ref("claude_cli", work.identity)
+        self.assertEqual(main.engine.action("link-dismiss", {"kind": "claimed"}), {})
+        self.assertIsInstance(main.link.store.peer(laptop.id)["info"]["claimed"][ref], (int, float))
+        self.assertEqual(self.found(main)[:2], ([], []))
+        self.assertIsNone(self.deck_of(rig, air, work))
+        rig.live(120)
+        self.assertEqual(len(self.found(main)[2]), 1)                   # and not again
+
+    def test_a_claim_of_a_mac_the_owner_removed_shows_nothing(self):
+        """§0A A36 point 3: Remove This Mac gives each claim of that Mac that stands its time as it removes it (P3's
+        Moves.remove, set by hand here). Nothing of that claim is found after: no notice, no item, no alert again."""
+        rig, main, laptop, work = self.claimed()
+        ref, said = protocol.account_ref("claude_cli", work.identity), self.found(main)[2]
+        with main.link.store.transaction():
+            main.link.store.note_peer(laptop.id, claimed={ref: main.engine.clock()})
+            main.link.store.remove_peer(laptop.id)
+        laptop.stop()
+        rig.live(120)
+        self.assertEqual(self.found(main), ([], [], said))
+        self.assertEqual(deck._claimed(main.link), {})
+
 
 class EngineAskTests(RigTestCase):
     """What the moves asked of the engine (reports/P3.md, "Asks for P4"): no read of a sign-in on its way, the update

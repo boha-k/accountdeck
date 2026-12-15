@@ -840,12 +840,16 @@ class LinkService:
         if role == "main":
             labels = {protocol.account_ref(row["provider"], row["identity"]): row["label"]
                       for row in self.engine.store.accounts() if row["provider"] in protocol.LINK_PROVIDERS}
-            for peer in self.store.peers():
+            # A removed Mac's claim that has no time yet was made in its goodbye, and stands (§0A A36 point 1).
+            for peer in self.store.peers(removed=True):
+                left = peer["removed"] is not None
                 claimed = [labels[ref] for ref, gone in (peer["info"].get("claimed") or {}).items()
                            if gone is None and ref in labels]
                 if claimed:
                     found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
-                                              labels=claimed))
+                                              labels=claimed, **({"left": True} if left else {})))
+                if left:
+                    continue                            # `unusable` is a member's only
                 for app in protocol.LINK_PROVIDERS:     # sign-ins of an app from here didn't work there (§7.2)
                     if app in (peer["info"].get("unusable") or {}):
                         found.append(self._unusable(role, now, app, (self.store.meta("mac"), name),
@@ -1917,13 +1921,14 @@ class LinkService:
         return {}
 
     def _link_dismiss(self, body):
-        """Puts a notice of the link away (§8.3): `claimed` on the Main Mac (each claim then counts as gone, §0A A10),
-        `removed` on a Mac its Main Mac removed (`link_meta.left` goes), `swap` and `restored`."""
+        """Puts a notice of the link away (§8.3): `claimed` on the Main Mac (each claim then counts as gone, §0A A10;
+        a goodbye's claim too, on the removed Mac's row, A36 point 1), `removed` on a Mac its Main Mac removed
+        (`link_meta.left` goes), `swap` and `restored`."""
         kind, now = body.get("kind"), self.engine.clock()
         if kind not in ("swap", "restored", "removed", "claimed") or kind == "claimed" and self.role != "main":
             raise DeckError("That line stays until what it says is settled.", "invalid")
         if kind == "claimed":
-            for peer in self.store.peers():
+            for peer in self.store.peers(removed=True):
                 claimed = peer["info"].get("claimed") or {}
                 if any(gone is None for gone in claimed.values()):
                     self.store.note_peer(peer["mac"], claimed={ref: now if gone is None else gone

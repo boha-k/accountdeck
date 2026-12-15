@@ -229,11 +229,14 @@ def returns_at(link, provider, identity, holder, me, keep, recall):
 
 
 def _claimed(link):
-    """{account_ref: {"gone": None | unix}} of what a Mac claimed (`info.claimed`, §6.11, §0A A19)."""
+    """{account_ref: {"gone": None | unix}} of what a Mac claimed (`info.claimed`, §6.11, §0A A19). A removed Mac's
+    claim counts while it stands: one made in its goodbye (§0A A36 point 1). A claim that stands is not hidden by one
+    that was put away."""
     found = {}
-    for peer in link.store.peers():
+    for peer in link.store.peers(removed=True):
         for ref, gone in (peer["info"].get("claimed") or {}).items():
-            found[ref] = {"gone": gone}
+            if (peer["removed"] is None or gone is None) and (found.get(ref) or {"gone": 0})["gone"] is not None:
+                found[ref] = {"gone": gone}
     return found
 
 

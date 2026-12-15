@@ -877,8 +877,12 @@ def _restored(labels, other, signin=(), **_):
     return _said(away, asks)
 
 
-def _claimed(main, mac, labels, **_):
+def _claimed(main, mac, labels, left=False, **_):
+    """`left`: the claim was made in that Mac's goodbye, so there is no Mac to remove (SPEC §0A A36 point 2)."""
     own = "sign-ins for them" if len(labels) > 1 else "sign-in for it"
+    if left is True:
+        return (f"{main} put its own {own} away when {mac} was unlinked. "
+                f"To use {'them' if len(labels) > 1 else 'it'} on {main}, sign in again.")
     return f"{main} put its own {own} away. If that’s wrong, remove {mac} in Settings › Macs."
 
 
