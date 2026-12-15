@@ -261,6 +261,13 @@ def not_finished(mac, text, error):
     return f"{mac}’s request “{text}” didn’t finish: {error}"
 
 
+def apart(accounts):
+    """The labels of `accounts`, [(label, app)], as one list of them says them: a label that is there twice says its app
+    too, "work (Claude Code)" (§0A A41 point 6). A claim's notice, its Needs-you item and its alert take such a list."""
+    labels = [label for label, _app in accounts]
+    return [f"{label} ({APPS[app]})" if labels.count(label) > 1 else label for label, app in accounts]
+
+
 def ended(why, main):
     """The line in this Mac's own history when its link has ended (§6.8, §6.9): `why` as link_meta.left says it."""
     if why == "removed":

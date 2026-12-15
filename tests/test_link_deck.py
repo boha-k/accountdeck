@@ -2106,6 +2106,33 @@ class ClaimTests(RigTestCase):
             "Main has no record of lending them to Laptop. If Laptop shouldn’t have them, remove Laptop in Settings › "
             "Macs.", "Main has no record of lending it to Laptop."))
 
+    def test_a_claim_names_the_app_where_two_of_its_accounts_share_a_label(self):
+        """§0A A41 point 6 (REVIEW-END-SECURITY E7): where two accounts in a claim's list have the same label, each says
+        its app, in the notice and so in its Needs-you item and its alert; a label that is there once doesn't. The
+        claims are written here as in the test before, and the Main Mac restarts while the Laptop is quiet. The moves
+        can't say here which claims put a sign-in away (`back_from` raises NotImplementedError), so all five keep the
+        put-away words in one list, as before A38 (`_put_away_for`)."""
+        rig, main, laptop, work = self.claimed()
+        laptop.stop()
+        work_label = main.account(work)["label"]           # put away for the claim: it keeps its label
+        accounts = [work, main.add("claude_cli", "home2@example.test"), main.add("codex", "work2@example.test"),
+                    main.add("codex", "home3@example.test"), main.add("claude_cli", "spare@example.test")]
+        for one, label in zip(accounts[1:], ("home", work_label, "home", "spare")):
+            self.assertEqual(main.engine.action("rename", {"id": main.account(one)["id"], "label": label}), {})
+        main.link.store.note_peer(laptop.id, claimed={protocol.account_ref(*one.account): None for one in accounts})
+        main.restart()
+        with mock.patch.object(main.link.moves, "back_from", mock.Mock(side_effect=NotImplementedError), create=True):
+            rig.live(alerts.HOLD + 30)
+            (notice,), (item,), said = self.found(main)
+        names = [f"{work_label} (Claude Code)", "home (Claude Code)", f"{work_label} (Codex)", "home (Codex)", "spare"]
+        self.assertEqual((notice["args"]["labels"], item["args"]["labels"], "away" in notice["args"]),
+                         (names, names, False))
+        self.assertEqual(said[0], (                                                             # the newest alert
+            f"Laptop says it has {work_label} (Claude Code), home (Claude Code), {work_label} (Codex), home (Codex) "
+            "and spare", "Main put its own sign-ins for them away. If that’s wrong, remove Laptop in Settings › Macs."))
+        self.assertEqual((words.apart([("work", "codex")]), words.apart([("a", "codex"), ("b", "codex")])),
+                         (["work"], ["a", "b"]))
+
     def goodbye(self):
         """(rig, Main, Laptop, Air, Work): the Laptop's last word keeps Work at an epoch that no give explains, so it
         is a claim made in a goodbye (§0A A34 point 3), played as P3's GoodbyeTests.last_word does. The Laptop has gone

@@ -850,7 +850,7 @@ class LinkService:
             found.append(words.notice("relay_lost", role=role, me=name, now=now, main=main,
                                       deleted=self.last_error == "gone"))
         if role == "main":
-            labels = {protocol.account_ref(row["provider"], row["identity"]): row["label"]
+            labels = {protocol.account_ref(row["provider"], row["identity"]): (row["label"], row["provider"])
                       for row in self.engine.store.accounts() if row["provider"] in protocol.LINK_PROVIDERS}
             # A removed Mac's claim that has no time yet was made in its goodbye, and stands (§0A A36 point 1). The
             # claims for which this Mac put nothing of its own away have a notice of their own (A38 point 4).
@@ -861,7 +861,7 @@ class LinkService:
                 for away, refs in self._put_away_for(peer["mac"], standing):     # `ref`: what its Dismiss names
                     found.append(words.notice("claimed", role=role, me=name, now=now, mac=peer["name"],
                                               ref=protocol.short_ref("mac", peer["mac"]),
-                                              labels=[labels[ref] for ref in refs],
+                                              labels=words.apart([labels[ref] for ref in refs]),
                                               **({"left": True} if left else {}), **({} if away else {"away": False})))
                 if left:
                     continue                            # `unusable` is a member's only
