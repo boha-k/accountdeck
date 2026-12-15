@@ -1573,7 +1573,8 @@ class PairingTests(LinkTestCase):
     def test_what_reads_as_one_name(self):
         """`same_name` reads two names as a reader of a history line does (§0A A34 point 6): as shown, after NFKC, with
         case and spaces folded, and with the look-alike letters, blanks, dashes and apostrophes of pairing._ALIKE taken
-        as one. What a reader can tell apart stays apart: a space, an accent, an em dash."""
+        as one. What a reader can tell apart stays apart: a space, an accent, an em dash. Capital I, small l and the
+        vertical bar are one letter (§0A A37 point 2), and a name that draws nothing is no name (point 3)."""
         for one, other in (("\u039c\u0391\u0421 \u0405\u0422UD\u0399\u041e", "mac studio"),  # Greek, Cyrillic
                            ("Ma\u03f2 Studio", "Mac Studio"),  # a lunate sigma, which NFKC alone makes a sigma
                            ("Zo\u0451", "Zo\u00eb"), ("\uff2dac", "Mac"),  # Cyrillic yo; NFKC
@@ -1582,6 +1583,11 @@ class PairingTests(LinkTestCase):
             self.assertTrue(pairing.same_name(one, other), ascii(one))
         for one, other in (("Mac Studio", "MacStudio"), ("Caf\u00e9", "Cafe"), ("Work\u2014Mac", "Work-Mac")):
             self.assertFalse(pairing.same_name(one, other), ascii(one))
+        michael = "Michael\u2019s MacBook Pro"
+        for copy in ("MichaeI\u2019s MacBook Pro", "Michae|\u2019s MacBook Pro"):          # a capital I; a bar
+            self.assertEqual(pairing.numbered(copy, [michael]), f"{copy} 2")
+        self.assertEqual([pairing.clean_name("\u3164\u034f \u2800"), pairing.numbered("\uffa0", ["Another Mac"])],
+                         ["Another Mac", "Another Mac 2"])                  # fillers, a joiner, a blank cell: no name
 
     def test_the_keys_of_a_join_that_came_to_nothing_go(self):
         """The new Mac makes its keys when it joins (§4.7). A join that comes to nothing takes them along (§0A A18 point 9):

@@ -997,9 +997,11 @@ class Pairing:
 
 
 def clean_name(text, otherwise="Another Mac") -> str:
-    """A Mac's name (or version) from a note, safe to show: one line of printable characters, at most NAME_MAX."""
-    text = " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())
-    return text[:NAME_MAX].strip() or otherwise
+    """A Mac's name (or version) from a note, safe to show: one line of printable characters, at most NAME_MAX. One
+    that draws nothing, once what _ALIKE reads as a blank or as nothing is left out, is no name: `otherwise`, as for an
+    empty one (§0A A37 point 3)."""
+    text = " ".join("".join(char if char.isprintable() else " " for char in str(text)).split())[:NAME_MAX].strip()
+    return text if text.translate(_ALIKE).strip() else otherwise
 
 
 def numbered(name, taken) -> str:
@@ -1016,8 +1018,9 @@ def numbered(name, taken) -> str:
 
 def same_name(one, other) -> bool:
     """Whether two Macs' names read as one, so that one Mac would pass for the other in every history line (§0A A34
-    point 6, REVIEW-SECURITY-2 V5): the same as they are shown (clean_name) after NFKC, with case and spaces folded and
-    what _ALIKE names taken as one. Neither name is changed by it: what the owner typed is what is shown and kept.
+    point 6, REVIEW-SECURITY-2 V5): the same as they are shown (clean_name) after NFKC, with case and spaces folded,
+    what _ALIKE names taken as one, and capital I and small l as one letter (_AS_I, §0A A37 point 2). Neither name is
+    changed by it: what the owner typed is what is shown and kept.
     `numbered` and the pairing ask it; LinkService may too."""
     return _name_key(one) == _name_key(other)
 
@@ -1025,9 +1028,9 @@ def same_name(one, other) -> bool:
 # What a reader of a history line can't tell apart, for `same_name` only (§0A A34 point 6): each character is taken as
 # the one it is filed under. Letters of Cyrillic and Greek, and a few of Latin, that draw as a Latin letter does, in
 # either case; dashes that draw like a hyphen and marks that draw like an apostrophe; fillers that draw a blank, and
-# marks that draw nothing (clean_name has already made controls, joiners and the other spaces a space). Left out on
-# purpose: look-alikes in other scripts, small l for capital I (case is folded, so that would make i and l one too),
-# what looks alike only in pairs (rn and m) and digits.
+# marks that draw nothing (clean_name has already made controls, joiners and the other spaces a space). Capital I and
+# small l are one as well, once case is folded (_AS_I). Left out on purpose: look-alikes in other scripts (not in 2.4,
+# §0A A37 point 1), what looks alike only in pairs (rn and m) and digits.
 _ALIKE = str.maketrans({char: plain for plain, chars in {
     "A": "\u0391\u0410",                        # Greek Alpha, Cyrillic A
     "B": "\u0392\u0412",                        # Greek Beta, Cyrillic Ve
@@ -1078,11 +1081,18 @@ _ALIKE = str.maketrans({char: plain for plain, chars in {
 }.items() for char in chars})
 
 
+# Once case is folded, small l, the vertical bar and the Latin letter dental click (drawn as a bar) are i, so that i,
+# I, l and L are one letter to `same_name`. The price, a number after a name that differs from another only in those,
+# is accepted (§0A A37 point 2).
+_AS_I = str.maketrans(dict.fromkeys("l|\u01c0", "i"))
+
+
 def _name_key(name):
     """What `same_name` compares. _ALIKE goes before NFKD as well: NFKD makes both lunate sigmas and the acute accent
-    into a sigma and a combining accent, which no longer draw like c, C and an apostrophe."""
-    text = unicodedata.normalize("NFKD", clean_name(name).translate(_ALIKE)).translate(_ALIKE)
-    return " ".join(unicodedata.normalize("NFKC", text.casefold()).split())
+    into a sigma and a combining accent, which no longer draw like c, C and an apostrophe. _AS_I goes after case is
+    folded and before NFKC puts the accents back on."""
+    text = unicodedata.normalize("NFKD", clean_name(name).translate(_ALIKE)).translate(_ALIKE).casefold()
+    return " ".join(unicodedata.normalize("NFKC", text.translate(_AS_I)).split())
 
 
 def _own_name(peer):
