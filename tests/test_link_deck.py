@@ -1855,8 +1855,8 @@ class CopiedMacTests(test_link_copied.CopiedTestCase):
         self.assertEqual((kind, args), ("copied", {"mac": "Laptop", "signed_in": ["claude_cli", "codex"]}))
         text, = (one["text"] for one in air.engine.snapshot()["link"]["notice"])
         self.assertEqual(text, "This AccountDeck was copied from Laptop. Its sign-ins work on one Mac at a time. Claude "
-                               "Code is still signed in with a sign-in that came along. Codex is still signed in with a "
-                               "sign-in that came along.")
+                               "Code is still signed in with a copied sign-in. Codex is still signed in with a copied "
+                               "sign-in.")
 
     def test_a_copy_that_starts_on_a_locked_keychain_says_keys_missing_until_it_can_tell(self):
         """Its items are in that keychain, so nothing tells it that it is a copy: its start waits, reads nothing, opens
@@ -2154,6 +2154,21 @@ class EngineAskTests(RigTestCase):
         self.assertEqual(switch(spare, quiet=True), [])
         told, = switch(work)                                      # any other switch says itself, as before
         self.assertTrue(told.startswith("Switched Claude Code to "), told)
+
+
+class NoticeWordsTests(unittest.TestCase):
+    """Words of `link.notice` that no walk of the rig shows."""
+
+    def test_a_linked_mac_the_relay_no_longer_knows_may_have_been_removed(self):
+        """§0A A40 point 10 (REVIEW-END-CODE F9): a Linked Mac removed while it was off for more than 30 days finds that
+        the relay doesn't know the link, though the Main Mac's relay is fine. Its notice names both ways out. The Main
+        Mac's own words stay."""
+        def text(role):
+            return words.notice("relay_lost", role=role, me="Laptop", now=0, main="Studio", deleted=False)["text"]
+        self.assertEqual((text("linked"), text("main")), (
+            "The relay doesn’t know this link any more. Every account stays where it is. If you removed this Mac on "
+            "Studio, unlink it in Settings › Macs. If not, set the relay up again on Studio.",
+            "The relay doesn’t know this link any more. Every account stays where it is until the relay is set up again."))
 
 
 class MergeWordsTests(RigTestCase):

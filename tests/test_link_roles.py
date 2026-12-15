@@ -552,7 +552,7 @@ class AlertTests(RoleTestCase):
         nameless = alerts.link_alert("copied", NOW, mac=None, signed_in=["codex"])
         self.assertEqual((nameless["title"], nameless["message"]), (
             "This AccountDeck was copied from another Mac", "The sign-ins from that Mac are off here, and Claude Code is "
-            "signed out. Codex is still signed in with a sign-in that came along. Open AccountDeck to choose what to do."))
+            "signed out. Codex is still signed in with a copied sign-in. Open AccountDeck to choose what to do."))
         unknown = [alerts.link_alert(window, NOW, **{**words, "holder": None, "other": None})
                    for window in ("ghost", "restored")]
         self.assertNotIn("None", " ".join(alert["message"] for alert in (*link.values(), *unknown)))

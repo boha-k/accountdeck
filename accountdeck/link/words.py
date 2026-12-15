@@ -332,7 +332,7 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
     elif kind == "copied":
         level, actions = "bad", ["use_here", "join"]       # side by side, neither of them blue (§0A A15 point 4)
         text = " ".join([connection("copied", role=role, copied_from=args["mac"]), "Its sign-ins work on one Mac at a time.",
-                         *(f"{APPS[app]} is still signed in with a sign-in that came along." for app in args["signed_in"])])
+                         *(f"{APPS[app]} is still signed in with a copied sign-in." for app in args["signed_in"])])
     elif kind == "relay_lost":
         gone, stays = args["deleted"], "Every account stays where it is"
         level, actions = "warn", (["open_macs"] if gone else []) if linked else ["stop" if gone else "relay_again"]
@@ -340,7 +340,8 @@ def notice(kind, *, role, me, now, provider=None, account=None, tz=None, **args)
                 + (f"Set linking up again on {main}, then unlink this Mac and link it again. " if linked
                    else "Stop linking, then set it up again. ") + f"{stays}." if gone else
                 "The relay doesn’t know this link any more. "
-                + (f"{stays}. Set the relay up again on {main}." if linked else f"{stays} until the relay is set up again."))
+                + (f"{stays}. If you removed this Mac on {main}, unlink it in Settings › Macs. If not, set the relay up "
+                   f"again on {main}." if linked else f"{stays} until the relay is set up again."))
     elif kind == "claimed":             # made in a goodbye (`left`): no Mac to remove, only putting it away (§0A A36)
         level, actions = "warn", ["dismiss"] if args.get("left") is True else ["open_macs", "dismiss"]
         text = _told("claimed", now, main=me, **args)

@@ -926,7 +926,7 @@ def _copied(mac, signed_in=(), **_):
     out = [APP_NAMES[app] for app in LINK_PROVIDERS if app not in signed_in]
     signed_out = f", and {_names(out)} {'are' if len(out) > 1 else 'is'} signed out" if out else ""
     return _said(f"The sign-ins from {mac or 'that Mac'} are off here{signed_out}.",
-                 *(f"{APP_NAMES[app]} is still signed in with a sign-in that came along." for app in signed_in),
+                 *(f"{APP_NAMES[app]} is still signed in with a copied sign-in." for app in signed_in),
                  "Open AccountDeck to choose what to do.")
 
 
