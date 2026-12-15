@@ -145,8 +145,8 @@ gave away and which it holds. Both stay after `uninstall.sh`, also with `--delet
 also once a link has ended: it holds nothing secret, and it keeps a copy of the data that you might put back later
 from using a sign-in that another Mac has ([Restoring a Mac that is or was linked](#restoring-a-mac-that-is-or-was-linked)).
 If the Mac was still linked, choose **Remove…** for it on your Main Mac; then Keychain Access can delete
-`AccountDeck2 link`. On a Linked Mac choose **Unlink…** in Settings → Macs before you uninstall, so that what it
-borrowed goes back to your Main Mac.
+`AccountDeck2 link`. On a Linked Mac choose **Unlink…** in Settings → Macs before you uninstall, with Claude Code and
+Codex quit there, so that what it borrowed goes back to your Main Mac.
 
 ### Antigravity's table
 

@@ -90,11 +90,20 @@ an account of its own, or on a paid plan, and give its name a random part.
   giving one back and taking the next, every one the Main Mac can lend, one after another; never a copy of the vault.
   It can keep copies of Codex sign-ins as they pass, because nothing renews a Codex sign-in on its way.
 - **Send sign-ins.** An account it brings waits for you at the Main Mac, named by the e-mail its provider gave, and at
-  most 16 wait from one Mac.
-- **Say that it has accounts which the Main Mac never lent it.** The Main Mac then puts its own sign-ins for them
-  away, because after a restore of its own the claim can be true. Removing that Mac brings the Claude Code ones back;
-  a Codex account asks for a new sign-in. With a third Mac in the link, such a claim can also cost that Mac a sign-in
-  it borrowed: at most one of each app for each Mac that has borrowed one.
+  most 16 wait from one Mac. A sign-in it sends for an account the Main Mac has never replaces a working one there,
+  unless Claude names it as that account's (a Codex one never does): it is put away instead, and while one that nobody
+  named lies put away for an account, the next is refused. Each sign-in it sends leaves a line in the Main Mac's
+  history that says what became of it.
+- **Say that it has accounts which the Main Mac never lent it.** Every such claim is told on the Main Mac: a line, the
+  alert and a notice. Where the Main Mac has a working sign-in of its own for the account, it puts it away, because
+  after a restore of its own the claim can be true; where it has none, the notice says that it has no record of
+  lending the account to that Mac. A claim never takes an account from another Mac that holds it by a give on record:
+  that Mac keeps it. And what a Mac says about an account, such as that its sign-in no longer works, counts only if a
+  give on record went to that Mac. Removing the Mac that claimed brings back the Claude Code sign-ins the Main Mac put
+  away, though that Mac may have them too; a Codex account asks for a new sign-in. A Mac that unlinks itself can claim
+  at most one account of each app in its last word, and a last word that names more is believed for none of that app.
+  So the most a Mac in the wrong hands can do by leaving is put away one Claude Code and one Codex sign-in on the Main
+  Mac, which is told and costs one Sign In Again each.
 
 **What it can't do.**
 
@@ -104,19 +113,35 @@ an account of its own, or on a paid plan, and give its name a random part.
 - **Decide what is the Main Mac's own**: it can't accept an account, switch to one that waits, or change the Main
   Mac's own settings (its quiet hours, its notifications, and **Ask me here before this Mac uses an account that
   another Mac added**).
-- **Push the other lines out of the Main Mac's history**: a request that changed nothing leaves no line, and one
-  Mac's requests write at most 60 lines an hour, then "MacBook Pro asked for more. The rest isn't listed."
+- **Hide what it did.** Each change it makes, each sign-in it sends and each claim leaves a line with its name in the
+  Main Mac's history, and the five alerts come whatever the history holds. A request that changed nothing leaves no
+  line, and one Mac's lines are at most 60 an hour, then "MacBook Pro asked for more. The rest isn't listed." The
+  limits of this are below.
 - **Break the Main Mac's pages**: every text and list in a note has a limit.
-- **Take another Mac's name as it is written**: a name that differs from another Mac's only in capitals or extra
-  spaces gets a number ("MacBook Pro 2").
+- **Pass for another Mac by its name.** Names that read as one are one name, and the second gets a number ("MacBook
+  Pro 2"): capitals and spaces don't count, Cyrillic and Greek letters that look like Latin ones read as those, capital
+  I and small l are one letter, and marks on Latin, Cyrillic and Greek letters are left out. A name that draws nothing
+  shows as "Another Mac", and the app's own words ("This Mac", "the Main Mac", "Main Mac") are no Mac's name. A Mac
+  that renames itself leaves a line: "MacBook Pro now calls itself Air." **The limit, said plainly:** look-alike
+  letters of other scripts (Armenian, Cherokee, Lisu, Coptic) are not caught, and a name that mixes scripts is not
+  refused.
+
+**Two limits that are not built in 2.4.** Once a Linked Mac has caused 60 history lines in an hour, what it does in
+the rest of that hour isn't listed, though the five alerts still come; and the history keeps its newest 500 lines,
+which one Mac at that pace fills in about 8 hours. And in two rare cases an account asks for a sign-in although its
+sign-in works: one that lay put away because nobody had named it and later came back into use, and a new account
+added on a Linked Mac while the Main Mac's renewal of it got no answer.
 
 **A lost or stolen Linked Mac.** Switched off, or locked with FileVault, its keychain is locked and none of the
 above applies. Otherwise choose **Remove…** for it on the Main Mac: from then on it gets no deck and no sign-in, no
 action runs for it, and the accounts it brought that wait go with it. Its relay token works for up to 30 days more,
-only to read that it was removed and to write notes that the Main Mac doesn't act on. Then end its sessions where
-the providers allow it ([If a Mac is lost](docs/GUIDE.md#if-a-mac-is-lost)). Claude lists each Claude Code sign-in in
-its account settings and ends them one at a time. A Codex sign-in on a Mac that is lost can't be ended from elsewhere
-by any control that OpenAI documents.
+only to read that it was removed and to write notes that the Main Mac doesn't act on; those notes make no work for the
+other Macs. Over a shared folder, also stop sharing the folder with it: removing it can't take the folder away, and
+while it has the folder it can't read the notes there, but it can delete or replace their files, which holds notes
+back. Then end its sessions where the providers allow it ([If a Mac is lost](docs/GUIDE.md#if-a-mac-is-lost)), also
+for a sign-in that comes back to the Main Mac at the removal: the plan names those too. Claude lists each Claude Code
+sign-in in its account settings and ends them one at a time. A Codex sign-in on a Mac that is lost can't be ended from
+elsewhere by any control that OpenAI documents.
 
 **A copy of a Mac.** Whoever has a copy of a Mac's disk and can open its login keychain is that Mac, for the link and
 for the providers. What AccountDeck does on a Mac set up from another one is for an owner moving to a new Mac; it
@@ -139,9 +164,16 @@ read the new Mac's screen and has also swapped the invite.
 
 **What stays.** Secrets are kept only in the keychain item `AccountDeck2 link` and in the vault. The item
 `AccountDeck2 link ledger` holds none (ids, public keys, hashes, and which accounts wait for you) and stays after a
-link ends. After **Unlink…** the Main Mac's last deck (labels, e-mails, plans) can stay in the Linked Mac's database
-backups and in free pages of its database. `uninstall.sh --delete-data` leaves `AccountDeck2 link` and says so;
-removing that Mac on the Main Mac makes its keys useless.
+link ends. A Mac that left a link keeps its list of past moves for 400 days, with the accounts' ids; its link keys,
+the relay's address and its token are gone. After **Unlink…** the Main Mac's last deck (labels, e-mails, plans) can
+stay in the Linked Mac's database backups and in free pages of its database. `uninstall.sh --delete-data` leaves
+`AccountDeck2 link` and says so; removing that Mac on the Main Mac makes its keys useless.
+
+**What Stop Linking leaves at the carrier.** Over a relay, Stop Linking deletes the link there only if the relay can be
+reached at that moment. If it can't, the link stays, and the Main Mac has forgotten the key that could delete it: a
+Mac that was in the link can go on writing to your relay, which counts against your Cloudflare account's daily
+requests, though no Mac reads it. [relay/README.md](relay/README.md) says how to delete such a link. Over a shared
+folder, the link's files stay in the folder, and a Mac keeps the folder until you stop sharing it with that Mac.
 
 ## Scope
 

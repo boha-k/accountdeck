@@ -7,7 +7,9 @@ compatibility_date = "2026-12-08"       # the newest date it was tested with
 workers_dev = true
 preview_urls = false                    # no address for a version that is not the live one
 
-# Cloudflare keeps no log of the requests. `wrangler tail` still shows them live.
+# Workers Logs off. The relay keeps no log of its own: it prints one line, without the request, only when a request
+# fails or its secret is missing. What Cloudflare records about requests to the account is Cloudflare's (README.md,
+# "What it knows"). `wrangler tail` still shows requests live.
 [observability]
 enabled = false
 

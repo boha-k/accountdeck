@@ -481,7 +481,7 @@ For a Claude account saved in both Code and Desktop, an unresolved use also bloc
 Retry from the original entry, or wait for a reading to settle it. Neither entry can be removed while that
 request is unresolved. The same request key can be retried for ten minutes; an incomplete answer after
 that time still keeps the warning and blocks a new use until the matching count is known. A Fable reset
-returns the weekly allowance spent on Fable; it does not refill all weekly usage.
+refills Fable's weekly limit, and its session limit if it has one; it does not refill all weekly usage.
 
 A use needs a sign-in that works now and a reading under an hour old: an account that needs a sign-in, a
 Codex sign-in about to expire, or a stale reading is refused with what to do first (usually **Refresh**).
@@ -653,21 +653,34 @@ hours are each Mac's own (see [Usage and alerts](#usage-and-alerts) for what com
 
 ### Removing a Mac, unlinking, stopping
 
-**Remove…** beside a Linked Mac in Settings → Macs on the Main Mac shows its plan first. What that Mac has can't come
-back by itself and shows Sign In Again here; an account it only said it had comes back; the accounts it added that you
-didn't accept go with it. A removed Mac keeps what it holds. Its relay token works for up to 30 days and does nothing
-but tell it that it was removed. A Linked Mac that holds an account and hasn't been heard from for 3 days raises an
-alert, and Remove is offered.
+**Unlink…** in Settings → Macs on a Linked Mac ends its link, and its sheet says first what becomes of each account.
+What no session uses here goes back to the Main Mac, if the Main Mac can be reached. What a session uses, or what can't
+go back, stays on this Mac as its own account, still the only sign-in of it, and the Main Mac shows Sign In Again for
+it. A sign-in that was put away when you linked comes back where the account has no working sign-in here, one for each
+account. Nothing else is deleted. If the Main Mac hasn't confirmed taking an account back after 2 minutes, **Unlink
+Anyway** forgets that move, and the sheet says what that means for the account. Then the Mac works on its own again.
+After an Unlink the last deck can stay in that Mac's backups.
 
-**Unlink…** on a Linked Mac gives what it holds back to the Main Mac first; then the Mac works on its own again, and the
-sign-ins put away when you linked come back. When the Main Mac can't be reached, **Unlink Anyway…** keeps what this Mac
-holds as its own accounts, still the only sign-ins, and the Main Mac shows them as Sign In Again. After an Unlink the
-last deck can stay in that Mac's backups.
+**Remove…** beside a Linked Mac in Settings → Macs on the Main Mac shows its plan first. What that Mac held shows Sign
+In Again on the Main Mac, and that Mac keeps what it held; the plan says, for each account, what you can do at the
+provider if that Mac is lost ([If a Mac is lost](#if-a-mac-is-lost)). The accounts it added that you didn't accept go
+with it; those you accepted stay. Where that Mac only said it had an account and the Main Mac put its own sign-in away
+for it, a Claude Code sign-in comes back to the Main Mac and a Codex account asks for a new sign-in. The Main Mac has
+no record of lending such an account, so that Mac may have it too and go on using it: the plan says so and names it
+with the others. Over a shared folder, also stop sharing the folder with that Mac: removing it can't take the folder
+away. A removed Mac is told, keeps what it held and works on its own again. Its relay token works for up to 30 days
+and does nothing but tell it that it was removed. A Linked Mac that holds an account and hasn't been heard from for 3
+days raises an alert, and Remove is offered.
 
-**Stop Linking…** on the Main Mac, once no Linked Mac is left, deletes the link from the relay or the folder; every
-account stays. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac: choose
-**Set Up Again…** there and paste the relay's setup token. If the link was deleted there for good, Stop Linking works
-with Linked Macs left too, and its plan says which accounts they have.
+**Stop Linking…** on the Main Mac is offered once no Linked Mac is left, or when the relay has deleted the link. It
+deletes no account: every account that was on another Mac shows Sign In Again here, and one that another Mac added
+and you haven't accepted goes on waiting. Over a relay, the link is deleted there if the relay can be reached at that
+moment ([relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how to delete one that
+stayed). Over a shared folder, the link's files stay in it, in a folder such as `AccountDeck2 Link 3f2a9c1e`, and you
+can delete that. If the relay answers that it doesn't know this link any more, nothing is deleted on any Mac: choose
+**Set Up Again…** there and paste the relay's setup token. If the relay has deleted the link, Stop Linking works with
+Linked Macs left too: its plan says which accounts they have, and on each of them you then choose **Unlink…**, then
+**Unlink Anyway**.
 
 A move that isn't confirmed after 2 minutes says so, and neither Mac uses the sign-in meanwhile. After 24 hours the Mac
 that gave the account away offers **Forget This Move…**: the account then shows Sign In Again there, and if the other
@@ -752,13 +765,32 @@ plan.
   report (`run.py --doctor`) counts it among the last hour's warnings as `link.part_failed`, and that line in the log
   names the step and its error.
 - **A Mac set up from another one that keeps saying "AccountDeck is still signing Claude Code out. Try again in a
-  minute."**: AccountDeck can't sign Claude Code out there. Sign out of Claude Code by hand on that Mac (`/logout`), or
-  the account on the other Mac will ask for a new sign-in.
+  minute."**: AccountDeck can't sign Claude Code out there. You can sign out by hand on that Mac (`/logout`); what that
+  does at Claude hasn't been checked. Either way the copy is then signed out there, and the account may ask for a new
+  sign-in on the other Mac.
 - The Main Mac has to be awake for 11 minutes in a row to tell whether another Mac is silent. Until then a new sign-in
   for an account that another Mac has waits, sealed, on the Mac where it was made.
 - A clock that jumps forward can delete a put-away sign-in before its 7 days are over, though only while another Mac
   is known to have a working one.
-- A Mac removed while the relay was set up again never hears of it: choose Unlink there, then Unlink Anyway.
+- A Linked Mac removed while it was off for more than 30 days, or while the relay was set up again, isn't told. It
+  says "The relay doesn't know this link any more", and that if you removed it on the Main Mac, you unlink it there:
+  choose **Unlink…** on it.
+- **Stop Linking while the relay can't be reached** leaves the link at the relay, and AccountDeck no longer has the key
+  to delete it there. A Mac that was in the link can go on writing to your relay, though no Mac reads it;
+  [relay/README.md](https://github.com/boha-k/accountdeck/blob/main/relay/README.md) says how to delete it. Over a
+  shared folder, the link's files stay in the folder, and removing a Mac can't take the folder away from it: stop
+  sharing the folder with that Mac.
+- **A new sign-in that a Linked Mac sends for a Codex account whose sign-in on the Main Mac can't be read** is used at
+  once, unless OpenAI gave no answer at that moment. Then it is kept beside the old one, and used once the old one is
+  known to have ended.
+- **After an Unlink, an account may ask for a sign-in once although an older sign-in of it lies put away on that
+  Mac**: Unlink brings back the newest one, and when that one no longer works, nothing tries the next. Nothing is lost;
+  linking again finds it.
+- **A Mac that keeps a borrowed account at Unlink**, because a session was using it, leaves the Main Mac asking for a
+  sign-in for that account, also when that Mac has an older sign-in of its own for it put away: that one stays put
+  away there.
+- **A Linked Mac's data folder put back from a copy made before its Unlink** asks for a new sign-in for each account
+  whose sign-in the Unlink had brought back.
 - Over a shared folder a click can still run 10 minutes later.
 - Quiet hours are each Mac's own, but an alert that waits for their end goes by the Main Mac's. One raised outside
   them and meant for a MacBook inside its own quiet hours isn't shown there; the list has it.

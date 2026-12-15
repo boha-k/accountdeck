@@ -219,7 +219,7 @@ LaunchAgent. It keeps your saved accounts, settings, history and update snapshot
 that are not signed in anywhere else cannot be recovered afterwards. The vault key stays in your login
 keychain as `AccountDeck2 vault`; it opens nothing without the data, and Keychain Access can delete it.
 On a Mac that is or was linked, `AccountDeck2 link` and `AccountDeck2 link ledger` stay too; unlink a
-Linked Mac before you uninstall, so that what it borrowed goes back
+Linked Mac before you uninstall, with Claude Code and Codex quit there, so that what it borrowed goes back
 ([UPGRADING.md](docs/UPGRADING.md#what-is-kept-and-what-is-replaced) says what each holds).
 
 ## How it keeps your sign-ins safe

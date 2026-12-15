@@ -134,7 +134,7 @@ first.
 | --- | --- |
 | A Claude Code sign-in borrowed by the other Mac works there, also at its first renewal there. | not run |
 | The same for Codex: one message on the other Mac after the first borrow, and its first renewal there. | not run |
-| An old session does no harm to a sign-in that moved on: a session on the Main Mac that used the account before runs into its renewal with the used-up login, and the account is then used on the Linked Mac again. Does Claude only refuse the old login, or end the whole sign-in? Afterwards Claude Code on the Main Mac is still signed in to the account it uses. Done with one account before any other is lent. | not run |
+| An old session does no harm to a sign-in that moved on: a session on the Main Mac that used the account before runs into its renewal with the used-up login, and the account is then used on the Linked Mac again. Does Claude only refuse the old login, or end the whole sign-in? Afterwards Claude Code on the Main Mac is still signed in to the account it uses. Done with one account before any other is lent. It weighs more now: two ends of a link may try a used-up login once (a Claude Code sign-in that Remove This Mac brings back, and one kept for a move that was forgotten and offered again in a later link), and both are harmless only if trying it can't end the newer sign-in. | not run |
 | A session across a switch and across a move keeps answering with the access token it has, and goes on with the login it finds when that ends. | not run |
 | A sign-in that waits a week unused, to be sent or put away, still works. | not run |
 | What Claude and OpenAI do when a sign-in appears from a second Mac. | not run |
@@ -144,7 +144,7 @@ first.
 | The Mac in use is read without a permission prompt on both Macs, `pmset` tells the laptop from the desktop, both link keychain items are made and read without a prompt, also after a restart with the keychain locked, and `gethostuuid` gives the same value before and after a restart and an update of macOS, and another value on the other Mac. | not run |
 | What a real Codex leaves in `auth.json` when its renewal is refused, and what AccountDeck shows then. | not run |
 | What `codex logout` does to the account's sign-ins on other Macs. | not run |
-| What Claude Code's `/logout`, on a Mac set up from another one, does to the other Mac's sign-in of the same account (the guide's [Known limits](GUIDE.md#known-limits) advise it there). | not run |
+| What Claude Code's `/logout` does at Claude: whether it ends only the copy on that Mac or the sign-in itself, also on another Mac with the same sign-in, as on a Mac set up from another one (the guide's [Known limits](GUIDE.md#known-limits) mention it there and promise nothing). | not run |
 | Whether Claude renews a login that can't read its own profile, such as one made with `claude setup-token`. | not run |
 | The menus that the guide's [If a Mac is lost](GUIDE.md#if-a-mac-is-lost) names, on claude.ai and in ChatGPT's settings. | not run |
 
@@ -159,6 +159,7 @@ first.
 | The limit of 240 requests a minute for one Mac holds after the Durable Object was evicted or woke from hibernation, under load from one Mac. | not run |
 | A fetch with a full inbox, 34 notes of 256 KiB, fits in one WebSocket message. | not run |
 | What Cloudflare keeps about the requests with `observability` off: request logs, analytics, Logpush, with IP addresses and paths, which carry the link's id and the Macs' ids. [SECURITY.md](../SECURITY.md) then says it. | not run |
+| A Linked Mac removed while it was off for more than 30 days: what the relay answers it then (401 or 410), and that its notice says "The relay doesn't know this link any more" with the advice to unlink it. | not run |
 | Cloudflare accepts the `exports` entry of `wrangler.toml` and lets AccountDeck's `User-Agent` through; CPU time stays under 10 ms; p50 and p95 of a round trip from both Macs; a waiting request survives hours on the owner's network; after an hour with both Macs waiting the namespace's duration (`durableObjectsPeriodicGroups.activeTime`) is close to none; a request with a token of the wrong shape reaches no Durable Object. | not run |
 
 | On a real screen | Result |
@@ -168,6 +169,7 @@ first.
 
 | Linking two Macs, start to end | Result |
 | --- | --- |
+| Before the first install over a Mac with 2.3: what it has stored for quiet hours (the key `quiet_hours` in its database's `settings` table). A stored `null` is quiet hours turned off, which 2.3 turned back on at each start and 2.4 keeps off: ask the owner whether that is still wanted. | not run |
 | Both Macs on this version, each updated by itself, after `tools/upgrade_test.sh` passed. | not run |
 | The relay on a Cloudflare account that runs nothing else that matters, or on a paid plan; linking set up on the Main Mac; **Ask me here before this Mac uses an account that another Mac added** decided there. | not run |
 | The invite joined on the other Mac (in the window, or `run.py --link-join` over SSH), the code typed on the Main Mac. | not run |
@@ -175,4 +177,5 @@ first.
 | The first two checks of the first table, then the old session's, with the same Claude Code account, before any other one is lent. | not run |
 | An account goes back by itself after 30 minutes; the Main Mac's terminals switched from the Linked Mac; a limit-reset plan opened and cancelled there; a sign-in added on the Linked Mac waits on the Main Mac, named by its e-mail, until it is accepted, and its alert comes on the Main Mac, also while the Linked Mac is in use. | not run |
 | After a day: the health report's link checks are clean on both Macs, the relay stays under 12,000 requests a day, and its duration is close to none. | not run |
-| The way back: **Unlink…** on the Linked Mac, or `install.sh`'s rollback on either Mac. | not run |
+| The way back: **Unlink…** on the Linked Mac (what no session uses goes back, as its sheet says), then **Stop Linking…** on the Main Mac; or `install.sh`'s rollback on either Mac. | not run |
+| Over a shared folder, the end of a link: what Stop Linking leaves in the folder (the folder `AccountDeck2 Link …` and its files). | not run |

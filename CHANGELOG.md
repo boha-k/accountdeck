@@ -27,14 +27,22 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
     Code that starts without an account takes the one with the most room.
   - An account added on a Linked Mac waits at the Main Mac until you accept it there, with **Use It Here** or
     `run.py --link-accept`. It is named by the e-mail its provider gave.
-  - **Remove…**, **Unlink…**, **Stop Linking…** and **Forget This Move…**, each showing its plan first. A Linked
-    Mac that holds an account and hasn't been heard from for 3 days raises an alert.
+  - **Unlink…** on a Linked Mac gives back what no session uses and keeps the rest as that Mac's own; a sign-in put
+    away when it linked comes back where the account has no working one, and nothing else is deleted. **Remove…** on
+    the Main Mac takes another Mac out of the link: what it held asks for a new sign-in on the Main Mac, and what it
+    added that you didn't accept goes with it. **Stop Linking…** ends the link once no Linked Mac is left, or after the
+    relay deleted it, and deletes no account. **Forget This Move…** gives up a move nobody confirmed for 24 hours.
+    Each shows its plan first. A Linked Mac that holds an account and hasn't been heard from for 3 days raises an
+    alert.
   - A Mac set up from another one (Migration Assistant, a cloned disk, a new logic board) says "This
     AccountDeck was copied from …", keeps the sign-ins that came along off, and offers **Use Them Here…** or
     **Link to a Main Mac…**. A data folder put back from a copy is put right when AccountDeck starts.
   - Each notification shows once, on the Mac you used last. The five alerts about what another Mac did or holds
-    are told at the Main Mac too and can't be put away from another Mac. What a Linked Mac changes leaves a line
-    with its name in the Main Mac's history, at most 60 an hour.
+    are told at the Main Mac too and can't be put away from another Mac. What a Linked Mac changes, and each
+    sign-in it sends, leaves a line with its name in the Main Mac's history, at most 60 an hour. A Mac that says it
+    has an account the Main Mac never lent it is told there, with what the Main Mac did about it.
+  - Two Macs can't have names that read as one, look-alike letters included: the second gets a number ("MacBook
+    Pro 2"). A Mac that renames itself leaves a line in the Main Mac's history.
   - `run.py --link-setup`, `--link-invite`, `--link-join`, `--link-confirm`, `--link-merge`, `--link-accept`,
     `--link-remove`, `--link-unlink`, `--link-stop` and `--link-status`, for a Mac you reach over SSH. They act
     through the running service and read every secret from the terminal, never from the command line.
@@ -60,6 +68,11 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   started for a lost one: "All N saved accounts are still here (1 more, whose sign-in is on another Mac, is no
   longer listed here)".
 - `uninstall.sh` says which of the link's keychain items it leaves, and tells a Linked Mac to unlink first.
+
+### Fixed
+
+- Quiet hours that you turned off stay off after AccountDeck restarts. Before, they came back on at the next start,
+  also in 2.2.0 and 2.3.0.
 
 ## [2.3.0] - 2026-11-16
 
