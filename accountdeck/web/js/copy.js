@@ -240,7 +240,7 @@
       openMacs: 'Open Settings…',
       relayLostTitle: 'The relay doesn’t know this link any more',
       relayLostDetail: 'Every account stays where it is until the relay is set up again.',
-      relayLostThere: 'Every account stays where it is. Set the relay up again on {main}.',
+      relayLostThere: 'Every account stays where it is. If you removed this Mac on {main}, unlink it in Settings › Macs. If not, set the relay up again on {main}.',
       relayDeleted: 'This link was deleted at the relay. Stop linking, then set it up again. Every account stays where it is.',
       relayDeletedThere: 'This link was deleted at the relay. Set linking up again on {main}, then unlink this Mac and link it again. Every account stays where it is.',
       relayAgain: 'Set Up Again…',
