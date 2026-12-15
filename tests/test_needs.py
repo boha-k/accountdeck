@@ -18,7 +18,6 @@ HOUR, DAY = 3600, 86400
 STUDIO, BOOK, AIR = "Mac Studio", "MacBook Pro", "MacBook Air"
 REFS = {STUDIO: "mac_5d0001", BOOK: "mac_b00002", AIR: "mac_a10003"}
 BLUE = {"recover", "all_out", "link_down", "link_version", "signins_end"}        # whose button may be the blue one
-AWAITED = ("link-accept",)                  # an action the service gets with SPEC §0A A18; until then contract.py's
 # (app, account) of the items `every_item` lists, by key or kind; both are None for the rest.
 ABOUT = {
     ("claude_cli", None): "all_out runway stopped outage degraded stale unusable delivery by_hand swap",
@@ -394,8 +393,7 @@ class NeedsTests(unittest.TestCase):
     def checked(self, block):
         """The list, after the contract had its say."""
         found = contract._Report()
-        with mock.patch.object(contract, "ACTIONS", (*contract.ACTIONS, *AWAITED)):
-            contract._check_needs(block, found)
+        contract._check_needs(block, found)
         self.assertEqual(found.items, [])
         self.assertLessEqual(len(self.blue(block)), 1)
         json.dumps(block, allow_nan=False)
@@ -428,7 +426,7 @@ class NeedsTests(unittest.TestCase):
                         self.assertIn(button["name"], REMOTE_ACTIONS)
         self.assertEqual({kind for kind, *_ in every_item()}, set(needs.KINDS))
         actions = {name for does in needs.BUTTONS.values() for type_, name in does if type_ == "action"}
-        self.assertLessEqual(actions - set(contract.ACTIONS), set(AWAITED))
+        self.assertLessEqual(actions, set(contract.ACTIONS))
 
     def test_the_order_the_count_and_the_one_blue_button(self):
         accounts = [account("Alpha", "claude", active=True), account("Beta", "claude"), account("Gamma"),
