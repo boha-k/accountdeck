@@ -8,7 +8,7 @@ and switches Claude Code, Claude Desktop, Codex and Antigravity's `agy` between 
 [![macOS 14+ on Apple silicon](https://img.shields.io/badge/macOS-14%2B%20%C2%B7%20Apple%20silicon-lightgrey.svg)](#requirements)
 [![Latest release](https://img.shields.io/github/v/release/boha-k/accountdeck)](https://github.com/boha-k/accountdeck/releases/latest)
 
-![The AccountDeck dashboard in dark mode, showing synthetic demo accounts](docs/images/dashboard-dark.png)
+![The AccountDeck dashboard in dark mode (demo mode, synthetic accounts)](docs/images/dashboard-dark.png)
 
 ## What it does
 
@@ -25,7 +25,7 @@ AccountDeck runs a small service on your Mac and shows a dashboard and a menu ba
   each refills and when it expires, and **Use a Limit Reset…** for one account after you confirm what will
   happen. Never automatic unless you turn on **Use a limit reset when every terminal account is out** (off by
   default): AccountDeck then uses one Claude Code reset, on one account at a time, once every terminal account
-  is at 97 % or more, and tells you each time.
+  has 3 % or less left, and tells you each time.
 - **Auto-switch.** When the account in use reaches 95 % of a limit (you can change that), the terminals
   move to the next account with room. When a session hits a limit anyway, they move within seconds.
   Undo is available for 10 minutes.
@@ -42,10 +42,14 @@ AccountDeck runs a small service on your Mac and shows a dashboard and a menu ba
   end, with quiet hours. The menu bar item shows the room left at a glance.
 - **Updates.** Every 5 minutes, and when you open it, it asks GitHub whether a newer release is out. When
   one is, the dashboard and the menu bar offer it, and you choose when to install it.
+- **Linked Macs.** One deck on several Macs of yours, off until you turn it on. A Main Mac keeps every Claude
+  Code and Codex sign-in; another Mac borrows one while it uses it and gives it back, so a sign-in works on
+  one Mac at a time. The Macs pass sealed notes through a small relay you deploy on your own Cloudflare
+  account, or through a shared folder ([the guide](docs/GUIDE.md#linked-macs)).
 
 It is for people who use several Claude (Pro, Max, Ultra), ChatGPT or Google accounts of their own on one
-Mac, mostly with Claude Code in the terminal, and want to see what each has left and move between them
-without signing in and out. With one account you do not need it.
+Mac or on several, mostly with Claude Code in the terminal, and want to see what each has left and move
+between them without signing in and out. With one account you do not need it.
 
 ## Requirements
 
@@ -125,44 +129,42 @@ What the installer does to your Mac:
 
 **Opening it.** The installer opens AccountDeck 2; later, open it from your Applications folder or with
 Spotlight. It has no Dock icon: a ring appears in the menu bar, and the dashboard opens in its own
-window. Closing the window leaves AccountDeck running; **Open Dashboard** in the menu bar item brings it
-back.
+window. Closing the window leaves AccountDeck running; **Open AccountDeck** in the menu bar item's menu
+brings it back.
 
 **What macOS asks.**
 
 - *"AccountDeck 2" would like to send you notifications.* Choose **Allow** to get alerts about low
-  limits, refills, switches and sign-ins due. You can change it later in System Settings ›
+  limits, refills, switches and sign-ins that end. You can change it later in System Settings ›
   Notifications.
 - *security wants to use your confidential information stored in "Claude Code-credentials" (or "Claude
   Safe Storage") in your keychain.* This can appear when AccountDeck first reads Claude Code's login or
   Claude Desktop's key. Choose **Allow**. **Always Allow** is not needed, and it would let any program
   that uses Apple's `security` tool read that item without asking. AccountDeck's own key is created
   without a prompt.
-- If you turn on **Open at login** (in **Settings → Menu Bar & Login**, or **Start at Login** in the
-  menu bar menu), macOS lists AccountDeck 2 in System Settings › General › Login Items, where you can also
-  switch it off.
+- If you turn on **Open at login** (in **Settings → General**), macOS lists AccountDeck 2 in System
+  Settings › General › Login Items, where you can also switch it off.
 
 **Claude Code in terminals.** Sign in to Claude Code once as usual. AccountDeck saves that login by itself
-and says "Saved your current terminal login as …". To add another account, choose **Add Account** in
-**Claude Code accounts**, then **Open Terminal**: sign in there with the other account and close that
-window to finish. If the browser signs in with the wrong account, use a private window. Add as many
-accounts as you use; auto-switch needs at least two.
+and says "Saved Claude Code's current sign-in as …". To add another account, choose + (**Add an Account…**,
+⌘N), then **Claude Code** and **Open Sign-In Page**: sign in with the other account in the Terminal window
+that opens, and close that window to finish. If the browser signs in with the wrong account, use a private
+window. Add as many accounts as you use; auto-switch needs at least two.
 
-**Codex.** Sign in to Codex once. In **Codex accounts**, **Save Current Account** saves the account Codex
-uses. **Add Codex Account** starts Codex's own sign-in in a separate folder: choose **Open Sign-In Page**,
-sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in stays in place. Codex
-must keep its sign-in in `~/.codex/auth.json`, which is its default
+**Codex.** Sign in to Codex once. AccountDeck shows the account Codex uses as **Not saved**, and **Save**
+saves it. **Add an Account…**, then **Codex**, starts Codex's own sign-in in a separate folder: choose
+**Open Sign-In Page**, sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in
+stays in place. Codex must keep its sign-in in `~/.codex/auth.json`, which is its default
 ([details](docs/TROUBLESHOOTING.md#codex-codex-keeps-its-sign-in-in-the-macos-keychain)).
 
-**Claude Desktop.** Sign in to Claude Desktop once. In **Claude Desktop accounts**, **Save Current
-Account** saves the account Claude is signed in to. **Add Desktop Account** saves that one too, signs
-Claude out and reopens it on its sign-in screen: sign in there with the other account, then choose
-**Save Account**. Each of these closes and reopens Claude, so AccountDeck first shows what will happen
-and waits for your go-ahead; finish Chat and Cowork work first. With Claude Desktop closed and no account
-to show, the section stays a single line.
+**Claude Desktop.** Sign in to Claude Desktop once. The account Claude is signed in to shows **Not
+saved**, and **Save** saves it. **Add an Account…**, then **Claude Desktop**, saves that one too and reopens
+Claude on its sign-in screen: sign in there with the other account, then choose **Save Account**. Each of
+these closes and reopens Claude, so AccountDeck first shows what will happen and waits for your go-ahead;
+finish Chat and Cowork work first.
 
-**Antigravity.** Sign in to `agy` once. In **Antigravity accounts**, **Save Current Account** saves the
-account `agy` uses. **Add Antigravity Account** opens `agy` in a Terminal window, where you sign in with
+**Antigravity.** Sign in to `agy` once. The account `agy` uses shows **Not saved**, and **Save** saves it.
+**Add an Account…**, then **Antigravity**, opens `agy` in a Terminal window, where you sign in with
 another Google account; close every `agy` session first, since a running one would be signed out. Before
 the first of these, AccountDeck shows a note about Google's terms for Antigravity once
 ([what it says](docs/GUIDE.md#googles-terms)).
@@ -175,10 +177,10 @@ dashboard shows.
 
 ## Updating
 
-When a new release is out, the dashboard says "AccountDeck X is available. You have Y." with **Update…**,
-**What's New** and **Skip This Version**; the menu bar menu shows **Update to X…**, and one notification
-says so. **Update…** first says what will happen, then runs the installed updater in a Terminal window,
-where you can follow it. You can also run the updater yourself, or the install command again:
+When a new release is out, the dashboard's toolbar and the menu bar menu offer **Update to X…**, and one
+notification says so. **Update to X…** first says what will happen, with **What's New** and **Skip This
+Version**; **Update** then runs the installed updater in a Terminal window, where you can follow it. You can
+also run the updater yourself, or the install command again:
 
 ```sh
 bash "$HOME/Library/Application Support/AccountDeck2/app/get.sh"
@@ -214,6 +216,9 @@ LaunchAgent. It keeps your saved accounts, settings, history and update snapshot
 `--delete-data` also deletes that folder and AccountDeck's logs after you type `delete`. Saved sign-ins
 that are not signed in anywhere else cannot be recovered afterwards. The vault key stays in your login
 keychain as `AccountDeck2 vault`; it opens nothing without the data, and Keychain Access can delete it.
+On a Mac that is or was linked, `AccountDeck2 link` and `AccountDeck2 link ledger` stay too; unlink a
+Linked Mac before you uninstall, with Claude Code and Codex quit there, so that what it borrowed goes back
+([UPGRADING.md](docs/UPGRADING.md#what-is-kept-and-what-is-replaced) says what each holds).
 
 ## How it keeps your sign-ins safe
 
@@ -252,6 +257,13 @@ keychain as `AccountDeck2 vault`; it opens nothing without the data, and Keychai
   with the same user agent and nothing else about you. GitHub sees your IP address, as with any request. No
   text from GitHub is shown. With **Check for updates automatically** off, no request is made. `run.py`
   started straight from a git checkout, the demo and safe mode never make it.
+- **Linked Macs, only once you link them.** The Macs then pass notes through your own relay, a Cloudflare
+  Worker you deploy, or through a shared folder. Each note is encrypted and signed on the Mac that writes
+  it: the relay or the folder's host can't read or change one. It sees when which Mac talks to it, how much
+  and, for the relay, from which IP address; the paths carry random ids of the link and of the Macs. What
+  Cloudflare itself keeps of that, with the relay's logs off, is checked when the relay is set up. A sign-in
+  travels only when its account moves between your Macs, sealed to a key that is deleted once the move is
+  over.
 - **Nothing else leaves the Mac.** No telemetry, no analytics and no crash reports. AccountDeck's own log
   never contains tokens, cookies, keys or email addresses. `logs/agy-usage.log`, which `agy` writes during
   a usage read, can name your email address; only you can read it.
@@ -267,7 +279,8 @@ keychain as `AccountDeck2 vault`; it opens nothing without the data, and Keychai
 - It relies on how Claude Code, Claude Desktop, Codex and `agy` store their sign-ins and report usage. None
   of that is a documented interface, and an update to any of those apps can stop AccountDeck reading or
   switching until AccountDeck is updated. Its health report checks Claude Code's formats and alerts when
-  they no longer match.
+  they no longer match. No provider documents moving a sign-in to another Mac either: one that a provider
+  refuses there stays on the Mac it came from.
 - Use it only with accounts that are yours, and within each provider's terms. Google's terms for
   Antigravity do not allow third-party tools to access it; the [guide](docs/GUIDE.md#googles-terms) says
   what AccountDeck does and does not do, so you can decide. Anthropic documents its limit reset button on

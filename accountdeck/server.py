@@ -58,10 +58,14 @@ class EngineAPI(Protocol):
     def pending(self) -> dict | None:
         """The running operation (§3.5); `/api/stop` answers 409 `busy` while it is set."""
 
-    def snapshot(self, rev: int | None) -> dict | None:
+    def snapshot(self, rev: int | None, *, main: bool = False) -> dict | None:
         """The state of §3.3, or None when `rev` equals the current revision (answered 304). An engine may also
         offer `looked()`, which a page's first read (one without `rev`) calls once its state is built; it must return
-        at once, and True from it means the state changed (the answer is built again)."""
+        at once, and True from it means the state changed (the answer is built again).
+
+        An engine with a `link` (link/service.LinkService) also knows other Macs: a request can name one by its ref
+        (`mac`), which `link.of_main` reads, and `main` asks for the Main Mac's view on a Linked Mac. The server asks for
+        it, and gives `mac` to the methods below, only where a request names a Mac."""
 
     def action(self, name: str, body: dict) -> dict | None:
         """Answers `switch-plan` and other quick actions inline and enqueues operations (§3.2).
@@ -73,10 +77,11 @@ class EngineAPI(Protocol):
     def settings(self) -> dict:
         """The settings of §3.6 as the dashboard sees them."""
 
-    def update_settings(self, patch: dict) -> None:
-        """Validates and applies a patch; unknown keys or bad values raise DeckError `invalid`."""
+    def update_settings(self, patch: dict, *, mac: str | None = None) -> dict | None:
+        """Validates and applies a patch; unknown keys or bad values raise DeckError `invalid`. Returns fields for the
+        answer, as `action` does."""
 
-    def history(self, account: str, since: float | None, limit: int) -> dict:
+    def history(self, account: str, since: float | None, limit: int, *, mac: str | None = None) -> dict:
         """`{"account", "readings", "snapshots"}` newer than `since`, at most `limit` (≤ 700) each."""
 
     def manifest(self, op: str | None) -> dict | None:
@@ -232,14 +237,17 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(200, {"ok": True}, cookie=cookie)
 
     def _state(self, query: dict[str, str]):
-        rev = _whole(query, "rev")
-        state = self.server.engine.snapshot(rev)
-        looked = getattr(self.server.engine, "looked", None)
+        engine, rev, mac = self.server.engine, _whole(query, "rev"), query.get("mac")
+        main = bool(mac) and engine.link.of_main(mac)
+        state = engine.snapshot(rev, main=True) if main else engine.snapshot(rev)
+        looked, link = getattr(engine, "looked", None), getattr(engine, "link", None)
         # A page's first read (later polls name their revision) counts as the user looking only once its state was
         # built: an update check in the background (at most once a minute), and Antigravity's usage on open, which
-        # the answer then shows under way.
-        if rev is None and callable(looked) and looked() is True and state is not None:
-            state = self.server.engine.snapshot(None) or state
+        # the answer then shows under way. Looking at the Main Mac from another one starts neither, here or there.
+        if rev is None and not main and callable(looked) and looked() is True and state is not None:
+            state = engine.snapshot(None) or state
+        if link is not None:
+            link.watched(query.get("visible") == "1")
         if state is None:
             self._not_modified()
         else:
@@ -251,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
             raise DeckError("Choose an account.", "invalid")
         since = _timestamp(query, "since")
         limit = _whole(query, "limit", HISTORY_LIMIT, low=1, high=HISTORY_LIMIT)
-        self._reply(200, self.server.engine.history(account, since, limit))
+        self._reply(200, self.server.engine.history(account, since, limit, **_named(query)))
 
     def _diagnostics(self, query: dict[str, str]):
         lines = _whole(query, "lines", DIAGNOSTICS_LINES, low=1, high=DIAGNOSTICS_MAX_LINES)
@@ -278,8 +286,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(patch, dict):
             raise DeckError('Send the settings to change as {"patch": {...}}.', "invalid")
         engine = self.server.engine
-        engine.update_settings(patch)
-        self._reply(200, {"ok": True, "settings": engine.settings()})
+        answer = engine.update_settings(patch, **_named(body)) or {}
+        self._reply(200, {"ok": True, **answer, "settings": engine.settings()})
 
     def _stop(self, _body: dict):
         if self.server.engine.pending:
@@ -319,6 +327,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass  # answered below like any other malformed body
         if not isinstance(body, dict):
             raise DeckError("Invalid request body.", "invalid")
+        body.pop("via", None)        # which Linked Mac asks: only the link says so (LinkService.serve)
         return body
 
     # ---- responses ----------------------------------------------------------------------
@@ -364,6 +373,11 @@ def _error_response(exc: DeckError) -> tuple[int, dict]:
     if getattr(exc, "plan", None) is not None:
         body["plan"] = exc.plan
     return ERROR_STATUS.get(exc.code, 409), body
+
+
+def _named(request: dict) -> dict:
+    """The Mac a request names, as the keyword its engine method takes; nothing for one that names none."""
+    return {"mac": request["mac"]} if request.get("mac") else {}
 
 
 def _not_found() -> DeckError:

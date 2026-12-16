@@ -89,6 +89,36 @@ def atomic_write(path, data):
         Path(name).unlink(missing_ok=True)
 
 
+_STAMPING = threading.Lock()    # full_sync: two barriers at once must not mix their writes to `link-sync`
+
+
+def full_sync(folder, ledger=None):
+    """Makes the disk keep all it was given before this call, so that a power cut can't take it back. A commit of the
+    database has only reached the drive's own cache by then, and a note about it must not be out in the world first
+    (SPEC §6.1). It is done on a small file of its own, `link-sync`: closing a second handle on the database's file
+    would drop SQLite's locks on it. For the same reason it never opens that file to read the database's `ledger`: the
+    caller, who has just committed it, gives it.
+
+    Given that number, `link-sync` holds it whole afterwards, as ASCII digits and a newline, and nothing else: the stamp
+    that link.keyring.stamp reads (§3.3, §0A A27). The file is cut to that length, so that no digit of a longer number
+    stays behind. Given none, the file's content stays as it is: its first byte is written again, as something to
+    write, so that no filesystem skips the flush (a new or empty file gets a newline, which holds no number either)."""
+    if ledger is not None and (type(ledger) is not int or ledger < 0):
+        raise ValueError("A stamp is a whole number, 0 or more.")
+    fd = os.open(Path(folder) / "link-sync", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        with _STAMPING:                         # else a barrier with no number could write back a digit just replaced
+            if ledger is None:
+                os.pwrite(fd, os.pread(fd, 1, 0) or b"\n", 0)
+            else:
+                data = b"%d\n" % ledger
+                os.pwrite(fd, data, 0)
+                os.ftruncate(fd, len(data))
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    finally:
+        os.close(fd)
+
+
 def vault_cipher(data_dir, *, keychain=None):
     """The Vault's `protect` cipher (docs/mac/PLAN.md D4, §1.5): AES-256-GCM under a per-data-folder key
     in the keychain (`keychain=None` is the login keychain, which safe mode refuses)."""
@@ -112,7 +142,9 @@ AGY_TRANSACTION_PREFIX = "agy-transaction-"     # agy-transaction-<32 hex>: a sw
 AGY_ENROLLMENT = "agy-enrollment"               # an Add under way, one copy
 _AGY_ACCOUNT_KEY = re.compile(r"agy-([0-9a-f]{32})")
 _AGY_TRANSACTION_KEY = re.compile(r"agy-transaction-[0-9a-f]{32}")
-_SINGLE_COPY = ("transaction-", "quarantine-", AGY_TRANSACTION_PREFIX, AGY_ENROLLMENT)
+# Linked Macs' records (`link-out-<move id>`: a sign-in on its way to another Mac; `link-otk-<id>`: a one-time key's
+# private half) are single-copy too: an older generation of either would be a second copy of what must exist once.
+_SINGLE_COPY = ("transaction-", "quarantine-", AGY_TRANSACTION_PREFIX, AGY_ENROLLMENT, "link-")
 
 
 def agy_key(account_id):
@@ -185,6 +217,23 @@ class Vault:
             except FileNotFoundError:
                 continue
             found.append({"n": n, "at": at, "digest": _blob_digest(raw)})
+        return found
+
+    def older(self, key):
+        """The copies that a record displaced and that are still here: its older generations, and the `.prev` of one
+        that is overwritten only when it is fresher (`put_guarded`). Those that can't be read are left out."""
+        from .platform.keychain import KeychainError
+        found = []
+        with self.lock:
+            for path in (*(self._slot(key, n) for n in range(1, GENERATIONS)), self._file(key, ".prev")):
+                try:
+                    found.append(self._decode(path.read_bytes()))
+                except FileNotFoundError:
+                    continue
+                except KeychainError:
+                    raise
+                except DeckError:
+                    continue
         return found
 
     def newest_good(self, key, is_good):
@@ -365,6 +414,23 @@ def is_frozen(row, store=None):
     return bool(row) and row.get("owner") in FROZEN_OWNERS
 
 
+def placing_link(link):
+    """`link`, an engine's LinkService or None, when a sign-in made on this Mac is the link's to place (SPEC §6.5): on a
+    Mac that is linked, Main or Linked, whose moves are set up to place it (Moves.__init__ says so; a stand-in of the
+    tests that has none of their state doesn't). None otherwise: the sign-in is saved as 2.3 did."""
+    if not getattr(getattr(link, "moves", None), "places", False):
+        return None
+    # A copied Mac's database names the link it came with, in which it never speaks (§6.11): its sign-ins are its own.
+    return link if link.store.role() != "standalone" and not getattr(link, "copied", False) else None
+
+
+def copied_link(link):
+    """`link`, an engine's LinkService or None, while this Mac is a copy whose owner hasn't decided yet (§6.11): a login
+    for an account whose row came frozen with the copy is the copy's to judge (Moves.turned_up), not refused. None
+    otherwise."""
+    return link if getattr(link, "copied", False) and getattr(link, "moves", None) is not None else None
+
+
 class FrozenAccountError(DeckError):
     """Refuses to use or save the sign-in of an account another computer owns (code `read_only`)."""
 
@@ -438,7 +504,9 @@ _ACCOUNT_COLUMNS = (
 _SELECT_ACCOUNTS = "SELECT " + ", ".join(_ACCOUNT_COLUMNS) + " FROM accounts"
 _UPDATABLE = frozenset(_ACCOUNT_COLUMNS) - {"id", "provider", "identity", "created", "updated"}
 _JSON_COLUMNS = ("last_good_usage", "flags")
-_ALERT_ID = re.compile(r"al_(\d+)")
+# One spelling per alert: ASCII digits, no leading zero (§0A A34), and at most 18 of them, which sqlite's integer holds
+# all of: a longer one names no alert, where it would fail inside (§0A A38 point 6, REVIEW-SECURITY-3 C5).
+_ALERT_ID = re.compile(r"al_([1-9][0-9]{0,17})")
 
 
 def _statements(script):
@@ -745,16 +813,21 @@ class Store:
 
     def _migrate(self):
         """Create schema v2 in a new folder. One transaction: all or nothing. A schema-v2 database (every
-        AccountDeck 2 build) opens unchanged but for the one table this build adds inside schema 2,
-        `antigravity_accounts`: created when it is missing, after a `backup()` of a database that holds data.
-        The version stays 2, because older builds refuse a newer one and ignore a table they do not know. An
-        older or newer database is refused before anything changes."""
+        AccountDeck 2 build) opens unchanged but for the tables later builds add inside schema 2,
+        `antigravity_accounts` (2.2) and Linked Macs' `link_*` tables (2.4, link/store.py): those missing are
+        created, after a `backup()` of a database that holds data. The version stays 2, because older builds
+        refuse a newer one and ignore a table they do not know. An older or newer database is refused before
+        anything changes. `migrated` names the tables added, in order, and how the backup went."""
+        from .link.store import LINK_SCHEMA     # link.store imports this module: at the top it would be a cycle
+        added_inside_2 = ((AGY_TABLE, _AGY_TABLE), *LINK_SCHEMA)
         with self.lock:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            adding = version == SCHEMA_VERSION and not self._has_table(AGY_TABLE)
+            missing = ([name for name, _ in added_inside_2 if not self._has_table(name)]
+                       if version == SCHEMA_VERSION else [])
+            adding = bool(missing)
             backup = None
             if adding and self._holds_rows():
-                # Best effort: the table is created in one transaction that changes no other table, so a
+                # Best effort: the tables are created in one transaction that changes no other table, so a
                 # backup that cannot be made (a full disk) does not stop the start; the engine logs it.
                 try:
                     backup = "ok" if self.backup() else "failed"
@@ -774,13 +847,14 @@ class Store:
                     for statement in _statements(_ACCOUNTS + _TABLES):
                         self.db.execute(statement)
                     self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                self.db.execute(_AGY_TABLE)
+                for _, statement in added_inside_2:
+                    self.db.execute(statement)
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
                 raise
             if adding:
-                self.migrated = {"added": AGY_TABLE, "backup": backup}
+                self.migrated = {"added": missing, "backup": backup}
 
     def _has_table(self, name):
         return self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None

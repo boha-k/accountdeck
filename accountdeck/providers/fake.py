@@ -7,12 +7,15 @@ FakeMacCrypto stands in for the "Claude Safe Storage" Keychain password with a f
 from __future__ import annotations
 
 import base64
+import binascii
 import copy
+from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import threading
@@ -22,10 +25,12 @@ import uuid
 from ..config import SafetyViolation
 from ..core import DeckError, atomic_write, json_bytes, read_json
 from .antigravity import STORE_ACCOUNT, STORE_SERVICE, Antigravity, KeychainStore, StoreRead
+from .base import OAUTH_PROFILE_URL, OAUTH_USAGE_URL, RESETS_QUERY
 from .chromium_crypto import ChromiumCryptoMac, derive_mac_key, seal_cbc
 from .claude import CHROMIUM_EPOCH, DEFAULT_SCOPE, Claude, claim_reset
 from .codex import AUTH_CLAIMS, Codex, jwt_claims
-from .errors import ProviderError
+from .errors import ProviderError, classify_http
+from .http import TOKEN_URL
 from .status import StatusSource
 
 CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
@@ -321,6 +326,374 @@ class _FakeResetRPC:
         if method == "account/rateLimitResetCredit/consume":
             return self.codex.ledger.codex_consume(self.identity, params or {})
         raise ProviderError("codex", detail="-32601", meta={"class": "other", "rpc_code": -32601})
+
+
+# ---- one provider for several made-up Macs (tests/link_rig.py) ----
+
+class AuthorityFault(AssertionError):
+    """What must never happen to a sign-in has happened. The code under test catches broadly, so the authority also
+    keeps it (`TokenAuthority.faults`): a test asks for those at its end."""
+
+
+@dataclass(eq=False)
+class SignIn:
+    """One sign-in at a provider, and every login renewed from it. Only the refresh token of login number `newest` still
+    works, and none once the provider `ended` the sign-in (why, in a few words). `stray` is the number of a login that
+    AccountDeck never got, so that it can't have lost it: its answer reached nobody, or a session keeps it. Logins up
+    to number `untold` were used up by a session on a copied Mac, and the original's AccountDeck can't know (the rig)."""
+    number: int
+    provider: str               # "claude_cli" | "codex"
+    identity: str
+    email: str
+    org: str
+    ends: float                 # when it can no longer be renewed
+    clock: object
+    newest: int = 0
+    ended: str | None = None
+    stray: int | None = None
+    untold: int = 0
+
+    @property
+    def account(self):
+        return self.provider, self.identity
+
+    def works(self, login):
+        """Whether login number `login` could still get a new access token."""
+        return login == self.newest and self.ended is None and self.clock() < self.ends
+
+    def __str__(self):
+        app = "Codex" if self.provider == "codex" else "Claude Code"
+        return f"{self.email.partition('@')[0]}'s {app} sign-in {self.number}"
+
+
+class NoLogin(Exception):
+    """A renewal that gave no login. `step` is one of TokenAuthority.STEPS, or why the provider itself refuses."""
+
+    def __init__(self, step, words=None):
+        super().__init__(step)
+        self.step, self.words = step, words
+
+    def claude(self):
+        """As Claude's token endpoint answers it (providers/http.py's errors)."""
+        if self.step in ("lost", "timeout"):
+            return ProviderError("network", detail="timeout", meta={"class": "timeout", "unsent": False})
+        if self.step == "unreachable":
+            return ProviderError("network", detail="network", meta={"class": "network", "unsent": True})
+        if self.step == "rejected":
+            return ProviderError("rate_limited", http=429, meta={"status": 429, "class": "429", "unsent": False})
+        if self.step in TokenAuthority.BUSY:
+            status = int(self.step[:3])
+            return ProviderError(classify_http(TOKEN_URL, status), http=status, meta={
+                "status": status, "class": "5xx", "unsent": False})
+        words = "account_on_hold" if self.step == "on_hold" else self.words or "Refresh token not found or invalid"
+        return ProviderError("network", http=400, detail="invalid_grant", meta={
+            "status": 400, "class": "4xx", "unsent": False, "error_type": "invalid_grant", "error_description": words})
+
+    def codex(self):
+        """As a Codex helper reports it (Codex._probe)."""
+        if self.step in ("lost", "timeout"):
+            return ProviderError("network", detail="timeout", meta={"class": "timeout"})
+        if self.step == "unreachable":
+            return ProviderError("network", detail="offline", meta={"class": "network", "unstarted": True})
+        if self.step == "rejected" or self.step in TokenAuthority.BUSY:
+            return ProviderError("codex", detail="-32603", meta={"class": "other", "rpc_code": -32603})
+        return ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
+
+
+class TokenAuthority:
+    """Claude's and Codex's sign-in services in one, shared by every made-up Mac of a test: it alone knows which login
+    of a sign-in still works, whoever holds it.
+
+    A refresh token works once. What a used one does is `reuse`: "refuse" (it is refused, nothing else) or "end" (the
+    whole sign-in ends, the newest login included: what a provider does that takes a repeat for a theft).
+
+    It fails the test (AuthorityFault, kept in `faults`) when
+    - a token that still works is used on one Mac while another Mac holds that sign-in too;
+    - AccountDeck uses a token that is used up although a newer login is kept somewhere;
+    - an older login is stored over a newer one (`overwrite`).
+    Where the copies are it asks `copies(sign_in)`, which the rig sets: every copy there is (link_rig.Copy). `uses`
+    lists each renewal asked for: {"at", "mac", "by", "sign_in", "login", "result"}. No fault carries a token.
+
+    Scripted with `next` (the next renewal) and `refuse` (until `accept`):
+
+        refused      the sign-in is refused there, though it still works: check 1 of SPEC §12 failing
+        on_hold      the account is on hold
+        rejected     another definite answer (429): the login is not used up
+        503, 529     a busy provider: the login is not used up
+        503 used up, 529 used up     ... and it is used up all the same: the new one reaches nobody
+        unreachable  the request never leaves that Mac
+        lost         it is lost on its way there: no answer, and the login is not used up
+        timeout      the answer is lost on its way back: no answer, and the login is used up
+        slow         the answer takes `seconds`, for which the clock goes on (`wait`). When the caller doesn't wait that
+                     long it is a "timeout", which SPEC §6.13 allows for, unless the caller gave up sooner than it may
+                     (`hurried`): then it has lost the new login. A Codex helper waits for as long as it takes
+        kept         a new access token and no new refresh token: the old login goes on working everywhere
+
+    An answer that comes after a crash is the rig's: it crashes the Mac at the step "provider:answer" (`point`), when
+    the login is used up and the new one has reached nobody."""
+    BUSY = ("503", "529", "503 used up", "529 used up")
+    HARMLESS = ("refused", "on_hold", "rejected", "503", "529", "unreachable", "lost")      # the login stays as it was
+    WASTED = ("timeout", "503 used up", "529 used up")      # the login is used up, and nobody gets the new one
+    STEPS = (*HARMLESS, *WASTED, "slow", "kept")
+    TOKEN = re.compile(r"made-up-refresh-[0-9a-f]{24}")
+    _BASE64 = re.compile(r"[A-Za-z0-9+/]{80,}={0,2}")       # a transaction record keeps the files it changed so
+
+    def __init__(self, clock=time.time, *, reuse="refuse", access=8 * 3600, codex_access=10 * 86400):
+        if reuse not in ("refuse", "end"):
+            raise ValueError("reuse is 'refuse' or 'end'")
+        self.clock, self.reuse = clock, reuse
+        self.access = {"claude_cli": access, "codex": codex_access}      # how long an access token lasts
+        self.lock = threading.RLock()
+        self.sign_ins, self.faults, self.uses = [], [], []
+        self.usage = {}             # identity -> what a usage read answers (else USAGE or RATES)
+        self.copies = lambda sign_in: ()
+        self.point = lambda mac, label: None        # the rig: AccountDeck there has come to this step
+        self.wait = lambda seconds: None            # ... and time passes while the provider is slow
+        self.excused = lambda mac, by: False        # ... and whoever asks there can't know that another Mac has it
+        self.hurried = lambda mac, sign_in, waited: False       # ... and has to wait longer than that for an answer
+        self.over = lambda use: None                # ... and this use of a used-up login has ended the whole sign-in
+        # A Codex look (AuthorityCodex) answers whose a login is, as Codex's account/rateLimits/read does, and a login
+        # of another account than its auth.json names fails as `Codex._probe` makes it fail: off unless a test turns
+        # it on (S27).
+        self.asks_whose = False
+        # Codex looks that get no answer, as a look that times out: {(mac, SignIn): how many more}. A look is the
+        # helper's read without a renewal; nothing is used up. Empty unless a test fills it (§0A A39 point 3).
+        self.silent_looks = {}
+        self._refresh, self._access, self._fingerprints = {}, {}, {}
+        self._next, self._refusals = [], {}
+
+    # ---- signing in, as a person does in the browser ----
+    def sign_in(self, provider, email, *, identity=None, lasts=30 * 86400):
+        """A new sign-in: (SignIn, its first login). For Claude Code the login is (credentials, oauthAccount), for Codex
+        the auth.json object. An earlier sign-in of the same account goes on working."""
+        with self.lock:
+            known = next((one for one in self.sign_ins if one.email == email and one.provider == provider), None)
+            identity = identity or (known.identity if known else str(uuid.uuid4()))
+            line = SignIn(len(self.sign_ins) + 1, provider, identity, email, known.org if known else str(uuid.uuid4()),
+                          self.clock() + lasts, self.clock)
+            self.sign_ins.append(line)
+            refresh, access, until = self._issue(line)
+        if provider == "codex":
+            return line, self._codex(line, refresh, access)
+        return line, ({"claudeAiOauth": {"accessToken": access, "refreshToken": refresh, "expiresAt": int(until * 1000),
+                                         "refreshTokenExpiresAt": int(line.ends * 1000), "subscriptionType": "max",
+                                         "scopes": CLAUDE_SCOPES.split()}},
+                      {"accountUuid": identity, "emailAddress": email, "organizationUuid": line.org})
+
+    def _issue(self, line, *, keep=None):
+        """(refresh token, access token, its end): the sign-in's next login, or with `keep` that refresh token again."""
+        line.newest += keep is None
+        until = self.clock() + self.access[line.provider]
+        refresh, access = keep or "made-up-refresh-" + secrets.token_hex(12), "made-up-access-" + secrets.token_hex(12)
+        if line.provider == "codex":
+            access = unsigned_jwt({AUTH_CLAIMS: {"chatgpt_account_id": line.identity, "chatgpt_plan_type": "plus"},
+                                   "exp": int(until), "jti": access})
+        self._refresh[refresh] = (line, line.newest)
+        self._access[access] = (line, until)
+        mark = hashlib.sha256(refresh.encode()).hexdigest()
+        self._fingerprints[mark if line.provider == "claude_cli" else mark[:8]] = (line, line.newest)
+        return refresh, access, until
+
+    def _codex(self, line, refresh, access):
+        claims = {**jwt_claims(access), "email": line.email}
+        return {"OPENAI_API_KEY": None, "last_refresh": _iso(self.clock()), "tokens": {
+            "id_token": unsigned_jwt(claims), "access_token": access, "refresh_token": refresh,
+            "account_id": line.identity}}
+
+    # ---- what a renewal answers ----
+    def next(self, step, *, mac=None, identity=None, seconds=0.0, times=1):
+        """The next renewal (from `mac`, of `identity`, or any) goes as `step` says, or the next `times` ones."""
+        if step not in self.STEPS:
+            raise ValueError(f"Unknown step {step!r}")
+        self._next.extend([(mac, identity, step, seconds)] * times)
+
+    def refuse(self, identity, mac, step="refused"):
+        """From now on every renewal of `identity` from `mac` goes as `step` says; `accept` ends that."""
+        if step not in self.STEPS:
+            raise ValueError(f"Unknown step {step!r}")
+        self._refusals[identity, mac] = step
+
+    def accept(self, identity, mac):
+        self._refusals.pop((identity, mac), None)
+
+    def _step(self, mac, line):
+        for index, (on, identity, step, seconds) in enumerate(self._next):
+            if on in (None, mac) and identity in (None, line.identity):
+                del self._next[index]
+                return step, seconds
+        return self._refusals.get((line.identity, mac)), 0.0
+
+    def renew(self, mac, token, *, by="AccountDeck", timeout=None):
+        """A renewal asked for on `mac` by AccountDeck or a session, which waits `timeout` seconds for the answer:
+        (SignIn, refresh token, access token, its end). NoLogin when there is none."""
+        if by == "AccountDeck":
+            self.point(mac, "provider:ask")
+        with self.lock:
+            if token not in self._refresh:
+                raise NoLogin("unknown")
+            line, login = self._refresh[token]
+            use = {"at": self.clock(), "mac": mac, "by": by, "sign_in": line, "login": login, "result": None}
+            self.uses.append(use)
+            step, seconds = self._step(mac, line)
+            if step in self.HARMLESS:
+                use["result"] = step
+                raise NoLogin(step)
+            impatient = step == "slow" and timeout is not None and seconds > timeout
+            if impatient:
+                step, seconds = "timeout", timeout
+            if line.ended or self.clock() >= line.ends:
+                use["result"] = "ended"
+                raise NoLogin("ended", None if line.ended else "Refresh token expired")
+            copies, excused = self.copies(line), self.excused(mac, by)
+            if login != line.newest:
+                use["result"] = "used up"
+                if self.reuse == "end":
+                    line.ended = f"login {login} was used twice, the second time by {by} on {mac}"
+                    self.over(use)
+                # What a session remembers AccountDeck can't see. Any other copy it made, or let be made.
+                newer = [copy for copy in copies if copy.login > login and copy.kind != "memory"]
+                if newer and by == "AccountDeck" and login > line.untold and not excused:
+                    self._refuse(use, f"AccountDeck on {mac} used login {login} of {line}, though a newer one is kept",
+                                 newer)
+                raise NoLogin("used up")
+            use["result"] = step or "renewed"
+            others = [copy for copy in copies if copy.mac != mac and copy.usable and copy.login == login]
+            if others and not excused:
+                self._refuse(use, f"{by} on {mac} used login {login} of {line}, which another Mac holds too", others)
+            answer = (line, *self._issue(line, keep=token if step == "kept" else None))
+            line.stray = None if impatient and self.hurried(mac, line, timeout) else line.newest
+        self.wait(seconds)
+        if by == "AccountDeck":
+            self.point(mac, "provider:answer")
+        if step in self.WASTED:
+            raise NoLogin(step)
+        line.stray = None
+        return answer
+
+    def renewed(self, mac, login, *, by):
+        """`renew` for a whole login as Claude Code (its credentials object) or Codex (auth.json) keeps it: a copy with
+        the new tokens, as a session or a helper writes it back."""
+        login = copy.deepcopy(login)
+        if "claudeAiOauth" in login:
+            fields = login["claudeAiOauth"]
+            _line, refresh, access, until = self.renew(mac, fields["refreshToken"], by=by)
+            fields.update(refreshToken=refresh, accessToken=access, expiresAt=int(until * 1000))
+            return login
+        line, refresh, access, _until = self.renew(mac, login["tokens"]["refresh_token"], by=by)
+        return {**login, **self._codex(line, refresh, access)}
+
+    def admit(self, mac, access):
+        """The SignIn whose access token this is, as a read needs it; None when the provider refuses it: unknown, run
+        out, of a sign-in that ended, or one refused on `mac`."""
+        with self.lock:
+            line, until = self._access.get(access, (None, 0.0))
+            if line is None or self.clock() >= until or line.ended or (line.identity, mac) in self._refusals:
+                return None
+            return line
+
+    USAGE = {"five_hour": {"utilization": 12.0, "resets_at": None},
+             "seven_day": {"utilization": 30.0, "resets_at": "2099-01-01T00:00:00+00:00"}}
+    RATES = {"rateLimits": {"limitId": "codex",
+                            "primary": {"usedPercent": 10.0, "windowDurationMins": 300, "resetsAt": None},
+                            "secondary": {"usedPercent": 20.0, "windowDurationMins": 10080, "resetsAt": None}}}
+
+    def http(self, mac):
+        """The `http` of a real ClaudeCLI on `mac`: Claude's token, profile and usage endpoints."""
+        def request(method, url, *, token=None, json_body=None, timeout=None, **_):
+            meta = {"status": 200, "class": "2xx", "unsent": False}
+            if (method, url) == ("POST", TOKEN_URL):
+                try:
+                    line, refresh, access, until = self.renew(mac, json_body["refresh_token"], timeout=timeout)
+                except NoLogin as exc:
+                    raise exc.claude() from None
+                return {"access_token": access, "expires_in": until - self.clock(), "scope": CLAUDE_SCOPES,
+                        "refresh_token_expires_in": line.ends - self.clock(),
+                        **({} if refresh == json_body["refresh_token"] else {"refresh_token": refresh})}, meta
+            line = self.admit(mac, token)
+            if line is None:
+                raise ProviderError(classify_http(url, 401), http=401, meta={"status": 401, "class": "4xx"})
+            if (method, url) == ("GET", OAUTH_PROFILE_URL):
+                return {"account": {"uuid": line.identity, "email": line.email},
+                        "organization": {"uuid": line.org}}, meta
+            if (method, url) == ("GET", OAUTH_USAGE_URL):
+                return copy.deepcopy(self.usage.get(line.identity, self.USAGE)), meta
+            if (method, url) == ("GET", OAUTH_USAGE_URL + RESETS_QUERY):
+                return {"five_hour": None, "seven_day": None, "cedar_ember": None}, meta
+            raise ProviderError("network", detail="no_script")
+        return request
+
+    # ---- what the rig asks about a copy it found ----
+    def found(self, value):
+        """[(SignIn, number of the login)] for every login in `value` (bytes, text, or anything JSON can write), also
+        inside base64."""
+        if not isinstance(value, (bytes, str)):
+            value = json.dumps(value)
+        text = value.decode("utf-8", "replace") if isinstance(value, bytes) else value
+        texts = [text]
+        for part in self._BASE64.findall(text):
+            try:
+                texts.append(base64.b64decode(part + "=" * (-len(part) % 4)).decode("utf-8", "replace"))
+            except (binascii.Error, ValueError):
+                pass
+        return [self._refresh[token] for one in texts for token in self.TOKEN.findall(one) if token in self._refresh]
+
+    def by_fingerprint(self, mark):
+        """(SignIn, number of the login) whose fingerprint this is, as records and moves keep it; None if unknown."""
+        return self._fingerprints.get(mark)
+
+    def overwrite(self, where, before, after):
+        """AccountDeck stores `after` where `before` was: a fault when that puts an older login over a newer one of the
+        same sign-in. Different sign-ins of one account are not compared: neither uses up the other."""
+        held = {}
+        for line, login in self.found(before):
+            held[line] = max(login, held.get(line, 0))
+        for line, login in self.found(after):
+            if login < held.get(line, 0):
+                self.fault(f"login {login} of {line} was stored over login {held[line]}: {where}")
+
+    def _refuse(self, use, what, copies):
+        use["result"] = "fault"
+        self.fault(f"{what}: " + "; ".join(sorted(str(copy) for copy in copies)))
+
+    def fault(self, message):
+        error = AuthorityFault(message)
+        self.faults.append(error)
+        raise error
+
+
+class AuthorityCodex(FakeCodex):
+    """Codex on one made-up Mac, whose helper asks a TokenAuthority: a renewal uses up the login in its folder and
+    writes the new one there. `lingering` holds the names of helper folders that a process still uses (a helper outlives
+    a crashed AccountDeck by seconds)."""
+
+    def __init__(self, paths, authority, mac, **kwargs):
+        super().__init__(paths, **kwargs)
+        self.authority, self.mac, self.lingering = authority, mac, set()
+
+    def _probe(self, work, identity, refresh):
+        path = Path(work) / "auth.json"
+        auth = read_json(path)
+        if refresh:
+            try:
+                auth = self.authority.renewed(self.mac, auth, by="AccountDeck")
+            except NoLogin as exc:
+                raise exc.codex() from None
+            atomic_write(path, json_bytes(auth))
+        else:
+            silent, (one, _until) = self.authority.silent_looks, self.authority._access.get(
+                auth["tokens"]["access_token"], (None, 0.0))
+            if silent.get((self.mac, one)):
+                silent[self.mac, one] -= 1
+                raise ProviderError("network", detail="timeout", meta={"class": "timeout"})
+        line = self.authority.admit(self.mac, auth["tokens"]["access_token"])
+        if line is None:
+            raise ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
+        if self.authority.asks_whose and line.identity != identity:
+            raise ProviderError("identity", message="Codex returned a different account. No switch was made.")
+        return copy.deepcopy(self.authority.usage.get(line.identity, self.authority.RATES)), None
+
+    def helper_running(self, home):
+        return home in self.lingering or super().helper_running(home)
 
 
 # ---- Antigravity (agy) ----

@@ -20,10 +20,11 @@ import time
 
 from . import diagnostics, intel
 from .contract import ERROR_CODES, PROVIDER_FAILURES, UNSAVED_IDS
-from .core import DeckError, FrozenAccountError, is_frozen
+from .core import DeckError, FrozenAccountError, copied_link, is_frozen, placing_link
 from .platform.facts_mac import remove_work_directory
+from .platform.keychain import KeychainError
 from .providers import CredentialState, OutcomeLog
-from .providers.codex import fingerprint, freshness, identity_key, refresh_due, token_state
+from .providers.codex import HOUR, REFUSED_LOOK, fingerprint, freshness, identity_key, refresh_due, token_state
 from .resets import offer as offer_resets_read
 
 HEALTH_MESSAGES = {
@@ -40,12 +41,14 @@ FRESH_MARGIN = 180
 ACTIVE_TOUCH = 3600.0       # how often an active account's `last_active_at` is renewed
 # The flags a usage read owns. It merges only these into the stored flags, so a save or a rename
 # made while the read ran is never overwritten by the read's older copy.
-READ_FLAGS = ("checked", "outcomes", "error_since", "session_expires_at", "refresh_attempt", "refresh_failures")
+READ_FLAGS = ("checked", "outcomes", "error_since", "session_expires_at", "refresh_attempt", "refresh_failures",
+              "refused")
 RENEWAL_UNCLEAR = ("A renewal of this Codex login gave no clear answer, so its refresh token may be used up and is "
                    "not sent again. Sign in again to repair this account.")
 SIGN_IN_FIRST = "Sign in again before switching to this account."
 RENEWAL_HELD = "An interrupted Codex switch is not settled yet, so this login is not renewed yet. Its last reading is kept."
 RENEWAL_FINISHING = "A renewal of this Codex login is still finishing. Try again in a moment."
+GIVEN_AWAY = "Codex has an old sign-in that this Mac already gave to another Mac, so it isn’t saved. Switch Codex to another account."
 
 
 def default_label(email, provider):
@@ -71,7 +74,14 @@ class AccountService:
     `lock_for(account_id)` is the account's lock (the scheduler's): saving or removing an account
     waits up to `lock_wait` seconds for a read of it to finish. `on_change()` is called after the
     saved accounts changed (the engine moves its revision). `held(identity)` is True while a Codex
-    login must not be renewed (engine.login_held: Recover may still put it back)."""
+    login must not be renewed (engine.login_held: Recover may still put it back). `gone(fingerprint)`, which the link
+    sets, is True for a Codex login that this Mac gave away or put away; `came_back(fingerprint, row)`, which it sets
+    too, is True where such a login has come back to the row that has lost its record (`left`); `link`, which it sets
+    too, is the engine's LinkService, which places a sign-in made on a linked Mac (SPEC §6.5)."""
+
+    gone = staticmethod(lambda _fingerprint: False)
+    came_back = staticmethod(lambda _fingerprint, _row: False)
+    link = None
 
     def __init__(self, store, vault, providers, settings, *, clock=time.time, observed=None,
                  levels=lambda: {"claude": "ok", "codex": "ok"}, lock_for=None, lock_wait=30.0, on_change=None,
@@ -134,10 +144,22 @@ class AccountService:
             raise DeckError("Choose Claude or Codex.", "invalid")
         return self.save(provider, profile, info, label=label, source="capture", owner=owner)
 
-    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2") -> str:
+    def save(self, provider, profile, info, *, label=None, source="capture", owner="v2", back=False,
+             instead_of=None) -> str:
         """Stores a captured profile under its identity (a new account or the saved one). An account whose
-        sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event)."""
+        sign-in belongs to another computer is never saved over (FrozenAccountError, kept as an event). `back`: a
+        sign-in this Mac put away comes back by the link's own rule (SPEC §6.14, T7), so `left` doesn't hold it.
+        `instead_of`: the Codex login that this one takes the place of, whichever ends later (§0A A53)."""
         existing = self.store.find(provider, info["identity"])
+        if provider == "codex" and not back and self.left(profile, existing):
+            diagnostics.log("capture.refused", lvl="warning", provider=provider, reason="gone",
+                            acct=existing and diagnostics.account_ref(existing["id"]))
+            raise DeckError(GIVEN_AWAY, "read_only")
+        # On a copied Mac a sign-in made here for an account that came with the copy is this Mac's own (§6.11).
+        link = copied_link(self.link) if is_frozen(existing) and provider == "codex" else None
+        if link is not None and link.moves.turned_up("codex", profile, signed_in=source == "enrollment", now=True):
+            self._changed()
+            return existing["id"]
         if is_frozen(existing):
             diagnostics.log("capture.refused", lvl="warning", provider=provider, reason=existing["owner"],
                             acct=diagnostics.account_ref(existing["id"]))
@@ -157,7 +179,7 @@ class AccountService:
         else:
             key = existing["id"]
             with self._locked(key):
-                self._save_over(existing, provider, profile, info, source)
+                self._save_over(existing, provider, profile, info, source, instead_of)
         with self._series_lock:
             self._series.pop(key, None)
         if self.unsaved.get(provider) and self.unsaved[provider]["identity"] == info["identity"]:
@@ -167,6 +189,28 @@ class AccountService:
         self._changed()
         return key
 
+    def left(self, profile, row=None):
+        """True for a Codex login that this Mac gave to another one or put away: found in `auth.json` or in an old
+        sign-in folder it is nobody's here any more, and it is never saved again (SPEC §6.1). The login that its usable
+        account has is never one, as the very same login comes back when another Mac returns it. Nor one that has come
+        back to a usable row without a record (`came_back`, §0A A43 point 6): a folder put back from before this Mac
+        took the account again has lost that record, and Codex here is on the login that came back unchanged, as a
+        Codex login mostly does. Then the repair after a restore saves it, and a claim, a Put Away or a switch saves it
+        before it leaves Codex, as it is the only copy. A record that is there but can't be read counts as another."""
+        fp = fingerprint(profile)
+        if fp is None or not self.gone(fp):
+            return False
+        if row is None or is_frozen(row):
+            return True
+        if not self.vault.path(row["id"]).exists():
+            return not self.came_back(fp, row)
+        try:
+            return fingerprint(self.vault.get(row["id"])) != fp
+        except KeychainError:
+            raise
+        except DeckError:
+            return True
+
     def _carry_over(self, key, provider, identity):
         """A newly saved account keeps the reading its unsaved row showed, so it never goes blank."""
         row = self.unsaved.get(provider)
@@ -174,15 +218,26 @@ class AccountService:
             self.store.observe(key, row["usage"], at=row["last_good_at"])
             self.store.update(key, last_outcome=row["last_outcome"] or "2xx")
 
-    def _save_over(self, existing, provider, profile, info, source):
+    def _save_over(self, existing, provider, profile, info, source, instead_of=None):
         """Replaces a saved account's profile with a newer capture of the same identity (under its lock)."""
         key = existing["id"]
         if is_frozen(self.store.account(key)):
             raise FrozenAccountError(existing)
-        self.store.save_account(provider, info["identity"], existing["label"], info.get("email", ""),
+        email, stored = info.get("email", ""), None
+        if provider == "codex" and isinstance(existing["flags"].get("brought"), dict) and not existing["email"]:
+            stored = self._stored(key)
+        if stored is not None and fingerprint(profile) == fingerprint(stored):
+            email = ""          # still the login another Mac brought: its note's word is no e-mail (SPEC §0A A21)
+        self.store.save_account(provider, info["identity"], existing["label"], email,
                                 info.get("plan", ""), info.get("org", "") or existing["org"] or "")
         if provider == "codex":
-            if self.vault.put_guarded(key, profile, "live", identity_key, freshness) == "conflict":
+            # A dead one, or the login that this one is saved `instead_of`, is replaced by any other that can be
+            # renewed, whichever access token ends later (SPEC §6.5, §0A A14); one with no freshness can't be, or says
+            # a made-up end (§0A A18 point 3).
+            over = existing["credential_state"] == "reauth_required" or instead_of is not None and (
+                fingerprint(self._stored(key)) == fingerprint(instead_of))
+            previous = self._stored(key) if over and freshness(profile) is not None else None
+            if self.vault.put_guarded(key, profile, "live", identity_key, freshness, previous=previous) == "conflict":
                 raise DeckError("The saved Codex sign-in belongs to another account. Nothing was changed.",
                                 "identity")
         else:
@@ -197,6 +252,15 @@ class AccountService:
                 self._renewal(key, self.vault.get(key)) != "spent":
             repaired = {"credential_state": "fresh", "error": None, "error_code": None}     # the sign-in that was asked for
         self.store.update(key, flags=flags, **repaired)
+
+    def _stored(self, key):
+        """The saved record, or None when there is none or it can't be read."""
+        try:
+            return self.vault.get(key) if self.vault.path(key).exists() else None
+        except KeychainError:
+            raise
+        except DeckError:
+            return None
 
     def identity(self, provider, profile):
         """{identity, email, plan, org} of a profile, asked of the provider once per identity."""
@@ -362,29 +426,48 @@ class AccountService:
             read_only = True
         else:
             active = found.identity == account["identity"]
-        mode = "read_only"
         if active:
             try:
                 live = codex.current()
             except DeckError:
                 live = None
             if live is not None and identity_key(live) == account["identity"]:
-                profile = live
-        elif not read_only and renewal is None and not self.held(account["identity"]) and refresh_due(
+                # One this Mac gave or put away (`left`) isn't the account's any more: the saved one is, which Codex
+                # doesn't have yet, so it is read and renewed as any other account's (SPEC §0A A53).
+                active = not self.left(live, account)
+                profile = live if active else profile
+        mode = "read_only"
+        if not active and not read_only and renewal is None and not self.held(account["identity"]) and refresh_due(
                 token_state(profile, now), owner=account["owner"], last_attempt=flags.get("refresh_attempt"),
                 now=now, failures=int(flags.get("refresh_failures") or 0)):
             mode = "refresh"
+        if mode == "read_only":
+            reading = codex.usage(profile, mode="read_only", account=key)
+            if not active and not read_only and renewal is None and not self.held(account["identity"]) and (
+                    getattr(reading.error, "kind", None) in REFUSED_LOOK) and refresh_due(
+                    token_state(profile, now), owner=account["owner"], last_attempt=flags.get("refresh_attempt"),
+                    now=now, failures=int(flags.get("refresh_failures") or 0), refused=True):
+                # Refused, though its access token says it has more than an hour: revoked, or made up and come in
+                # while the provider gave no answer. One renewal tells, and a refused one makes it dead (A18 point 3).
+                self._record("codex", key, reading.outcomes, now)
+                mode = "refresh"
         if mode == "refresh":
             reading = self.renew_codex(account, profile)
             flags["refresh_attempt"] = now
             flags["refresh_failures"] = 0 if reading.meta.get("rotated") else int(flags.get("refresh_failures") or 0) + 1
             profile = self.vault.get(key)
             renewal = self._renewal(key, profile)
-        else:
-            reading = codex.usage(profile, mode="read_only", account=key)
         self._record("codex", key, reading.outcomes, now)
         remaining = token_state(profile, now).remaining
         flags["expires_in"] = None if remaining is None else round(remaining)
+        # AccountDeck never renews the login in Codex's own auth.json. A look refused although its access token has more
+        # than an hour left marks it `refused` (SPEC §0A A28 point 7, A29 point 1: not dead, but nothing moves it by
+        # itself) until a look is answered; one refused once the token has run out says nothing, as Codex renews that
+        # one itself. Any other account is judged as before.
+        if not active or reading.usage is not None or reading.error is None and reading.meta.get("hollow"):
+            flags.pop("refused", None)
+        elif getattr(reading.error, "kind", None) in REFUSED_LOOK and remaining is not None and remaining > HOUR:
+            flags["refused"] = now
         if active:
             credential = "live"
         elif renewal == "spent":
@@ -430,14 +513,25 @@ class AccountService:
 
             reading = self.providers["codex"].usage(profile, mode="refresh", owner=account["owner"], persist=persist,
                                                     quarantine=lambda raw: self.vault.quarantine(key, raw), account=key,
-                                                    prepare=prepare)
+                                                    prepare=prepare, left=lambda login: self.left(login, account))
             if reading.meta.get("rotated") or reading.meta.get("unsent"):
                 self.vault.remove(name)
+                if reading.meta.get("rotated"):
+                    self._learn_email(key)
                 return reading
             self._mark_spent(account, stash["before"])
             if reading.credential == "reauth_required":          # refused for good: its own message says so
                 return reading
             return replace(reading, credential="reauth_required", error=DeckError(RENEWAL_UNCLEAR, "reauth_required"))
+
+    def _learn_email(self, key):
+        """A renewal brought a login from the provider itself: an account another Mac brought without an e-mail takes
+        the one that login names (SPEC §0A A21)."""
+        row, login = self.store.account(key), self._stored(key)
+        if row is not None and login is not None and not row["email"] and isinstance(row["flags"].get("brought"), dict):
+            email = self.providers["codex"].identity(login).get("email")
+            if email:
+                self.store.update(key, email=email)
 
     def settle_renewal(self, account):
         """Puts right a renewal a crash or a failed save interrupted (its stash is still there) and returns the
@@ -544,7 +638,12 @@ class AccountService:
                     raw = auth.read_bytes()
                     try:
                         profile = json.loads(raw)
-                        self.save("codex", profile, codex.identity(profile), source="login", owner="v2")
+                        info = codex.identity(profile)
+                        link = placing_link(self.link)
+                        if link is not None:        # it knows one it gave away, and places the rest (SPEC §6.5)
+                            link.deliver("codex", profile, discard=lambda: None)
+                        elif not self.left(profile, self.store.find("codex", info["identity"])):
+                            self.save("codex", profile, info, source="login", owner="v2")
                         saved = True
                     except Exception:
                         self.vault.quarantine("codex-login", raw)

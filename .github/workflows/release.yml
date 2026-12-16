@@ -27,7 +27,7 @@ concurrency:
 jobs:
   release:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     permissions:
       contents: write     # gh release create (see the header: nothing unpinned runs in this job)
     steps:

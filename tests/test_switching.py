@@ -431,6 +431,8 @@ class TerminalSwitchTests(SyntheticTestCase):
         self.assertEqual(credentials["mcpOAuth"], {"server": "shared-mcp-login"})
         self.assertEqual(config["oauthAccount"]["accountUuid"], self.alpha)
         self.assertEqual((recover_transactions(self.engine.vault), self.engine.recovery), ([], []))
+        # Its record says so: a session may have that login from now on.
+        self.assertTrue(self.engine.vault.get(self.alpha_key)["touched"])
 
     def test_a_needed_switch_is_held_neither_by_a_waiting_codex_switch_nor_an_open_enrollment(self):
         engine = self.engine

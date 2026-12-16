@@ -30,7 +30,7 @@ jobs:
     # request ran these checks on the same code. Once the repository is public, every push to main runs them.
     if: github.event_name != 'push' || !github.event.repository.private
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

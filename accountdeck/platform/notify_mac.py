@@ -125,15 +125,15 @@ class UNCenter:
                 rt.send(content, "release", restype=None)
 
     def set_delegate(self) -> None:
-        """Shows banners even while AccountDeck 2 is the active app, and opens the dashboard (`on_open`) when
-        the owner clicks one."""
+        """Shows banners even while AccountDeck 2 is the active app, and opens the dashboard (`on_open(key)`) when
+        the owner clicks one, with the key it was shown with, so the window opens on the Mac it is about."""
         rt = self.rt
         center = self
         delegate_class = rt.define_class(DELEGATE_CLASS, {
             "userNotificationCenter:willPresentNotification:withCompletionHandler:":
                 (_DELEGATE_IMP(lambda _s, _c, _center, _note, done: center._present(done)), b"v@:@@@?"),
             "userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:":
-                (_DELEGATE_IMP(lambda _s, _c, _center, _response, done: center._clicked(done)), b"v@:@@@?"),
+                (_DELEGATE_IMP(lambda _s, _c, _center, response, done: center._clicked(response, done)), b"v@:@@@?"),
         }, protocols=("UNUserNotificationCenterDelegate",))
         with rt.pool():
             self._delegate = rt.send(rt.send(delegate_class, "alloc"), "init")     # kept for the process's life
@@ -145,14 +145,26 @@ class UNCenter:
         except Exception as exc:
             diagnostics.log("notify.delegate_failed", "warning", error_type=type(exc).__name__)
 
-    def _clicked(self, done) -> None:
+    def _clicked(self, response, done) -> None:
         try:
             if self.on_open is not None:
-                self.on_open()
+                self.on_open(self._key_of(response))
         except Exception as exc:
             diagnostics.log("notify.delegate_failed", "warning", error_type=type(exc).__name__)
         finally:
             ObjC.call_block(done, _RESPONSE_DONE)
+
+
+    def _key_of(self, response) -> str | None:
+        """The identifier a clicked notification was added with (`show`'s key): one of the Main Mac's ends in "|lk"."""
+        try:
+            rt = self.rt
+            notification = rt.send(response, "notification") if response else None
+            request = rt.send(notification, "request") if notification else None
+            return rt.text(rt.send(request, "identifier")) if request else None
+        except Exception as exc:
+            diagnostics.log("notify.click_unread", "warning", error_type=type(exc).__name__)
+            return None
 
 
 class UserNotificationSink:

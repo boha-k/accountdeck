@@ -1,261 +1,203 @@
-/* AccountDeck 2 — derived model.
- * Pure functions over the /api/state payload: no DOM, no timers and no clock reads; callers pass
- * nowMs (AD.app.clockNow()). The countdown, tier, clock, window and strip rules mirror
- * accountdeck/contract.py, so the page and the service never disagree about a reading. */
+/* AccountDeck 2 — the numbers: what each limit of an account says at this moment, which one binds, who is signed out, who
+ * can be switched to, and in which order accounts stand. Nothing is drawn here, and the only clock is the ctx of the
+ * drawing: asking `ctx.until` has the page drawn again in time.
+ * The rules are the server's (accountdeck/rules.py: window_state, band, pick_binding); keep the two in step. Two things the
+ * page adds: a limit that hasn't started counts as 100% left, and a locked one as 0%. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
 
-  const HIDDEN = new Set(['not_started', 'resetting', 'expected_refill']);
-  const REFILL_KEEP = 3600;          // a confirmed refill is shown for 60 min
-  const HORIZON = 86400;             // the strip looks 24 h ahead
-  const MIN_USED = 5;                // strip rows under 5 % used are dropped unless the account is out
-  const IMMINENT = 900;
-  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const APP = 'AccountDeck 2';
+  const HOUR = 3600;                           // how long a refill is news, and when a reading counts as old
+  const OUT = 0.5;                             // this much left, or less, is out
+  const SHARED = new Set(['claude_cli', 'codex']);       // the Main Mac keeps these apps' sign-ins for every linked Mac
 
-  const buckets = Object.freeze([
-    Object.freeze({ id: 'refilled', label: 'Refilled', max: null }),
-    Object.freeze({ id: 'minute', label: 'Any minute', max: 900 }),
-    Object.freeze({ id: 'hour', label: 'Within the hour', max: 3600 }),
-    Object.freeze({ id: 'six_hours', label: 'Next 6 hours', max: 21600 }),
-    Object.freeze({ id: 'day', label: 'Next 24 hours', max: 86400 }),
-  ]);
+  const isNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+  const percent = (value) => Math.max(0, Math.min(100, value));
 
-  // Favicon colours: the meter fills and labels of tokens.css (accent, orange, red, label-3, label).
-  const FAVICON = {
-    light: { plenty: '#0071e3', watch: '#c96400', alarm: '#e5321f', muted: '#8e8e93', text: '#1d1d1f' },
-    dark: { plenty: '#2a93ff', watch: '#ff9f0a', alarm: '#ff5c52', muted: '#8e8e93', text: '#f5f5f7' },
-  };
-  const TONE = { plenty: 'plenty', watch: 'watch', low: 'alarm', critical: 'alarm', out: 'alarm', unknown: 'muted' };
-  // `blocked` of a window Claude reports locked (rules.locked): no limit used up, so it never reads "back in …".
-  // A lock on a limit that does not hold the terminals (another model's, another app's) has its own code
-  // (rules.LOCKED_ELSEWHERE): it reads locked too, but the account is not out.
-  const LOCKED = 'locked';
-  const LOCKED_ELSEWHERE = 'locked_elsewhere';
-  const LOCKED_TEXT = 'Locked by Claude';
+  // ---- Limits -----------------------------------------------------------------------------------------
 
-  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-  const isLocked = (win) => !!win && win.blocked === LOCKED;
-  const isElsewhere = (win) => !!win && win.blocked === LOCKED_ELSEWHERE;
+  /* One limit, as the page shows it:
+   *   id           the window's
+   *   kind         session (the 5-hour one), weekly, model (a model's own weekly one) or other
+   *   label, name  "5-hour", "Fable 5.1 weekly"; Antigravity's have the label of their column, "Gemini", and a name that
+   *                says the window too, "Gemini 5-hour"
+   *   left         percent left; null when it isn't known
+   *   state        live · out · locked (by the provider) · refilled (within the last hour) · not_started · resetting, expected
+   *                (its reset has passed and there is no reading since) · unknown · none (the provider gives this account no
+   *                such limit) · off (not for this account) · amount (a count in place of a share)
+   *   reset        when it resets, in Unix seconds, or null
+   *   at           when it refilled (refilled)
+   *   amount       the count (amount)
+   *   elsewhere    the provider locked it, but the terminals don't depend on it */
+  const limit = (fields) => ({ kind: 'other', left: null, state: 'unknown', reset: null, at: null, amount: null, elsewhere: false, ...fields });
 
-  /** True when any window of the account is locked: it is out whatever the percentages say, also without
-   * one (rules.locks; a window without a percentage keeps severity "unknown", as the service sends it). */
-  function locked(account) {
-    return [...((account && account.windows) || []), ...((account && account.other_windows) || [])].some(isLocked);
+  function fromWindow(win, account, ctx, label = win.label) {
+    const now = ctx.now / 1000;
+    const read = account.last_good_at || 0;
+    const reset = isNumber(win.reset) ? win.reset : null;
+    const left = isNumber(win.left) ? percent(win.left) : isNumber(win.used) ? 100 - percent(win.used) : null;
+    const is = (state, value, at = null) => limit({ id: win.id, kind: win.kind, label, name: label, reset, state, left: value, at, elsewhere: win.blocked === 'locked_elsewhere' });
+    if (win.blocked === 'locked') return is('locked', 0);
+    if (!win.started) return is('not_started', 100);
+    if (reset !== null && ctx.until(reset) <= 0 && read < reset) return is(now - read > HOUR ? 'expected' : 'resetting', null);
+    if (win.severity === 'out') return is('out', 0);
+    if (left === null) return is('unknown', null);
+    if (win.refilled && now - win.refilled.confirmed <= HOUR) return is('refilled', left, win.refilled.at);
+    return is('live', left);
   }
 
-  /** True while no reset brings the account back: a limit of it is locked, or Claude put it on hold (rules.held). */
-  function held(account) {
-    return locked(account) || (!!account && account.health === 'on_hold');
+  /** The limit that binds: the known one with the least left, the first on a tie. Of those that are out it is the one that
+   * resets last, because only then is the account back; one with no known reset comes after the others. Null when nothing
+   * is known. */
+  function tightest(limits) {
+    const known = limits.filter((item) => item.left !== null);
+    const out = known.filter((item) => item.left <= OUT);
+    const end = (item) => (item.state === 'locked' || item.reset === null ? Infinity : item.reset);
+    if (out.length) return out.reduce((last, item) => (end(item) > end(last) ? item : last));
+    return known.length ? known.reduce((least, item) => (item.left < least.left ? item : least)) : null;
   }
 
-  /** "2d 4h", "1h 12m", "45m", "4m 59s", "20s", "now": ceil minutes, seconds only under 5 min. */
-  function countdownText(secs) {
-    if (!isNum(secs)) return '—';
-    if (secs <= 0) return 'now';
-    if (secs < 300) {
-      const total = Math.ceil(secs);
-      const m = Math.floor(total / 60);
-      const s = total % 60;
-      return m ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
-    }
-    const minutes = Math.ceil(secs / 60);
-    const d = Math.floor(minutes / 1440);
-    const h = Math.floor((minutes % 1440) / 60);
-    const m = minutes % 60;
-    if (d) return h ? `${d}d ${h}h` : `${d}d`;
-    if (h) return m ? `${h}h ${m}m` : `${h}h`;
-    return `${m}m`;
+  // The Claude apps and Codex: a 5-hour and a weekly limit, and any other the provider reports.
+  function windowsOf(account, ctx) {
+    const W = AD.copy.windows;
+    const windows = account.windows || [];
+    const others = account.other_windows || [];
+    const find = (kind) => windows.find((win) => win.kind === kind && !win.model);
+    const [five, week] = [find('session'), find('weekly')];
+    const columns = [
+      five ? fromWindow(five, account, ctx, W.five) : limit({ id: 'session', kind: 'session', label: W.five, name: W.five, state: week ? 'none' : 'unknown' }),
+      week ? fromWindow(week, account, ctx, W.week) : limit({ id: 'weekly', kind: 'weekly', label: W.week, name: W.week }),
+    ];
+    const more = (list) => list.map((win) => fromWindow(win, account, ctx));
+    const binding = more([...windows.filter((win) => win !== five && win !== week), ...others.filter((win) => win.gates)]);
+    return { columns, others: binding, every: [...columns.filter((item) => item.state !== 'none'), ...binding, ...more(others.filter((win) => !win.gates))] };
   }
 
-  /** Countdown urgency tier: resetting ≤ 0 < imminent ≤ 15 min < soon ≤ 1 h < today ≤ 6 h < later. */
-  function tier(secs) {
-    if (!isNum(secs)) return null;
-    if (secs <= 0) return 'resetting';
-    if (secs <= IMMINENT) return 'imminent';
-    if (secs <= 3600) return 'soon';
-    if (secs <= 21600) return 'today';
-    return 'later';
-  }
-
-  /** "3:40 PM" within 24 h of now, else "Thu 9:00 AM" (local time). */
-  function clock(ts, nowMs) {
-    if (!isNum(ts)) return '—';
-    const date = new Date(ts * 1000);
-    const hours = date.getHours();
-    const text = `${hours % 12 || 12}:${String(date.getMinutes()).padStart(2, '0')} ${hours < 12 ? 'AM' : 'PM'}`;
-    return Math.abs(ts * 1000 - nowMs) < 86400000 ? text : `${WEEKDAYS[date.getDay()]} ${text}`;
-  }
-
-  /** A forecast's time to the nearest `minutes`, as clock() words it: "1 AM", "Sat 5:30 PM". */
-  function around(ts, minutes, nowMs) {
-    if (!isNum(ts)) return '—';
-    const step = minutes * 60;
-    const rounded = Math.round(ts / step) * step;
-    const date = new Date(rounded * 1000);
-    const hours = date.getHours();
-    const mins = date.getMinutes();
-    const text = `${hours % 12 || 12}${mins ? `:${String(mins).padStart(2, '0')}` : ''} ${hours < 12 ? 'AM' : 'PM'}`;
-    return Math.abs(rounded * 1000 - nowMs) < 86400000 ? text : `${WEEKDAYS[date.getDay()]} ${text}`;
-  }
-
-  function ageTier(account, now) {
-    if (!isNum(account.last_good_at)) return null;
-    const age = now - account.last_good_at;
-    if (age <= (account.active ? 360 : 1200)) return 'fresh';
-    return age <= 3600 ? 'aging' : 'stale';
-  }
-
-  /** A state window as it stands at nowMs: resets pass, refills expire, readings age. */
-  function deriveWindow(win, account, nowMs) {
-    const now = nowMs / 1000;
-    const reset = isNum(win.reset) ? win.reset : null;
-    const secs = reset === null ? null : reset - now;
-    const at = account.last_good_at;
-    let resetState = 'none';
-    if (reset !== null) {
-      if (secs > 0) resetState = 'scheduled';
-      else if (!isNum(at) || at < reset) resetState = 'passed';   // no reading since the reset
-    }
-    const stale = ageTier(account, now) === 'stale';
-    const refill = win.refilled && now - win.refilled.confirmed <= REFILL_KEEP ? win.refilled : null;
-    let state;
-    if (!win.started) state = 'not_started';
-    else if (resetState === 'passed') state = stale ? 'expected_refill' : 'resetting';
-    else if (win.severity === 'out') state = 'out';
-    else if (refill) state = 'refilled';
-    else state = stale ? 'last_known' : 'live';
-    const hidden = HIDDEN.has(state);
-    const used = hidden || !isNum(win.used) ? null : win.used;
+  // Antigravity reports groups of models, each with a 5-hour and a weekly window. A group speaks through its tighter one.
+  function groupsOf(account, ctx) {
+    const W = AD.copy.windows;
+    const groups = (account.usage || {}).groups || [];
+    const gemini = groups.find((group) => /gemini/i.test(group.name));
+    const [other, ...further] = groups.filter((group) => group !== gemini);
+    const read = (group, label) => [...((group || {}).buckets || [])]
+      .sort((a, b) => (a.window !== '5h') - (b.window !== '5h')).map((bucket) => fromBucket(bucket, label, ctx));
+    const all = [read(gemini, W.gemini), read(other, W.other), ...further.map((group) => read(group, group.name))];
+    const speak = (limits, label) => tightest(limits) || limits[0] || limit({ id: label, label, name: label });
     return {
-      id: win.id, kind: win.kind, label: win.label, short: win.short, binding: !!win.binding,
-      state, hidden, resetState, locked: isLocked(win), elsewhere: isElsewhere(win),
-      used, left: used === null ? null : Math.max(0, 100 - used), known: used !== null,
-      severity: used === null ? 'unknown' : win.severity,
-      reset, secs, tier: tier(secs),
-      countdown: secs === null ? null : countdownText(secs),
-      clock: reset === null ? null : clock(reset, nowMs),
-      refilledAt: state === 'refilled' ? refill.at : null,
+      columns: [speak(all[0], W.gemini), speak(all[1], W.other)],
+      others: all.slice(2).filter((limits) => limits.length).map((limits) => speak(limits)),
+      every: all.flat(),
     };
   }
 
-  function bucketFor(secs) {
-    for (const bucket of buckets) {
-      if (bucket.max !== null && secs <= bucket.max) return bucket.id;
-    }
-    return null;
+  function fromBucket(bucket, label, ctx) {
+    const W = AD.copy.windows;
+    const [kind, span] = bucket.window === '5h' ? ['session', W.five] : bucket.window === 'weekly' ? ['weekly', W.week] : ['other', bucket.name];
+    const reset = isNumber(bucket.resets_at) ? bucket.resets_at : null;
+    const is = (state, left = null) => limit({ id: bucket.id, kind, label, name: `${label} ${span.toLowerCase()}`, reset, state, left, amount: bucket.amount });
+    if (bucket.disabled) return is('off');
+    if (!isNumber(bucket.remaining)) return is(isNumber(bucket.amount) ? 'amount' : 'unknown');
+    if (reset !== null && ctx.until(reset) <= 0) return is('not_started', 100);      // full again: agy has no state for it
+    const left = percent(bucket.remaining * 100);
+    return left <= OUT ? is('out', 0) : is('live', left);
   }
 
-  function chipFor(kind, left, severity, secs, accountOut) {
-    if (severity === 'out' || (left !== null && left < 20)) return 'back_in';
-    // "Use it" is meaningless while the account is out: its quota cannot be spent.
-    if (!accountOut && left !== null) {
-      if ((kind === 'weekly' || kind === 'model') && left >= 30 && secs <= HORIZON) return 'use_it';
-      if (kind === 'session' && left >= 50 && secs <= 1800) return 'use_it';
-    }
-    return 'plain';
+  /** The limits of an account: `columns`, the two of the list; `others`, those without a column that can bind too (a model's
+   * own weekly one); `every` one for the detail; and `binding`, the one the ring and the big number speak for, or null. */
+  function limits(account, ctx) {
+    const found = account.provider === 'antigravity' ? groupsOf(account, ctx) : windowsOf(account, ctx);
+    return { ...found, binding: ctx.loading || signedOut(account, ctx) ? null : tightest([...found.columns, ...found.others]) };
   }
 
-  /** Resetting-soon rows at nowMs: refilled first, then by reset; `secs` added. None of a locked or on-hold
-   * account: neither has a known end, so no reset refills it (rules.strip). */
-  function stripItems(state, nowMs) {
-    const now = nowMs / 1000;
-    const rows = [];
-    for (const account of (state && state.accounts) || []) {
-      if (held(account)) continue;
-      const derived = (account.windows || []).map((win) => [win, deriveWindow(win, account, nowMs)]);
-      const out = derived.some(([, d]) => d.state === 'out');
-      for (const [win, d] of derived) {
-        const row = { account: account.id, label: account.label, provider: account.provider, window: win.id,
-          window_label: win.label, reset: win.reset, left: d.left, severity: d.severity };
-        if (d.state === 'refilled') {
-          rows.push({ ...row, reset: win.refilled.at, chip: 'refilled', bucket: 'refilled',
-            confirmed: win.refilled.confirmed });
-        } else if (d.state === 'resetting') {
-          rows.push({ ...row, chip: 'plain', bucket: 'minute' });
-        } else if (d.resetState === 'scheduled' && d.state !== 'not_started' && d.secs <= HORIZON
-            && (out || (d.used !== null && d.used >= MIN_USED))) {
-          rows.push({ ...row, chip: chipFor(win.kind, d.left, d.severity, d.secs, out), bucket: bucketFor(d.secs) });
-        }
-      }
-    }
-    rows.sort((a, b) => (a.chip !== 'refilled') - (b.chip !== 'refilled') || a.reset - b.reset);
-    return rows.map((row) => ({ ...row, secs: row.reset - now }));
+  /** What is left as the number on screen: left or used, as the setting says. The two always add up to 100. */
+  function shown(left, ctx) {
+    const used = Math.round(100 - left);
+    return ctx.display === 'used' ? used : 100 - used;
   }
 
-  function soonest(state, nowMs) {
-    let best = null;
-    for (const row of stripItems(state, nowMs)) {
-      if (row.chip !== 'refilled' && row.secs > 0 && row.secs <= IMMINENT && (!best || row.secs < best.secs)) best = row;
-    }
-    return best;
+  /** '' while there is plenty, warn under 20% left, bad under 5%, unknown without a reading: the server's `severity`. */
+  function tone(left) {
+    if (left === null || left === undefined) return 'unknown';
+    return left < 5 ? 'bad' : left < 20 ? 'warn' : '';
   }
 
-  function outCount(state, nowMs) {
-    return ((state && state.accounts) || []).filter((account) => locked(account)
-      || (account.windows || []).some((win) => deriveWindow(win, account, nowMs).state === 'out')).length;
+  // ---- Accounts ---------------------------------------------------------------------------------------
+
+  /** The accounts of an app. Antigravity's stand apart in the state and don't name their app. */
+  function accounts(app, state) {
+    if (app !== 'antigravity') return (state.accounts || []).filter((account) => account.provider === app);
+    return (((state.providers || {}).antigravity || {}).accounts || []).map((account) => ({ ...account, provider: app }));
   }
 
-  function incident(state) {
-    const providers = (state && state.providers) || {};
-    return Object.values(providers).some((p) => p && p.status && (p.status.level === 'outage' || p.status.level === 'degraded'));
+  /** The account in use in an app, or null. */
+  const inUse = (app, state) => accounts(app, state).find((account) => account.active) || null;
+
+  /** Nothing works with this account until somebody signs in to it again. */
+  function signedOut(account, ctx) {
+    if (account.place === 'nowhere') return true;            // no Mac holds its sign-in any more
+    if (account.provider === 'antigravity') return (account.error || {}).code === 'reauth_required';
+    if ((account.credential || {}).state === 'reauth_required') return true;
+    return account.provider === 'claude_cli' && (account.state === 'needs_signin' || account.health === 'needs_signin'
+      || (isNumber(account.login_ends_at) && ctx.until(account.login_ends_at) <= 0));
   }
 
-  /** Browser-tab title: the soonest reset within 15 min, else accounts out, else an incident. */
-  function titleSignal(state, nowMs) {
-    const row = soonest(state, nowMs);
-    if (row) {
-      return { kind: 'reset', title: `${countdownText(row.secs)} · ${APP}`, secs: row.secs, account: row.account,
-        window: row.window, count: 0 };
-    }
-    const count = outCount(state, nowMs);
-    if (count) return { kind: 'out', title: `${count} out · ${APP}`, secs: null, account: null, window: null, count };
-    if (incident(state)) return { kind: 'incident', title: `Incident · ${APP}`, secs: null, account: null, window: null, count: 0 };
-    return { kind: 'none', title: APP, secs: null, account: null, window: null, count: 0 };
+  /** The command that puts an account to use: 'switch'; 'borrow' where its sign-in comes over from the Main Mac; null when
+   * it can't be, or is already. */
+  function way(account, ctx) {
+    if (account.active || account.saved === false || signedOut(account, ctx)) return null;
+    if (ctx.own && SHARED.has(account.provider) && (account.link_actions || []).includes('use_here')) return 'borrow';
+    return account.switchable && !waits(account) ? 'switch' : null;
   }
 
-  /** The account the favicon describes: the terminals' account first (this page's subject). */
-  function activeAccount(state) {
-    const accounts = (state && state.accounts) || [];
-    return accounts.find((a) => a.active && a.provider === 'claude_cli') || accounts.find((a) => a.active) || null;
+  /** E4: an account another Mac added, which no switch goes to until the owner accepts it at the Main Mac (SPEC §0A A18,
+   * A21: anything but `accepted` true waits). */
+  const waits = (account) => !!account.brought && account.brought.accepted !== true;
+
+  /** The choices of the list's sort button, in the order of AD.copy.list.sorts. */
+  const SORTS = ['room', 'weekly', 'session', 'fable', 'reset', 'manual'];
+
+  /** Accounts in the order of one of SORTS. Most left first; at zero the soonest back; without a reading last, then those on
+   * hold, then those signed out. 'manual' is the owner's own order, as it is, and the one that settles every tie. While the
+   * first readings aren't in, the last ones known decide, so that the rows needn't move when they come. */
+  function ranked(list, sort, ctx) {
+    const owners = [...list].sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    if (sort === 'manual') return owners;
+    const speaks = {
+      room: (found) => found.binding,
+      weekly: (found) => tightest(found.every.filter((item) => item.kind === 'weekly')),
+      session: (found) => tightest(found.every.filter((item) => item.kind === 'session')),
+      fable: (found) => tightest(found.every.filter((item) => item.kind === 'model' && /^fable/i.test(item.label))),
+      reset: (found) => found.every.find((item) => item.kind === 'weekly') || null,
+    }[sort];
+    const back = (item) => (item && item.reset !== null && item.state !== 'locked' ? item.reset : Infinity);
+    const rows = owners.map((account) => {
+      const spoken = speaks(limits(account, { ...ctx, loading: false }));
+      const left = spoken && spoken.left !== null ? spoken.left : -1;
+      return { account, back: back(spoken), left: sort === 'reset' ? 0 : left, group: signedOut(account, ctx) ? 2 : account.health === 'on_hold' ? 1 : 0 };
+    });
+    const byBack = (a, b) => (a.back === b.back ? 0 : a.back - b.back);
+    return rows.sort((a, b) => a.group - b.group || b.left - a.left || (a.left <= OUT ? byBack(a, b) : 0)).map((row) => row.account);
   }
 
-  /** 32 × 32 SVG favicon: ring in the active account's binding severity colour, the % left
-   * in bold digits, an accent dot when a reset is ≤ 15 min away, grey when errored or stale. */
-  function faviconSvg(state, nowMs) {
-    const account = activeAccount(state);
-    let tone = 'muted';
-    let figure = '';
-    if (account && isNum(account.last_good_at)) {
-      const shown = (account.windows || []).map((win) => deriveWindow(win, account, nowMs)).filter((d) => d.used !== null);
-      const target = shown.find((d) => d.binding) || shown.reduce((low, d) => (!low || d.left < low.left ? d : low), null);
-      if (target) {
-        figure = String(Math.max(0, 100 - Math.round(target.used)));
-        tone = TONE[target.severity] || 'muted';
-      }
-      if (locked(account)) tone = 'alarm';
-      if (account.error || ageTier(account, nowMs / 1000) === 'stale') tone = 'muted';
-    }
-    const dot = soonest(state, nowMs) !== null;
-    const css = (p) => `.ring{stroke:${p[tone]}}.fig{fill:${p.text}}.dot{fill:${p.plenty}}`;
-    return '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">'
-      + `<style>${css(FAVICON.light)}@media (prefers-color-scheme:dark){${css(FAVICON.dark)}}</style>`
-      + '<circle class="ring" cx="16" cy="16" r="13" fill="none" stroke-width="4"/>'
-      + (figure ? `<text class="fig" x="16" y="16" dominant-baseline="central" text-anchor="middle" font-family="-apple-system,system-ui,sans-serif" font-size="${figure.length > 2 ? 10 : 13}" font-weight="700">${figure}</text>` : '')
-      + (dot ? '<circle class="dot" cx="26" cy="6" r="5"/>' : '')
-      + '</svg>';
+  /** The account to offer when none is in use: the one with the most room, of those auto-switch may use. */
+  function best(app, ctx) {
+    const able = accounts(app, ctx.state).filter((account) => way(account, ctx) && !account.excluded && account.health !== 'on_hold');
+    return ranked(able, 'room', ctx).find((account) => {
+      const { binding } = limits(account, ctx);
+      return !binding || binding.left > OUT;
+    }) || null;
   }
 
-  /** The leading number of a meter or tile: "63% used" or "37% left"; "—" when not reported; "Locked by
-   * Claude" for a locked window, whatever its percentage, also one that does not hold the terminals. */
-  function formatNumber(win, display) {
-    if (isLocked(win) || isElsewhere(win)) return LOCKED_TEXT;
-    const used = win && isNum(win.used) ? win.used : null;
-    if (used === null) return '—';
-    if (display === 'left') return `${Math.max(0, 100 - Math.round(used))}% left`;
-    return used > 100 ? '100%+ used' : `${Math.round(used)}% used`;
+  // A job no longer holds its Mac's one place for a job in these phases (operations.py TERMINAL_PHASES).
+  const OVER = new Set(['done', 'unconfirmed', 'failed', 'cancelled', 'needs_reconfirm']);
+
+  /** The job that runs on the Mac `state` describes, or null. That Mac takes one job at a time and refuses every switch
+   * meanwhile (operations.py submit, the plans' `busy`), so Switch is off there and the list says why; a sign-in that is
+   * asked for from the Main Mac waits for it by itself. */
+  function running(state) {
+    const pending = (state || {}).pending;
+    return pending && !OVER.has(pending.phase) ? pending : null;
   }
 
-  AD.model = { deriveWindow, tier, countdownText, clock, around, stripItems, titleSignal, faviconSvg, formatNumber, locked, held };
+  AD.model = { OUT, SHARED, SORTS, limits, tightest, shown, tone, accounts, inUse, signedOut, way, waits, ranked, best, running };
 })();

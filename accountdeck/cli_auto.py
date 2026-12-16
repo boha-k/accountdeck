@@ -4,6 +4,11 @@ running job holds it, except a Codex or Claude Desktop job still waiting for ses
 switch cancels that job (`_make_way`) and runs on the next tick. A login the mirror found should go into
 Claude Code comes before any decision (`_repair`).
 
+On a Linked Mac (SPEC §6.6, §7.1) the rule decides over this Mac's own accounts, but an account it has from its Main Mac
+is never left for another one by itself, nor gone to: the Main Mac picks the next account and the link makes the
+switch. `tick` only says that a swap is needed (`LinkService.swap_needed`); until it comes the terminals go on with the
+account they have, up to 99 % like any other.
+
 `tick` runs only on the engine's tick thread; `cli_history` is also written on `ad2-ops` by CLISwitch and
 by `switch_settled` (the engine, after every terminal switch), so every read-modify-write of it goes
 through `history()`."""
@@ -11,7 +16,7 @@ from contextlib import contextmanager
 import copy
 import threading
 
-from . import cli_policy, contract, diagnostics
+from . import alerts, cli_policy, contract, diagnostics
 from .core import DeckError, is_frozen
 
 _history_lock = threading.Lock()
@@ -48,6 +53,51 @@ JOBS = {"add": "sign-in", "finish-login": "sign-in", "cancel-login": "sign-in", 
 NEEDED = frozenset({"threshold", "out", "login", "refilled"})
 MADE_WAY = "Cancelled so your terminals could change accounts. Nothing was changed; start it again when you're ready."
 REPAIRED_WAY = "Cancelled so your terminals could get their login back. Nothing was changed; start it again when you're ready."
+# A Linked Mac asks for a swap once a minute while it needs one. That none can be made is news only after SWAP_GRACE (a
+# Mac that has just woken reaches its Main Mac within seconds), and the need is over SWAP_LASTS after the last tick
+# that said so. One that is back within SWAP_AGAIN is the same news: no account refills and runs out again that soon, it
+# was a job that held auto-switch.
+SWAP_EVERY, SWAP_GRACE, SWAP_LASTS, SWAP_AGAIN = 60.0, 120.0, 30.0, 900.0
+
+
+class SwapNeed:
+    """When a Linked Mac that has to leave the account it has from its Main Mac asks for another one, and when it says
+    that none can come (SPEC §7.1, §8.3). `LinkService.swap_needed` keeps one for each app and calls `look` every time
+    it is called."""
+
+    def __init__(self):
+        self.account = None                          # the account to be left
+        self.since = self.seen = self.asked = None   # the need began, was last there, was last asked about
+        self.can = self.told = self.paid = False     # `told`: that none can come; `paid`: that it costs money now
+
+    def lasts(self, now):
+        return self.seen is not None and 0 <= now - self.seen <= SWAP_LASTS
+
+    def keeping(self, now):
+        """Whether the link's notice `keeping` stands: from when the owner was told until the need is over. It stays while
+        the next try is under way, so that the list of what needs the owner does not change with each."""
+        return self.told and self.lasts(now)
+
+    def look(self, now, account, *, can, trying=False, pays=False):
+        """(ask now, tell the owner now). `can`: the Main Mac is heard, has an account to give, and no swap came to nothing
+        within SWAP_EVERY. `trying`: one is under way, so there is nothing to ask or to tell, but the need goes on.
+        `pays`: cli_auto.pays. Asked at most once a minute, and at once when that can work again; told once, and once more
+        when it starts to cost money, until the account is left or has room again."""
+        if account != self.account or not self.lasts(now):
+            known = account == self.account and self.seen is not None and 0 <= now - self.seen <= SWAP_AGAIN
+            self.account, self.since, self.can = account, now, can or trying
+            self.told, self.paid = self.told and known, self.paid and known
+        self.seen = now
+        if trying:
+            return False, False
+        again, self.can = can and not self.can, can
+        ask = can and (again or self.asked is None or not 0 <= now - self.asked < SWAP_EVERY)
+        if ask:
+            self.asked = now
+        tell = not can and now - self.since >= SWAP_GRACE and (not self.told or pays and not self.paid)
+        if tell:
+            self.told, self.paid = True, self.paid or pays
+        return ask, tell
 
 
 def _forecast(engine, row, now):
@@ -69,19 +119,71 @@ def _forecast(engine, row, now):
     return result
 
 
+def borrowed(engine, identities=None):
+    """True on a Linked Mac whose terminals use an account it has from its Main Mac."""
+    if engine.link.role != "linked":
+        return False
+    store = engine.link.store
+    identity = (engine.active_identity if identities is None else identities).get("claude_cli")
+    link = store.account("claude_cli", identity) if identity else None
+    return link is not None and link["status"] == "held" and link["holder"] == store.meta("mac")
+
+
+def pays(engine, provider, leave):
+    """Whether the account that has to be left goes on with real money: it is out and its usage credits can still pay
+    (alerts.pays). Takes what `LinkService.swap_needed` is given; SwapNeed.look and the alert `swap_blocked` need it."""
+    row = engine.store.find(provider, engine.active_identity.get(provider)) if leave == "out" else None
+    return row is not None and alerts.pays({**row, **(row["last_good_usage"] or {})}, engine.prefs.public(),
+                                           engine.clock())
+
+
+def _apart(engine, identities):
+    """identity -> (why auto-switch can't go to that account, its kind in cli_policy.WHY) for the accounts that are the
+    link's to move, or the owner's to accept. On a Linked Mac: what it has from the Main Mac, what is about to leave, and
+    everything else while the terminals use an account from there. On the Main Mac: what another Mac has. On both: what
+    nobody has, and what is on its way to another Mac. On the Mac that keeps them, linked or on its own since: what
+    another Mac added and the owner hasn't accepted yet, left out as the owner's to decide (§0A A18 point 1 a, A21
+    point 3)."""
+    found = dict.fromkeys(engine.link.waiting("claude_cli"), ("not accepted yet", "left"))
+    store, role = engine.link.store, engine.link.role
+    if role == "standalone":
+        return found
+    me, names = store.meta("mac"), {peer["mac"]: peer["name"] for peer in store.peers()}
+    main = names.get(store.meta("main"), "the Main Mac")
+    for link in store.accounts():
+        if link["provider"] != "claude_cli":
+            continue
+        if link["holder"] is None:
+            found[link["identity"]] = "needs sign-in", "signin"
+        elif link["holder"] != me:
+            found[link["identity"]] = f"on {names.get(link['holder'], 'another Mac')}", "away"
+        elif role == "linked" and link.get("back"):
+            found[link["identity"]] = f"goes to {main}", "away"
+        elif role == "linked" and link["status"] == "held":
+            found[link["identity"]] = f"from {main}", "away"
+    for move in store.moves(open_only=True):
+        if move["provider"] == "claude_cli" and move["giver"] == me and move["receiver"] in names:
+            found[move["identity"]] = f"moving to {names[move['receiver']]}", "away"
+    if borrowed(engine, identities):
+        for row in engine.store.accounts():
+            found.setdefault(row["identity"], (f"{main} picks the next account", "away"))
+    return found
+
+
 def inputs(engine, accounts=None, identities=None):
     """The terminal rows the rule decides on; `accounts` and `identities` (the store's rows and who is signed in)
     when the caller already looked (Engine._build), so its state agrees with itself."""
     rows = []
     now = engine.clock()
     identities = engine.active_identity if identities is None else identities
+    apart = _apart(engine, identities)
     for row in engine.store.accounts() if accounts is None else accounts:
         if row["provider"] != "claude_cli":
             continue
         active = row["identity"] == identities.get("claude_cli")
         rows.append({"id": row["id"], "label": row["label"], "active": active,
                      "forecast": _forecast(engine, row, now) if active else {},
-                     "owner": row["owner"],
+                     "owner": row["owner"], "apart": apart.get(row["identity"]),
                      "excluded": is_frozen(row) or row["flags"].get("excluded", False),
                      "health": row["flags"].get("health", "ok"),
                      "live_expired": row["flags"].get("live_expired", False),
@@ -162,7 +264,9 @@ def state(engine, accounts=None, identities=None):
     history, now = engine.store.setting("cli_history", {}), engine.clock()
     result = cli_policy.evaluate(rows, settings, history, now)
     reason = paused(engine)
-    hold = reason or result["hold"]
+    # Which accounts could take over is the Main Mac's to say while the terminals use one of its: the link says so
+    # (its notice `keeping`), not this Mac's own few.
+    hold = reason or (None if result["leave"] and borrowed(engine, identities) else result["hold"])
     target = next((row for row in rows if row["id"] == result["target"]), None)
     if hold is None and result["action"] == "switch" and target and _reads_first(result, target["last_good_at"], now):
         hold = f"Checking {target['label']} before switching"
@@ -231,7 +335,7 @@ def made_way(engine, op):
     if engine.prefs.get("alerts_enabled"):
         account = op.account if op.provider in contract.ACCOUNT_PROVIDERS else None
         engine.store.add_alert({"kind": "switch_result", "level": "warning", "account": account,
-                                "window": None, "title": f"{job[:1].upper()}{job[1:]} cancelled",
+                                "window": op.provider, "title": f"{job[:1].upper()}{job[1:]} cancelled",
                                 "message": f"{op.preempted_for} Nothing was changed; start it again when you're ready.",
                                 "at": engine.clock()})
 
@@ -243,6 +347,11 @@ def _repair(engine):
     checks being paused holds nothing here. A job waiting for sessions gives way only when the terminals' own
     login does not work. True when it was submitted."""
     service = engine.cli
+    if service.ask_wanted is not None and engine.owns_login and not engine.recovering("claude_cli"):
+        try:                    # SPEC §0A A18 point 10: one renewal before an emptied login counts as the end
+            service.ask_saved(service.ask_wanted)
+        except DeckError as exc:
+            diagnostics.log("cli.deferred", code=exc.code)
     wanted = service.repair_wanted
     if wanted is None or not engine.owns_login or service.adapter.readonly_reason:
         return False
@@ -279,19 +388,21 @@ def tick(engine):
     if reason is not None and not yields:
         return
     result = decision(engine)
+    linked = engine.link.role == "linked"
+    if result["leave"] and borrowed(engine):
+        engine.link.swap_needed("claude_cli", result["leave"])       # on every tick: how often to ask is its own
     with history(engine) as past:
-        entered = result["exhausted"] and not past.get("exhausted")
+        # Never on a Linked Mac: the Main Mac may well have an account with room.
+        entered = result["exhausted"] and not linked and not past.get("exhausted")
         if entered:
             past["exhausted"] = True
         elif not result["exhausted"] and result["action"] == "none" and not result["hold"] and past.get("exhausted"):
             past["exhausted"] = False
     if entered:
-        engine.notice(result["reason"], "warning")
+        # A passing notice: the list of what needs the owner says it for as long as it is true (needs.py).
+        engine.notice(f"{result['title']}. {result['reason']}", "warning", sticky=False)
         if engine.prefs.get("alerts_enabled"):
-            # "Low" only when the others really are near or past the threshold; otherwise the reason says why none qualifies.
-            title = "All terminal accounts are low" if result["all_low"] else "No terminal account can take over"
-            engine.store.add_alert({"kind": "limit_reached", "level": "warning", "account": None, "window": None,
-                                    "title": title, "message": result["reason"], "at": engine.clock()})
+            engine.store.add_alert(alerts.all_out(result, engine.clock()))
         diagnostics.log("cli.all_low", all_low=result["all_low"])
     for key in result["refresh"]:          # candidates too old to switch on, or whose last read failed
         engine.scheduler.request(key, engine.clock())

@@ -34,7 +34,7 @@ TOO_MANY_MESSAGE = ("Claude is running more processes than AccountDeck expects, 
                     + MANUAL_MESSAGE)
 SELF_PROTECT_MESSAGE = ("AccountDeck 2 was started from Claude's terminal, so it cannot stop Claude. "
                         + START_HINT)
-RECONFIRM_MESSAGE = "Claude's processes changed since you confirmed. Please confirm again."
+RECONFIRM_MESSAGE = "Claude's processes changed since you confirmed. Check them and confirm again."
 CANCELLED_MESSAGE = "Cancelled. Nothing was changed."
 EXPIRED_MESSAGE = "Claude was still busy when this confirmation expired. Nothing was changed; try again when it is idle."
 NOT_RUNNING_MESSAGE = "Claude is not running."

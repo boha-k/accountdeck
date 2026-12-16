@@ -327,12 +327,12 @@ class BackgroundVerifier:
                 summary=verdict.message + " Recovery is available.", outcome="failed",
                 error={"code": "identity", "message": verdict.message, "step": "verify"})
             self._arm_recovery()
-            engine.notice(verdict.message + " Recovery is available.", "critical")
+            engine.notice(verdict.message + " Recovery is available.", "critical", sticky=False)
             return True
         engine.runner.update_report(self.op_id, verify_reason=verdict.message)
         if now >= self.deadline:
             self._finish("unconfirmed", verdict)
-            engine.notice("Couldn't confirm the sign-in yet. Open Claude once and refresh.", "warning")
+            engine.notice("Couldn't confirm the sign-in yet. Open Claude once and refresh.", "warning", sticky=False)
             return True
         return False
 

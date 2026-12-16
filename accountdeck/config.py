@@ -320,7 +320,7 @@ SETTINGS_SCHEMA = {
     "cli_order": Setting("choice", "soonest_reset", ("soonest_reset", "most_room", "manual")),
     "cli_manual_order": Setting("ids", []),
     "cli_early_switch": Setting("bool", True),
-    "usage_display": Setting("choice", "used", ("used", "left")),
+    "usage_display": Setting("choice", "left", ("used", "left")),
     "confirm_when_idle": Setting("bool", True),
     "sort": Setting("choice", "stable", ("stable", "best", "resets", "attention", "name", "manual")),
     "density": Setting("choice", "auto", ("auto", "cards", "rows")),
@@ -353,11 +353,29 @@ SETTINGS_SCHEMA = {
     # limit reset is used by itself once every terminal account auto-switch could use is at 97 % or more
     # (accountdeck/reset_auto.py). Off unless the user turns it on: a limit reset cannot be taken back.
     "auto_reset": Setting("bool", False),
+    # Linked Macs (accountdeck/link): a borrowed account goes back to the Main Mac after this many minutes without a
+    # session on the Mac holding it (kept by the Main Mac, shared by every Linked Mac); and a Linked Mac borrows a
+    # Claude Code account by itself when a terminal session starts there (each Mac's own; off until the owner has
+    # seen a running Claude Code pick up a login written while it runs).
+    "link_return_minutes": Setting("int", 30, low=10, high=240),
+    "link_auto_borrow": Setting("bool", False),
+    # The Main Mac's own: "Ask me here before this Mac uses an account that another Mac added" (SPEC §0A A18 point 1 h).
+    # Off, an account that a Linked Mac brings is accepted as it arrives; it is marked and told all the same.
+    "link_accept_new": Setting("bool", True),
     "recommender_state": Setting("object", {}, internal=True),
     "alert_latches": Setting("object", {}, internal=True),
+    # What a restore put away (§6.11 step 7: `labels`, `other`, `at`), said by the notice `restored` until it is put away.
+    "link_restored": Setting("object", {}, internal=True),
     "update_memory": Setting("object", {}, internal=True),       # updates.load_memory: what the check remembers
     "agy_notice_seen": Setting("bool", False, internal=True),    # the notice about Google's terms was accepted
 }
+# The public settings each Mac keeps for itself when Macs are linked: the menu bar, opening at login, notifications,
+# quiet hours and appearance, and what only makes sense per Mac (log level, folder, the update check, Claude Desktop's
+# cookie route, Antigravity, auto-borrow, and whether the Main Mac asks before it uses an account another Mac added,
+# which no request from afar may change). Every other public setting is shared: the Main Mac keeps it.
+LOCAL_SETTINGS = frozenset({"tray", "start_on_login", "notifications", "quiet_hours", "density", "usage_display",
+                            "sort", "log_level", "cwd", "update_check", "agy_usage_on_open", "cookie_route",
+                            "link_auto_borrow", "link_accept_new"})
 # Stored settings of earlier builds (Windows and AccountDeck 1 era: taskbar_widget, taskbar_widget_gap,
 # claude_aumid, v1_retired_at, first_run_done) stay in the database untouched; Settings ignores any key
 # the schema does not know, so an old data folder loads unchanged and a downgrade still finds them.

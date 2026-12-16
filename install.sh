@@ -43,8 +43,8 @@
 #   1. It refuses a downgrade (the installed version is newer) unless --allow-downgrade.
 #   2. It refuses while the running service is in the middle of a switch.
 #   3. It runs the test suite against the new code; a failure changes nothing.
-#   4. It counts the saved accounts: the rows per app in the database and the saved sign-in records in vault/
-#      (counts and file names only, never a secret).
+#   4. It counts the saved accounts: each account row in the database and each saved sign-in record in vault/
+#      (counts, ids and file names only, never a secret).
 #   5. When the app code changes, it keeps a snapshot of the saved sign-ins first, in
 #      update-backups/<date>-<time>-v<old version>/ (the last 3): the database through sqlite's backup API,
 #      vault/ while the service is stopped. The records stay encrypted under the same Keychain key. It is a
@@ -52,7 +52,9 @@
 #   6. It stops the service, keeps the previous app in app-backups/ (the last 5), swaps in the new one and
 #      restarts the service with launchctl (or opens the app when no LaunchAgent is there).
 #   7. It polls /_health for up to 60 s and requires the new version and build, moving ticks and no stall,
-#      then counts again: every account and saved sign-in counted before must still be there.
+#      then counts again: every account and saved sign-in counted before must still be there. Linked Macs move sign-ins
+#      meanwhile: a row whose sign-in another computer has, and that had no record here, may leave the list, and a
+#      record may go when its row changed hands.
 #      Otherwise it puts the previous app back, restarts it, checks it answers, says what failed and exits 1.
 # With --no-launch or --prefix it never restarts or opens anything (quit a running copy first); the count after
 # the swap still runs. One install or update runs at a time per data folder: a second one stops with nothing
@@ -252,12 +254,15 @@ print({"state": state, "peek": lambda: state(False), "stop": stop}[command]() if
 # The saved accounts, read-only, as `DB_TOOL <data folder> <work folder> <command>` (stdlib only, so it depends on
 # neither version's code). Counts and file names only: it never reads a secret, and writes only below the work folder
 # and the snapshot file it is given.
-#   census OUT    writes what is saved now to OUT (JSON) and prints it in words: the rows of `accounts` per app, the
-#                 rows of `antigravity_accounts` (Antigravity's own table; none where it is not there yet) and the
-#                 saved sign-in records, one <account id>.dpapi per account and agy-<account id>.dpapi per
-#                 Antigravity account (core.Vault). Stashes, older generations, .prev, quarantined and deferred records
-#                 are left out: a healthy service removes those by itself.
-#   check BEFORE  `ok <in words>` when every row per app and every record in BEFORE is still there, else `lost <what>`
+#   census OUT    writes what is saved now to OUT (JSON) and prints it in words: the rows of `accounts` with their app
+#                 and owner, the rows of `antigravity_accounts` (Antigravity's own table; none where it is not there
+#                 yet) and the saved sign-in records, one <account id>.dpapi per account and agy-<account id>.dpapi per
+#                 Antigravity account (core.Vault). Stashes, older generations, .prev, quarantined, deferred and the
+#                 link's records are left out: a healthy service removes or keeps those by itself.
+#   check BEFORE  `ok <in words>` when every row and every record in BEFORE is still there, else `lost <what>`. Two
+#                 exceptions, because linked Macs move sign-ins while the new version starts (SPEC §3.7): a row whose
+#                 sign-in belongs to another computer (owner moved or on_pc) and that had no record may go, and a
+#                 record may go when its row's owner changed, as when a sign-in left for another Mac.
 #   snapshot GZ   a consistent copy of the database through sqlite's backup API, gzipped into GZ (0600); prints
 #                 `<rows> <schema>`
 DB_TOOL='import gzip, json, os, re, shutil, sqlite3, sys, tempfile, urllib.parse
@@ -265,6 +270,7 @@ data, work, command = sys.argv[1], sys.argv[2], sys.argv[3]
 DB = os.path.join(data, "accounts.sqlite3")
 RECORD = re.compile(r"(agy-)?[0-9a-f]{32}\.dpapi")
 APPS = {"claude": "Claude Desktop", "claude_cli": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+FROZEN = ("moved", "on_pc")                # core.FROZEN_OWNERS: the sign-in is another computer'"'"'s
 
 def connect():
     """A read-only view of the database that creates nothing beside it. A read-only connection to a WAL database
@@ -287,20 +293,22 @@ def connect():
     return sqlite3.connect(copy)
 
 def census():
+    """(rows per app, the records, {row: [app, owner]}). A row is named as its record is, an Antigravity one agy-<id>."""
     if not os.path.isfile(DB):
         raise OSError("accounts.sqlite3 is not there")
     db = connect()
     try:
-        rows = dict(db.execute("SELECT provider, count(*) FROM accounts GROUP BY provider").fetchall())
+        owners = {key: [provider, owner] for key, provider, owner in db.execute("SELECT id, provider, owner FROM accounts")}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?", ("table", "antigravity_accounts")).fetchone():
-            agy = db.execute("SELECT count(*) FROM antigravity_accounts").fetchone()[0]
-            if agy:
-                rows["antigravity"] = rows.get("antigravity", 0) + agy
+            owners.update(("agy-" + key, ["antigravity", None]) for (key,) in db.execute("SELECT id FROM antigravity_accounts"))
     finally:
         db.close()
+    rows = {}
+    for provider, _owner in owners.values():
+        rows[provider] = rows.get(provider, 0) + 1
     vault = os.path.join(data, "vault")
     records = sorted(name for name in os.listdir(vault) if RECORD.fullmatch(name)) if os.path.isdir(vault) else []
-    return rows, records
+    return rows, records, owners
 
 def words(rows, records):
     order = list(APPS)                    # as listed: Antigravity after the three apps that came first
@@ -316,20 +324,31 @@ def check(before_file):
     with open(before_file, encoding="utf-8") as handle:
         before = json.load(handle)
     try:
-        rows, records = census()
+        rows, records, owners = census()
     except (OSError, sqlite3.Error) as error:
         return "lost the database could not be read (%s)" % error
-    lost = ["%d of %d %s account%s" % (count - rows.get(key, 0), count, APPS.get(key, key), "" if count == 1 else "s")
-            for key, count in sorted(before["rows"].items()) if rows.get(key, 0) < count]
-    gone = sorted(set(before["records"]) - set(records))
+    had, missing, left = set(before["records"]), {}, 0
+    for key, (provider, owner) in before["owners"].items():
+        if key in owners:
+            continue
+        if owner in FROZEN and key + ".dpapi" not in had:
+            left += 1                      # another computer has its sign-in, and the end of a link takes such rows away
+        else:
+            missing[provider] = missing.get(provider, 0) + 1
+    lost = ["%d of %d %s account%s" % (count, before["rows"][key], APPS.get(key, key), "" if before["rows"][key] == 1 else "s")
+            for key, count in sorted(missing.items())]
+    changed = {key for key, (_provider, owner) in before["owners"].items() if key in owners and owners[key][1] != owner}
+    gone = sorted(name for name in had - set(records) if name[:-len(".dpapi")] not in changed)
     if gone:
         lost.append("%d saved sign-in record%s in vault/ (%s)" % (len(gone), "" if len(gone) == 1 else "s", ", ".join(gone)))
     if lost:
         return "lost " + "; ".join(lost)
-    total = sum(before["rows"].values())
-    if total == 1:
-        return "ok The saved account is still here: " + words(rows, records) + "."
-    return "ok All %d saved accounts are still here: %s." % (total, words(rows, records))
+    total = sum(before["rows"].values()) - left
+    said = "The saved account is still here" if total == 1 else "All %d saved accounts are still here" % total
+    if left:
+        said += (" (1 more, whose sign-in is on another Mac, is no longer listed here)" if left == 1 else
+                 " (%d more, whose sign-ins are on other Macs, are no longer listed here)" % left)
+    return "ok %s: %s." % (said, words(rows, records))
 
 def snapshot(target):
     copy = os.path.join(tempfile.mkdtemp(dir=work), "accounts.sqlite3")
@@ -351,9 +370,9 @@ def snapshot(target):
     return "%d %d" % (rows, schema)
 
 if command == "census":
-    rows, records = census()
+    rows, records, owners = census()
     with open(sys.argv[4], "w", encoding="utf-8") as handle:
-        json.dump({"rows": rows, "records": records}, handle)
+        json.dump({"rows": rows, "records": records, "owners": owners}, handle)
     print(counted(rows, records))
 elif command == "check":
     print(check(sys.argv[4]))
@@ -521,7 +540,7 @@ write_build() {   # write_build SRC OUT: build.json, what `run.py --version` and
 }
 
 run_suite() {   # run_suite PYTHON SRC CODE: the new code's tests in safe mode; a package has none, so its code must import
-    local python=$1 src=$2 code=$3 status=0
+    local python=$1 src=$2 code=$3 status=0 summary=3
     if [ ! -d "$src/tests" ]; then
         (cd "$code" && env -i PATH=/usr/bin:/bin HOME="$WORK" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 "$python" -B -E -s \
             -c 'import run, accountdeck.server, accountdeck.engine, accountdeck.doctor') >"$WORK/suite.log" 2>&1 || status=$?
@@ -534,13 +553,19 @@ run_suite() {   # run_suite PYTHON SRC CODE: the new code's tests in safe mode; 
     fi
     say "Tests: running the suite against the new code..."
     SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/accountdeck-suite-XXXXXX")
-    (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
-        "$python" -B -E -s -m unittest discover -s tests -t .) >"$WORK/suite.log" 2>&1 || status=$?
+    if [ -f "$src/tests/__main__.py" ]; then     # each file in a process of its own; its last line has the sums
+        (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
+            "$python" -B -E -s -m tests) >"$WORK/suite.log" 2>&1 || status=$?
+        summary=1
+    else
+        (cd "$src" && env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$SUITE_TMP" TMPDIR="$SUITE_TMP" LANG=en_US.UTF-8 ACCOUNTDECK_SAFE_MODE=1 \
+            "$python" -B -E -s -m unittest discover -s tests -t .) >"$WORK/suite.log" 2>&1 || status=$?
+    fi
     if [ "$status" -ne 0 ]; then
         tail -n 40 "$WORK/suite.log" >&2
         die "the test suite failed on the new code. Nothing was changed (--skip-tests skips it)."
     fi
-    say "Tests: $(tail -n 3 "$WORK/suite.log" | tr '\n' ' ' | sed 's/  */ /g')"
+    say "Tests: $(tail -n "$summary" "$WORK/suite.log" | tr '\n' ' ' | sed 's/  */ /g')"
 }
 
 sq() {   # a single-quoted shell word
@@ -828,6 +853,7 @@ installed_version() {
 }
 
 main() {
+    [ "${LABEL:-}" = local.accountdeck2 ] || { printf '%s\n' 'install.sh: only a part of this file is running, so it stops here. Nothing was changed.' >&2; exit 2; }
     local launch=1 at_login=0 prefix="" manage=true dry_run=0 skip_tests=0
     while [ $# -gt 0 ]; do
         case "$1" in

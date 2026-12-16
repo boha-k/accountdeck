@@ -22,23 +22,26 @@ import itertools
 import json
 import os
 from pathlib import Path
+import secrets
 import sys
 import threading
 import time
 import tomllib
 
-from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, intel, move_import, reset_auto,
+from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, intel, move_import, needs, reset_auto,
                switch_claude, switch_cli, switching, updates)
 from . import BUILD, doctor
 from .accounts import AccountService, default_label, restorable
 from .agy_accounts import AgyService
-from .cli_accounts import LIVE_LOST, ON_HOLD, REAUTH, CLIAccounts, login_ends, unheld, with_end
+from .cli_accounts import LIVE_LOST, ON_HOLD, ON_THE_MOVE, REAUTH, CLIAccounts, login_ends, unheld, with_end
 from .cli_policy import considered
 from .cli_watch import LimitWatch
-from .config import SETTINGS_SCHEMA, Settings, Timings, safe_mode, validate_settings
+from .config import LOCAL_SETTINGS, SETTINGS_SCHEMA, Settings, Timings, safe_mode, validate_settings
 from .core import (RESTORED, DeckError, FrozenAccountError, Store, Vault, atomic_write, is_frozen, read_json,
                    recover_transactions, vault_cipher)
 from .diagnostics import Manifest
+from .link import protocol, words
+from .link.service import LinkService
 from .operations import TERMINAL_PHASES, Operation, OperationRunner
 from .platform import facts_mac
 from .platform.keychain import KeychainError
@@ -79,6 +82,14 @@ RESTARTS_PER_HOUR = 3         # past this the service stays up as it is and says
 BRAKE_ALERT_EVERY = 86400.0
 WATCHDOG_FILE = "watchdog.json"
 BACKUP_EVERY = 86400.0        # the database's check and backup (wall clock: a Mac asleep at the time does it on waking)
+# What a switch, a save, a renewal, an Add or a move waits for while the link's start waits for the keychain (§6.11).
+STARTING_REFUSES = ("switch-plan", "switch", "cli-undo", "recover", "capture", "add", "finish-login", "refresh",
+                    "verify", "import-bundle")
+
+
+def uptime():
+    """Seconds that go on while the Mac sleeps, unlike time.monotonic(): the link's third clock (SPEC §6.11)."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC)
 CARE_RETRY, CARE_URGENT = 3600.0, 600.0     # ... again after a failure; after a tick phase saw a damaged database
 LOST_LOGIN = "This account's saved sign-in is missing or can't be read. Sign in again, or remove the account."
 STATUS_MIN = 1.0
@@ -99,6 +110,8 @@ SELF_PROTECT = ("Open AccountDeck 2 from Applications",
                 "AccountDeck was started from inside Claude, so it cannot close Claude to switch accounts. "
                 "Quit it and open AccountDeck 2 from Applications or the menu bar.")
 OTHER_OWNER = "Another AccountDeck 2 is managing your sign-ins. Quit it to make changes here."
+REMOVE_IN_USE = "The account in use by your terminals cannot be removed."
+REMOVED = "AccountDeck forgets this sign-in. The account itself isn’t affected, and you can add it again later."
 OUTAGE_TAIL = " Your last good readings are kept. Switching still works; verification may take longer."
 # What an interrupted switch still waiting says (`recovery_words`).
 RECOVERY_REVIEW = ("An interrupted switch needs review", "Your previous sign-in files are kept safely. Recover to put them back.")
@@ -152,16 +165,18 @@ class Engine:
 
     def __init__(self, paths, *, owner_lock=None, providers=None, procs=None, vault=None, status_sources=None,
                  timings=None, clock=time.time, start=True, inline=False, mode="live",
-                 real_time=time.time, real_monotonic=time.monotonic, update_fetch=None, antigravity=None):
+                 real_time=time.time, real_monotonic=time.monotonic, update_fetch=None, antigravity=None,
+                 real_uptime=uptime):
         """`owner_lock` is the machine-wide lock run.py took: None means this engine owns the
         sign-ins outright (tests, demo), an unheld lock means another AccountDeck 2 does. `clock`
         is the engine's time (the demo passes a virtual one); `real_time` and `real_monotonic`
-        only detect a resume from sleep and age cached observations. `update_fetch(url)` stands in for GitHub in
+        only detect a resume from sleep and age cached observations; `real_uptime` goes on while the Mac sleeps, and
+        the link measures how recent a note is by it (§6.11). `update_fetch(url)` stands in for GitHub in
         the update check (tests, the demo; updates.Updater, updates.stand_in). `antigravity` stands in for agy
         (providers.fake.FakeAntigravity in tests and the demo); it is not one of `providers`, which nothing
         automatic about Antigravity may reach (agy_accounts)."""
         self.paths, self.owner_lock, self.clock, self.mode = paths, owner_lock, clock, mode
-        self.real_time, self.real_monotonic, self.inline = real_time, real_monotonic, inline
+        self.real_time, self.real_monotonic, self.real_uptime, self.inline = real_time, real_monotonic, real_uptime, inline
         self.timings = timings or Timings()
         self.lock = threading.RLock()
         # Liveness (`health()`): ticks, failing tick phases and the last read per provider.
@@ -176,13 +191,16 @@ class Engine:
         self._sense_lock, self._slow_lock = threading.Lock(), threading.Lock()
         self.stopping = threading.Event()
         self._wake = threading.Event()       # ends the tick loop's sleep early (`wake`)
-        self.rev, self._cache, self._stopped, self.thread = 1, None, False, None
+        self.rev, self._stopped, self.thread = 1, False, None
+        self._cache = {}                     # the states of this revision: False is this Mac's own, True the Main Mac's
+        self.raw = None                      # on a Main Mac: the newest state before enrich_state, for its decks (§5.1)
         self.store = Store(paths.data_dir, clock=clock)
-        if self.store.migrated:          # this start added Antigravity's table to an older database
+        if self.store.migrated:          # this start added tables to an older database (Store._migrate)
             diagnostics.log("db.table_added", "info" if self.store.migrated["backup"] != "failed" else "warning",
                             **self.store.migrated)
         self.vault = vault or Vault(paths.data_dir / "vault", protect=vault_cipher(paths.data_dir))
-        stored = {key: value for key in SETTINGS_SCHEMA if (value := self.store.setting(key)) is not None}
+        unset = object()                # a setting saved as null is one (Quiet hours off); only one never saved isn't
+        stored = {key: value for key in SETTINGS_SCHEMA if (value := self.store.setting(key, unset)) is not unset}
         self.prefs = Settings(stored, save=self.store.set_setting, home=paths.home)
         if "log_level" in stored:
             diagnostics.set_level(self.prefs.get("log_level"))
@@ -197,6 +215,7 @@ class Engine:
         self.notices, self._notice_ids = [], itertools.count(1)
         self.plans, self.login, self.holds = {}, None, set()
         self.active_identity = {name: None for name in self.providers}
+        self._left, self._undo = {}, None    # provider -> (the account last signed out of, when); the last switch's
         self.identity_known = {name: False for name in self.providers}
         self.background_verifiers = []
         self.closers = []                    # called once by stop(), e.g. a Codex sign-in helper
@@ -208,24 +227,15 @@ class Engine:
                                        lock_wait=self.timings.lock_wait, on_change=self.bump, held=self.login_held)
         self.runner = OperationRunner(on_change=self.bump, on_finish=self._finished, on_settle=self._settled,
                                       clock=clock)
-        self._recovery = ([], frozenset(), frozenset(), False)     # until the scan below
+        self._recovery = ([], frozenset(), frozenset(), False, ())     # until the scan below
         self.unreadable = []                 # (key, error) of each transaction record the last scan could not read
         self.cli = CLIAccounts(self, self.providers["claude_cli"])
         self.agy = AgyService(self, antigravity or Antigravity(paths, procs=self.procs))
         self.resets = Resets(self)           # limit resets: the count, Claude's resets read, plans and the use
-        self._restored = self._reconcile_restored()
-        if self.owns_login and not self.cli.adapter.readonly_reason:
-            self.cli.adopt_stashes()
-            self.cli.restore_enrollment()
-        if self.owns_login:
-            self.store.cap_pauses(RETRY_AFTER_CAP + RATE_LIMIT_MARGIN)
-            self.accounts.settle_renewals()
-            self.accounts.rescue_sign_ins()
-            try:
-                self.agy.recover_at_start()
-            except Exception as exc:     # Claude's and Codex's accounts must still start
-                diagnostics.log_exception("agy.recover_failed", exc)
-        self.recovery = self._scan_recovery()
+        # Linked Macs (link/service.py); standalone until linking is set up. Its recovery comes before every step of
+        # the start that settles, adopts, rescues, restores or senses an account (`_finish_start`, SPEC §6.11).
+        self.link = LinkService(self)
+        self._restored, self.started = None, False
         self.alert_engine = alerts.AlertEngine(started=clock())
         self.watch = LimitWatch(self)        # limit errors in Claude Code's transcripts (cli_watch)
         self.updates = updates.Updater(self, fetch=update_fetch)     # its own thread, never the tick (updates.py)
@@ -239,11 +249,51 @@ class Engine:
         self.woke_at = None                  # the engine's time when the Mac last woke from sleep (`_check_resume`)
         self._previous_state, self._alerts_rev, self._invalid_logged = None, None, False
         self.tray_handle = None              # the menu bar item while it shows (run.py, update_settings)
-        self.sense_active()
-        self._restore_login()
-        self._counts = self._count_accounts(self.store.accounts())
+        self._try_start()
         if start:
             self.start()
+
+    def _try_start(self):
+        """The link's recovery, then the engine's own steps. While the keychain can't be read the link answers False:
+        readings stay held, `STARTING_REFUSES` waits, and each tick asks again."""
+        if not self.started and self.link.recover():
+            self._finish_start()
+
+    def _finish_start(self):
+        """The steps of a start that settle, adopt, rescue, restore or sense an account (SPEC §6.11): after the link's
+        recovery has put the rows right (LinkService.recover), at once or at the tick that finds the keychain open."""
+        self._restored = self._reconcile_restored()
+        if self.owns_login and not self.cli.adapter.readonly_reason:
+            self.cli.adopt_stashes()
+            self.cli.restore_enrollment()
+        if self.owns_login:
+            self.store.cap_pauses(RETRY_AFTER_CAP + RATE_LIMIT_MARGIN)
+            self.accounts.settle_renewals()
+            self.accounts.rescue_sign_ins()
+            try:
+                self.agy.recover_at_start()
+            except Exception as exc:     # Claude's and Codex's accounts must still start
+                diagnostics.log_exception("agy.recover_failed", exc)
+        self.recovery = self._scan_recovery()
+        self.sense_active()
+        if self.link.told is not None and self.owns_login:
+            self._repair_codex()
+        self._restore_login()
+        self._counts = self._count_accounts(self.store.accounts())
+        self.started = True
+        self.bump()
+
+    def _repair_codex(self):
+        """After the link put a data folder right (Moves.restore): a Codex account that asks for a sign-in because the
+        one saved for it was older than its last change of hands (`old`, §6.11) is repaired at once when Codex is signed
+        in to it here, as Claude Code's is by `mirror()`. Only that account: no other login is saved by this."""
+        row = self.store.find("codex", self.active_identity.get("codex"))
+        if row is None or is_frozen(row) or self.vault.path(row["id"]).exists():
+            return
+        try:
+            self.accounts.capture("codex")
+        except DeckError as exc:
+            diagnostics.log("link.codex_repair_failed", lvl="warning", code=exc.code)
 
     def _default_sources(self):
         """The real status pages, only where the network is allowed at all."""
@@ -252,13 +302,14 @@ class Engine:
         return {"claude": StatuspageSummary(clock=self.clock), "codex": StatuspageStatus(clock=self.clock)}
 
     def start(self):
-        """Starts the `ad2-sched` thread (once)."""
+        """Starts the `ad2-sched` thread (once), and the link's own (`ad2-link`, when this Mac is linked)."""
         with self.lock:
             if self.thread is None and not self._stopped:
                 self.thread = threading.Thread(target=self._loop, name="ad2-sched", daemon=True)
                 self.thread.start()
                 self.watch.start()
                 self.updates.start()
+                self.link.start()
 
     # ---- what switch code and the server read ----
     @property
@@ -279,21 +330,36 @@ class Engine:
     def bump(self):
         with self.lock:
             self.rev += 1
-            self._cache = None
+            self._cache = {}
 
     def notice(self, message, level="info", sticky=True):
-        """Posts a notice; a sticky one stays until dismissed, another leaves after two minutes."""
+        """Posts a notice; a sticky one stays until dismissed, another leaves after two minutes. Returns its id."""
         with self.lock:
-            self.notices.append({"id": f"n_{next(self._notice_ids)}", "level": level if level in contract.LEVELS else "info",
+            name = f"n_{next(self._notice_ids)}"
+            self.notices.append({"id": name, "level": level if level in contract.LEVELS else "info",
                                  "message": str(message), "at": self.clock(), "sticky": bool(sticky)})
             del self.notices[:-MAX_NOTICES]
         self.bump()
+        return name
+
+    def drop_notice(self, name):
+        """Takes a notice away that no longer says what is."""
+        with self.lock:
+            self.notices = [one for one in self.notices if one["id"] != name]
+        self.bump()
 
     def submit(self, op):
-        """Runs an operation on `ad2-ops`; DeckError `busy` while another one runs."""
+        """Runs an operation on `ad2-ops`; DeckError `busy` while another one runs. An operation whose `quiet` is true
+        raises no alert of its own when it succeeds: whoever submitted it says so (R7, link/moves.py)."""
         result = {"op": self.runner.submit(op)}
         self.bump()
         return result
+
+    def updating(self):
+        """True while an update window that this service opened still runs its command: what must not start during an
+        update waits for its end (link/moves.py). False without the update service."""
+        updates = getattr(self, "updates", None)
+        return updates is not None and updates._updating()
 
     def hold_readings(self, reason):
         """No usage reads start, and `ready` stays false, until every hold is released."""
@@ -347,7 +413,7 @@ class Engine:
 
     @recovery.setter
     def recovery(self, keys):
-        apps, held, unknown = set(), set(), bool(self.unreadable)
+        apps, held, unknown, cuts, kept = set(), set(), bool(self.unreadable), [], []
         if unknown:                    # whose it is cannot be told: it holds every app's switches and every login
             apps.update(self.providers)
         for key in keys:
@@ -356,17 +422,35 @@ class Engine:
             except DeckError:          # likewise
                 apps.update(self.providers)
                 unknown = True
+                kept.append(key)
                 continue
-            apps.add(doc.get("provider") or "claude")         # Claude Desktop's records name no provider
-            if doc.get("provider") == "claude_cli":
+            if doc.get("link_move"):    # a move's transaction: the link settles it (Moves.recover, §6.11), not Recover
+                continue
+            kept.append(key)
+            app = doc.get("provider") or "claude"         # Claude Desktop's oldest records name no provider
+            apps.add(app)
+            left, opened = doc.get("outgoing_id"), doc.get("target_id")
+            if app == "claude_cli":
                 change = doc.get("oauth_change") or {}
-                for side in ("after", "before"):
-                    identity = (change.get(side) or {}).get("accountUuid")
-                    if isinstance(identity, str) and identity:
-                        held.add(identity)
-            elif doc.get("provider") == "codex":     # whatever its status: Recover still puts that login back
-                held.update(Codex.put_back(doc))
-        self._recovery = (list(keys), frozenset(apps), frozenset(held), unknown)     # one swap: readers see one scan
+                left, opened = (one if isinstance(one, str) and one else None for one in (
+                    (change.get(side) or {}).get("accountUuid") for side in ("before", "after")))
+                held.update({left, opened} - {None})
+            elif app == "codex":                     # whatever its status: Recover still puts that login back
+                back = Codex.put_back(doc)
+                held.update(back)
+                left = left or next(iter(back), None)
+            cuts.append((app, left, opened))
+        self._recovery = (kept, frozenset(apps), frozenset(held), unknown, tuple(cuts))     # one swap: readers see one scan
+
+    def _cut_short(self, rows):
+        """The state's `recovery`: how many switches were cut short, and of the one Recover speaks of first the app, the
+        account it left and the one it was to open. A record names an account by its row or by its identity, and not
+        always both: one Recover wrote itself says only what it left."""
+        keys, *_, cuts = self._recovery
+        app, *ends = min(cuts, key=lambda cut: (cut[0] != "claude_cli", cut[2] is None), default=(None, None, None))
+        left, opened = (next((row["label"] for row in rows if row["provider"] == app and end in (row["id"], row["identity"])),
+                             None) for end in ends)
+        return {"pending": bool(keys), "count": len(keys), "provider": app, "from": left, "to": opened}
 
     def recovering(self, provider):
         """True while an interrupted transaction of `provider`'s, or one that cannot be read, is not settled."""
@@ -420,6 +504,8 @@ class Engine:
                     self.identity_known[name] = False
                     continue
                 changed |= (identity, True) != (self.active_identity[name], self.identity_known[name])
+                if self.active_identity[name] not in (None, identity):
+                    self._left[name] = self.active_identity[name], now
                 self.active_identity[name], self.identity_known[name] = identity, True
                 if name == "claude_cli":
                     continue
@@ -497,14 +583,15 @@ class Engine:
 
     def targets(self, now=None, rows=None):
         """One scheduler Target per readable saved account and per unsaved signed-in account. Another
-        computer's account and a Desktop profile still waiting for conversion are never read."""
+        computer's account and a Desktop profile still waiting for conversion are never read, nor is an account this
+        Mac is giving to another one: a read could renew the sign-in on its way (LinkService.giving)."""
         now = self.clock() if now is None else now
         rows = self.store.accounts() if rows is None else rows
-        read_only = self.read_only
+        read_only, giving = self.read_only, self.link.giving()
         levels = {name: self.status(name, now)["level"] for name in self.providers}
         targets = []
         for row in rows:
-            if is_frozen(row) or not move_import.readable(row):
+            if is_frozen(row) or not move_import.readable(row) or (row["provider"], row["identity"]) in giving:
                 continue
             hot, exhausted, resets = self._pressure(row["last_good_usage"], now)
             if row["provider"] == "claude_cli":
@@ -608,14 +695,19 @@ class Engine:
         self._tick_assertions = []
         phase = self._phase
         phase("resume", self._check_resume, now)
+        phase("start", self._try_start)                 # the keychain was locked at the start (§6.11)
+        started = self.started
         phase("observe", self._observe, fresh=True)
-        phase("recover", switch_cli.auto_recover, self)
+        if started:
+            phase("recover", switch_cli.auto_recover, self)
         # A job waiting for sessions touches no terminal login, so the terminals stay in view (and a sign-in lands).
-        if not self.runner.busy or self.runner.yields():
+        if started and (not self.runner.busy or self.runner.yields()):
             phase("sense", self.sense_active, only="claude_cli" if self.runner.busy else None)
             # A stuck enrollment must not stop every account's reads.
             phase("enrollment", self.cli.poll_enrollment, event="cli.enrollment_failed")
             phase("agy_enrollment", self.agy.poll_enrollment, event="agy.enrollment_failed")
+        if started:
+            phase("link", lambda: self.link.tick(now, self._observe()))  # its sessions and who is signed in are known now
         phase("status", self._poll_status, now)
         phase("watch", self.watch.tick)      # before `schedule`: the read a limit error asks for starts in this tick
         phase("schedule", self._schedule, now)
@@ -625,10 +717,12 @@ class Engine:
         phase("verifiers", self._tick_verifiers, now)
         # Before auto-switch: with every terminal account out, a limit reset comes first (the setting `auto_reset`),
         # and auto-switch then waits for the reading that shows the room.
-        phase("autoreset", reset_auto.tick, self)
-        phase("autoswitch", cli_auto.tick, self)
+        if started:
+            phase("autoreset", reset_auto.tick, self)
+            phase("autoswitch", cli_auto.tick, self)
         phase("tidy", self._tidy, now)
-        phase("convert", self._convert_deferred, now)
+        if started:
+            phase("convert", self._convert_deferred, now)
         if now - self._last_heartbeat >= HEARTBEAT:
             self._last_heartbeat = now
             self.bump()
@@ -735,6 +829,7 @@ class Engine:
         # sleep, and usage went on under it). The burn-rate forecast forgets the readings from before (cli_auto).
         if (wall - self._wall) - (mono - self._mono) > WATCHDOG_GAP:
             self.woke_at = now
+            self.link.woke()                 # the old connection may be dead: the link opens a new one (§4.10)
         self._wall, self._mono = wall, mono
         if jumped:
             self._read_baseline = self.real_monotonic()
@@ -783,23 +878,27 @@ class Engine:
             latches = self.prefs.get("alert_latches")
             was_down = "down" in ((latches or {}).get("report") or {})
             # When each terminal login ends (CLIAccounts keeps it on the row): announced ahead and once over.
+            # With linked Macs the Main Mac also speaks for what a Linked Mac has (`lent`), and that Mac doesn't (`elsewhere`).
+            lent, elsewhere = alerts.link_parts(self)
             logins = {row["id"]: login_ends(row["flags"]) for row in self.store.accounts()
-                      if row["provider"] == "claude_cli" and not is_frozen(row)}
+                      if row["provider"] == "claude_cli" and (not is_frozen(row) or row["id"] in lent)}
             new, latches = self.alert_engine.evaluate(
                 self._previous_state, state, latches, now, low_left=self.prefs.get("alert_low_left"),
                 reset_minutes=self.prefs.get("notify_reset_minutes"), logins=logins,
                 # Whether auto-switch is on or not: nothing could take over from the active terminal account.
                 stranded=cli_auto.decision(self, {**state["settings"], "cli_autoswitch": True})["exhausted"],
-                report=report_status(self.store.setting("usage_shapes"), now))
+                report=report_status(self.store.setting("usage_shapes"), now), lent=lent, elsewhere=elsewhere)
             self.prefs.set_internal("alert_latches", latches)
             if was_down and "down" not in latches["report"]:       # readings returned: the alert is over
                 for alert in self.store.alerts():
-                    if alert["window"] == alerts.USAGE_REPORT_WINDOW and alert["level"] == "critical":
+                    if alert["window"] == alerts.USAGE_REPORT_WINDOW:
                         self.store.update_alert(alert["id"], dismissed=True)
                 self.store.event("usage", "AccountDeck can read Claude's limits again")
                 self.bump()
             self._previous_state, self._alerts_rev = state, state["rev"]
-            if self.prefs.get("alerts_enabled") and new:
+            if not self.prefs.get("alerts_enabled"):    # a Linked Mac can turn them off too: what it did is still told
+                new = [item for item in new if alerts.about_another_mac(item)]
+            if new:
                 for item in new:
                     # Stamped now, not at the tick's start: a notification merges what waits under the newest
                     # alert's text, and auto-switch's own alert of this tick says less than these.
@@ -905,23 +1004,31 @@ class Engine:
         return counts
 
     # ---- the snapshot ----
-    def snapshot(self, rev=None):
-        """The state, or None when `rev` is the current revision."""
+    def snapshot(self, rev=None, *, main=False):
+        """The state, or None when `rev` is the current revision. With `main`, on a Linked Mac, the Main Mac's view (SPEC
+        §5.2), which is made from that one's deck and this Mac's own state; both states have this Mac's revisions."""
         with self.lock:
             if rev is not None and rev == self.rev:
                 return None
-            if self._cache is not None:
-                return copy.deepcopy(self._cache)
-        with self._build_lock:
-            with self.lock:
-                if self._cache is not None:
-                    return copy.deepcopy(self._cache)
-                built_rev = self.rev
-            state = self._build(built_rev)
-            with self.lock:
-                if self.rev == built_rev:
-                    self._cache = state
-            return copy.deepcopy(state)
+            if main in self._cache:
+                return copy.deepcopy(self._cache[main])
+        for last in (False, False, True):
+            own = self.snapshot() if main else None       # before the lock below: it may have to be built, too
+            with self._build_lock:
+                with self.lock:
+                    if main in self._cache:
+                        return copy.deepcopy(self._cache[main])
+                    built_rev = self.rev
+                if main:
+                    state, built_rev = self.link.main_view(own), own["rev"]
+                else:
+                    state = self._build(built_rev)
+                if not self._holds_together(state, last):
+                    continue
+                with self.lock:
+                    if self.rev == built_rev:
+                        self._cache[main] = state
+                return copy.deepcopy(state)
 
     def _build(self, rev):
         now = self.clock()
@@ -930,17 +1037,21 @@ class Engine:
         # One look at the accounts and at who is signed in for the whole state: a switch or a Remove that ends on
         # `ad2-ops` meanwhile would otherwise give it two accounts in use, or none, or an auto-switch order that
         # misses an account. The next state shows the change.
-        rows, identities = self.store.accounts(), dict(self.active_identity)
+        rows, identities = self.link.rows(self.store.accounts()), dict(self.active_identity)
         self._counts = self._count_accounts(rows)
         status = {name: self.status(name, now) for name in self.providers}
         refills = {}
         for refill in self.store.refills(now - REFILL_KEEP):
             refills.setdefault(refill["account"], {})[refill["window"]] = {
                 "at": refill["reset_at"], "confirmed": refill["confirmed_at"], "from": refill["previous_used"]}
-        accounts = [self._raw_account(row, now, status, refills.get(row["id"], {}), identities) for row in rows]
+        marks = self.link.brought()          # accounts another Mac brought (§0A A18 point 1)
+        accounts = [self._raw_account(row, now, status, refills.get(row["id"], {}), identities, marks.get(row["id"]))
+                    for row in rows]
         accounts += self._unsaved_rows(now, status)
         runner = self.runner.snapshot()
-        pending = runner["pending"]
+        pending, report = runner["pending"], runner["report"]
+        if report is not None:
+            report = {**report, "undo": self._way_back(report, rows, accounts)}
         with self.lock:
             notices = [dict(n) for n in self.notices if n["sticky"] or now - n["at"] <= NOTICE_TTL]
             login = self._public_login()
@@ -961,13 +1072,14 @@ class Engine:
         providers["claude_cli"]["auto_reset"] = reset_auto.state(self)
         providers["claude_cli"]["runway"] = self._runway
         providers["claude_cli"]["watch"] = self.watch.state(now)
-        providers["claude_cli"]["signin_due"] = alerts.signin_due(accounts, now)
+        providers["claude_cli"]["signin_due"] = alerts.signin_due(accounts, now, alerts.link_parts(self)[0])
         providers["antigravity"] = self._agy_block(machine, pending, now)
         raw = {"app": "accountdeck2", "version": __version__, "rev": rev, "mode": self.mode, "safe_mode": safe_mode(),
                "ready": not holds and self._ready(rows, now), "read_only": self.read_only, "settings": settings,
-               "providers": providers, "accounts": accounts, "pending": pending, "report": runner["report"],
-               "login": login, "recovery": {"pending": bool(self.recovery), "count": len(self.recovery)},
-               "notices": notices, "alerts": self.store.alerts(), "banners": self._banners(status, machine, rows),
+               "providers": providers, "accounts": accounts, "pending": pending, "report": report,
+               "login": login, "recovery": self._cut_short(rows), "notices": notices, "alerts": [
+                   {**alert, "provider": None if alert["account"] else alerts.provider_of(alert)}
+                   for alert in self.store.alerts()], "banners": self._banners(status, machine, rows),
                "setup": slow["setup"], "sessions": slow["sessions"], "cwd": settings["cwd"],
                "events": self.store.events(), "last_manifest": self.store.setting("last_manifest"),
                "platform": contract.platform_block(self._notification_state())}
@@ -975,17 +1087,33 @@ class Engine:
         raw["service"] = self.service_state()
         raw["health"], raw["build"] = self._doctor_report, BUILD
         raw["update"] = self.updates.view()
-        state, picks = intel.enrich_state(raw, now=now, settings=settings,
+        deck = copy.deepcopy(raw) if self.link.role == "main" else None
+        raw["link"] = self.link.state(now)
+        raw["banners"] += self.link.banners(now)
+        state, picks = intel.enrich_state(self.link.with_deck(raw, now), now=now, settings=settings,
                                           recommender_state=self.prefs.get("recommender_state"))
         self.prefs.set_internal("recommender_state", picks)
-        errors = contract.validate_state(state)
-        if errors:
-            if safe_mode() or self.mode == "demo":
-                raise AssertionError("Invalid engine snapshot: " + "; ".join(errors[:8]))
-            if not self._invalid_logged:
-                self._invalid_logged = True
-                diagnostics.log("state.invalid", lvl="error", count=len(errors), first=errors[0][:200])
+        self.link.decorate(state["accounts"], now)      # after enrich, which keeps only the account keys it knows
+        providers["claude_cli"]["pool"] = contract.terminal_pool(state["accounts"], now)
+        state["needs"] = needs.build(state, now=now)    # last: it reads all of the above
+        self.link.count_needs(state, now)
+        self.raw = deck and {**deck, "now": now, "needs": copy.deepcopy(state["needs"])}   # its times count from `now`
         return state
+
+    def _holds_together(self, state, last):
+        """Whether `state` is as the contract says. It comes from several looks at the accounts (the link has its own),
+        and a switch or a move that ends between two of them makes it contradict itself: False, and it is put together
+        again, with the change in it. What is wrong in the `last` one too is a fault: it stops the demo and safe mode,
+        and otherwise is logged once and shown as it is. From then on nothing is put together twice."""
+        errors = contract.validate_state(state)
+        if errors and not last and not self._invalid_logged:
+            return False
+        if errors and (safe_mode() or self.mode == "demo"):
+            raise AssertionError("Invalid engine snapshot: " + "; ".join(errors[:8]))
+        if errors and not self._invalid_logged:
+            self._invalid_logged = True
+            diagnostics.log("state.invalid", lvl="error", count=len(errors), first=errors[0][:200])
+        return True
 
     def _notification_state(self):
         """macOS notification permission as the running menu bar item reports it, else "unavailable"."""
@@ -1046,7 +1174,7 @@ class Engine:
                 "paused": bool(self.prefs.get("refresh_paused")) or self.scheduler.provider_pause.get("antigravity", False),
                 **block}
 
-    def _raw_account(self, row, now, status, refills, identities):
+    def _raw_account(self, row, now, status, refills, identities, brought=None):
         name, key, flags = row["provider"], row["id"], row["flags"]
         active = row["identity"] == identities.get(name)
         error = None
@@ -1061,9 +1189,12 @@ class Engine:
                 **({"excluded": flags.get("excluded", False),
                     "health": "ok" if row["error"] == LIVE_LOST else flags.get("health", "ok"),
                     "live_expired": flags.get("live_expired", False),
-                    "login_ends_at": None if is_frozen(row) else login_ends(flags)} if name == "claude_cli" else {}),
+                    "login_ends_at": self.link.login_ends(row) if is_frozen(row) else login_ends(flags)}
+                   if name == "claude_cli" else {}),
                 "saved": True, "active": active,
-                "switchable": bool(flags.get("restorable", True)) and not is_frozen(row),
+                # One another Mac brought waits for the owner before anything switches to it (§0A A18 point 1).
+                "switchable": bool(flags.get("restorable", True)) and not is_frozen(row)
+                and (brought is None or brought["accepted"]), "brought": brought,
                 "imported_from": row["imported_from"], "owner": row["owner"], "usage": row["last_good_usage"],
                 "credential": {"state": "live" if active and row["credential_state"] not in DEAD_CREDENTIALS
                                else row["credential_state"],
@@ -1135,11 +1266,22 @@ class Engine:
     def settings(self):
         return self.prefs.public()
 
-    def update_settings(self, patch):
+    def update_settings(self, patch, *, mac=None):
         """Saves `patch` and applies its desktop side: `start_on_login` is the per-user LaunchAgent
         (autostart → platform/autostart_mac.py) and `tray` shows or hides the menu bar item
-        (platform/statusbar_mac.py). Safe mode stores the values and touches nothing."""
+        (platform/statusbar_mac.py). Safe mode stores the values and touches nothing.
+
+        On a Linked Mac every setting but config.LOCAL_SETTINGS is the Main Mac's, whichever Mac the page looks at
+        (`mac`): it changes there first, and nothing of the patch does while that one can't be reached (SPEC §5.3).
+        Answers {}, or {"queued", "request"} while the Main Mac is still at it."""
         validate_settings(patch)
+        self.link.of_main(mac)               # refuses another Linked Mac
+        answer, shared = {}, {key: value for key, value in patch.items() if key not in LOCAL_SETTINGS}
+        if shared and self.link.role == "linked":
+            answer = self.link.remote("settings", {"patch": shared})
+            if not answer.get("queued"):
+                self.take_shared(shared)
+            patch = {key: value for key, value in patch.items() if key in LOCAL_SETTINGS}
         if "start_on_login" in patch and not safe_mode():
             from . import autostart
             autostart.set_enabled(patch["start_on_login"])
@@ -1161,6 +1303,20 @@ class Engine:
             for key in keys:
                 self.scheduler.request(key, now)
         self.bump()
+        return answer
+
+    def take_shared(self, values):
+        """Keeps the settings that all linked Macs share as the Main Mac has them (SPEC §5.2): only the ones this build
+        knows, with values it knows, and without a word in the history."""
+        changed = False
+        for key, value in values.items():
+            if key not in LOCAL_SETTINGS and key in SETTINGS_SCHEMA and not SETTINGS_SCHEMA[key].internal:
+                try:
+                    changed |= bool(self.prefs.update({key: value}))
+                except DeckError:                # another version's value
+                    continue
+        if changed:
+            self.bump()
 
     def _show_menu_bar(self, wanted):
         handle = self.tray_handle
@@ -1185,10 +1341,23 @@ class Engine:
     def action(self, name, body):
         if name not in contract.ACTIONS or not isinstance(body, dict):
             raise DeckError("That action is not available.", "invalid")
+        where = self.link.route(name, body)
+        if not self.started and where == "local" and name in STARTING_REFUSES:
+            raise DeckError(words.KEYCHAIN_WAIT, "busy")
+        if where == "remote":
+            return self.link.remote(name, {key: value for key, value in body.items() if key not in ("action", "mac")},
+                                    query=name in protocol.QUERIES)
+        if where == "link":
+            result = self.link.action(name, body)
+            self.bump()
+            return result or {}
         if name in ("switch-plan", "switch", "cli-exclude", "refresh", "use-reset") and isinstance(body.get("id"), str):
             row = self.store.account(body["id"])
-            if is_frozen(row):
+            if is_frozen(row) and not (name == "use-reset" and self.link.role == "main"):      # resets.py says who has it
                 raise FrozenAccountError(row)   # every provider's switch and read path, before any planner runs
+            if name in ("switch-plan", "switch") and row is not None and row["identity"] in self.link.waiting(
+                    row["provider"]):
+                raise DeckError(words.accept_first(row["label"], self.link.name()), "unsupported")
         if move_import.check_action(self, name, body):      # accounts still on the PC, Desktop waiting to convert
             self.bump()
             return {}
@@ -1237,6 +1406,9 @@ class Engine:
             return None
         target = next((t for t in targets if t.id == key), None) if isinstance(key, str) else None
         if target is None:
+            row = self.store.account(key) if isinstance(key, str) else None
+            if row is not None and (row["provider"], row["identity"]) in self.link.giving():
+                raise DeckError(ON_THE_MOVE, "busy")
             raise DeckError("That account no longer exists.", "not_found")
         if target.paused_until and target.paused_until > now:
             raise DeckError("Usage checks are paused for this account.", "rate_limited", target.paused_until - now)
@@ -1270,10 +1442,14 @@ class Engine:
         if key in contract.UNSAVED_IDS.values():
             raise DeckError("This account isn't saved yet, so there is nothing to remove.", "invalid")
         if self.agy.owns(key):
+            self._confirmed_remove({"id": key, "provider": "antigravity"}, body)
             return self.agy.remove(key)
         account = self.store.account(key)
         if account is None:
             raise DeckError("That account no longer exists.", "not_found")
+        self._confirmed_remove(account, body)
+        if (blocked := self._lent(account)) is not None:
+            raise DeckError(blocked["message"], blocked["code"])
 
         def remove():
             self.resets.check_remove(account)
@@ -1292,7 +1468,7 @@ class Engine:
                         # still name. That one is shown as in use, and the login saved here may go back in
                         # (switch_cli.repair). Signed out of every account known here: none is in use.
                         if account["identity"] in (self.cli.adapter.active_identity(), self.active_identity.get("claude_cli")):
-                            raise DeckError("The account in use by your terminals cannot be removed.", "invalid")
+                            raise DeckError(REMOVE_IN_USE, "invalid")
                         self.accounts.remove(key)
                 self.scheduler.forget(key)
                 self.resets.forget(key)
@@ -1304,6 +1480,75 @@ class Engine:
                               label=account["label"], message="Removing the account…",
                               step=("remove", "Removing the account"))
         return self.submit(op)
+
+    def _confirmed_remove(self, account, body):
+        """A removal asked for from a Linked Mac (`via`) needs the plan its owner saw there (SPEC §5.3)."""
+        if "via" not in body:
+            return
+        if body.get("plan_id") is None:
+            raise DeckError(switching.CONFIRM_MESSAGE, "confirm_required", plan=self._do_remove_plan(body)["plan"])
+        with self.lock:
+            entry = self.plans.pop(body["plan_id"], None) if isinstance(body["plan_id"], str) else None
+        if not isinstance(entry, dict) or self.clock() >= entry["expires"] or (
+                entry["purpose"], entry["account"], entry["provider"]) != ("remove", account["id"], account["provider"]):
+            raise DeckError(switching.STALE_PLAN_MESSAGE, "stale_plan")
+
+    def _lent(self, account):
+        """Why this account can't be removed here now, as a plan's blocker. On the Main Mac: another Mac has its sign-in,
+        or it is on its way. On a Linked Mac: it is on the Main Mac's list, because this Mac has it from there or is
+        sending it there, and only the Main Mac removes it (SPEC §5.3, §0A A5; the code review's F4: a return under way
+        would lose the only copy). None otherwise, also for one that nobody has any more."""
+        link = self.link
+        if link.role == "linked":
+            label = link.deck_account({"id": account["id"]}, held=True)
+            return None if label is None else {"code": "unsupported", "message": words.change_there(
+                link.main_name() or "the Main Mac", label)}
+        if link.role != "main" or account["provider"] not in protocol.LINK_PROVIDERS:
+            return None
+        known = link.store.account(account["provider"], account["identity"])
+        if known is None or known["holder"] is None or (
+                known["holder"] == link.store.meta("mac") and not link.store.open_move(account["provider"], account["identity"])):
+            return None
+        return {"code": "busy", "message": words.ask_back_first(account["label"])}
+
+    def _do_remove_plan(self, body):
+        """What removing an account does, and what speaks against it now (SPEC §5.3). Nothing is removed."""
+        key = self._account_id(body)
+        self._own_the_login()
+        if key in contract.UNSAVED_IDS.values():
+            raise DeckError("This account isn't saved yet, so there is nothing to remove.", "invalid")
+        agy = self.agy.owns(key)
+        account = self.store.agy_account(key) if agy else self.store.account(key)
+        if account is None:
+            raise DeckError("That account no longer exists.", "not_found")
+        app, effects, blockers = "antigravity" if agy else account["provider"], [REMOVED], []
+        if agy:
+            in_use = any(a["id"] == key and a["active"] for a in self.agy.state(self.clock())["accounts"])
+        else:
+            in_use = account["identity"] == self.active_identity.get(app)
+            blockers += filter(None, [self._lent(account)])
+            try:
+                self.resets.check_remove(account)
+            except DeckError as exc:
+                blockers.append({"code": exc.code, "message": str(exc)})
+        if in_use and app == "claude_cli" and not is_frozen(account):
+            blockers.append({"code": "invalid", "message": REMOVE_IN_USE})
+        elif in_use:
+            effects.append(f"{'agy' if agy else intel.PROVIDER_NAMES[app]} stays signed in to it.")
+        now = self.clock()
+        plan = {"plan_id": "rm_" + secrets.token_hex(16), "expires": now + protocol.PLAN_TTL, "provider": app,
+                "account": {"id": key, "label": account["label"], "email": account["email"] or None, "plan": account["plan"] or None},
+                "effects": effects, "blockers": blockers}
+        with self.lock:
+            self.plans[plan["plan_id"]] = {"purpose": "remove", "account": key, "provider": app, "expires": plan["expires"]}
+        return {"plan": plan}
+
+    def _do_hide_stopped(self, body):
+        """The owner puts away the line about sessions a limit stopped: it stays away as long as they stand still."""
+        sessions = body.get("sessions")
+        if not isinstance(sessions, list) or not sessions or not all(isinstance(one, str) for one in sessions):
+            raise DeckError("Choose which sessions to hide.", "invalid")
+        self.watch.hide(sessions)
 
     def _do_cancel(self, body):
         self.runner.cancel(body.get("op"))
@@ -1349,7 +1594,7 @@ class Engine:
         if handle is not None and handle.running:
             handle.test_notification()
             return {}
-        raise DeckError("Notifications need the menu bar item. Turn it on in Settings.", "unsupported")
+        raise DeckError("Notifications need the menu bar item. Turn it on in Settings › General.", "unsupported")
 
     # The update check (accountdeck/updates.py has the shapes and the rules).
     def _do_check_update(self, body):
@@ -1402,6 +1647,17 @@ class Engine:
         sees it finished also sees the account it signed in."""
         if not getattr(op, "metadata_only", False):
             self.sense_active()
+        left, at = self._left.get(op.provider, (None, 0.0))
+        self._undo = (op.id, left) if op.kind == "switch" and at >= op.started else None
+
+    def _way_back(self, report, rows, accounts):
+        """`report.undo`: after a switch of Claude Desktop or Codex the account it left, while that can be switched to."""
+        op, identity = self._undo or (None, None)
+        if op != report["op"] or report["outcome"] != "success" or report["provider"] not in ("claude", "codex"):
+            return None
+        key = next((row["id"] for row in rows if (row["provider"], row["identity"]) == (report["provider"], identity)), None)
+        back = any(a["id"] == key and a["switchable"] and not a["active"] for a in accounts)
+        return {"provider": report["provider"], "account": key} if back else None
 
     def _finished(self, op, report):
         """Runs on `ad2-ops` after any operation ended (`report` is None for a `needs_reconfirm`)."""
@@ -1441,27 +1697,38 @@ class Engine:
             interrupted = op.provider == "claude_cli" and report["outcome"] == "failed" and self.recovering("claude_cli")
             told = (self.watch.switched(op, now) if op.provider == "claude_cli" and report["outcome"] == "success"
                     and auto_kind != "repair" else "")       # a repair stays on the account: its limit episode goes on
-            if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed:
-                alert = alerts.switch_result(op.label or "your account", op.provider, verified, now)
-                if auto_kind == "repair" and report["outcome"] == "failed":
-                    alert.update(title=f"Couldn't give your terminals {op.label}'s newest login")
+            # A quiet switch that worked is told by whoever asked for it (R7: `took_one`, `moved_here`), not twice.
+            quiet = getattr(op, "quiet", False) and report["outcome"] == "success"
+            if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed and not quiet:
+                waits = bool(environment) and auto_kind not in ("manual", "repair") and not (interrupted or settled)
+                reason = None
                 if op.provider == "claude_cli" and getattr(op, "reason", "") and verified == "verified":
-                    alert.update(title="Terminal login updated" if auto_kind == "repair" else "Switched terminals",
-                                 message=op.reason + told)
+                    reason = op.reason + told
                 elif interrupted:
-                    alert.update(message=self.recovery_words()[1])
+                    reason = self.recovery_words()[1]
                 elif settled and report["error"]:
-                    alert.update(message=f"{report['error']['message'].rstrip('.')}. {settled}")
-                elif environment and auto_kind not in ("manual", "repair"):
-                    alert.update(title="Terminal auto-switch can't switch right now", message=environment, level="warning")
+                    reason = f"{report['error']['message'].rstrip('.')}. {settled}"
                 elif report["verified"] is None and report["error"]:
                     # It failed before any sign-in was checked (a stale confirmation, say): its own reason, not
                     # "opened a different account".
-                    alert.update(message=report["error"]["message"])
+                    reason = report["error"]["message"]
+                now_on = None if self.recovering(op.provider) else self.store.find(
+                    op.provider, self.active_identity.get(op.provider))
+                alert = alerts.switch_result(op.label or "your account", op.provider, verified, now, reason=reason,
+                                             before=now_on["label"] if now_on else None)
+                if waits and verified != "verified":
+                    alert.update(title="Terminal auto-switch can't switch right now", message=environment, level="warning")
+                elif auto_kind == "repair":
+                    alert["title"] = (f"Couldn't give your terminals {op.label}'s newest login"
+                                      if report["outcome"] == "failed" else "Terminal login updated")
                 self.store.add_alert(alert)
 
     # ---- what the server asks for ----
-    def history(self, account, since=None, limit=700):
+    def history(self, account, since=None, limit=700, *, mac=None):
+        """An account's readings. On a Linked Mac the Main Mac has those of its own accounts, also of the ones this Mac
+        only shows."""
+        if self.link.of_main(mac) or self.link.deck_account({"id": account}) is not None:
+            return self.link.remote("history", {"id": account, "since": since, "limit": limit}, query=True)
         if account in contract.UNSAVED_IDS.values() or self.agy.owns(account):     # Antigravity keeps no history
             return {"account": account, "readings": [], "snapshots": []}
         if not self.store.account(account):
@@ -1517,7 +1784,8 @@ class Engine:
                 self.store.set_setting(RESTORED, None if note["checked"] else note)   # unchecked: the next start goes on
             restart = self.watchdog.take_pending() if self.watchdog is not None else None
             if restart is not None:
-                told.append(alerts.restarted_itself(restart.get("reason"), now, interrupted=restart.get("op")))
+                told.append(alerts.restarted_itself(restart.get("reason"), now, interrupted=restart.get("op"),
+                                                    stalled=restart.get("stalled_s")))
             if moved is not None:
                 alert = alerts.port_moved(*moved, now)
                 if not any(old["title"] == alert["title"] and now - old["at"] < 86400 for old in self.store.alerts()):
@@ -1540,16 +1808,18 @@ class Engine:
         note = self.store.setting(RESTORED)
         if not isinstance(note, dict):
             return None
-        back, lost, checked = int(note.get("back") or 0), 0, True
+        if note.get("believed") is False:      # the link's stamp says the folder was put back by hand (§6.11, N62)
+            diagnostics.log("db.restore_not_believed", lvl="warning", why=note.get("why"), backup_at=note.get("backup_at"))
+            self.store.set_setting(RESTORED, None)
+            return None
+        back, lost, checked = int(note.get("back") or 0), 0, note.get("readopted", True) is not False
         try:
-            known = {row["id"] for row in self.store.accounts()}
-            for key in sorted(self.vault.account_keys() - known):
-                back += self._readopt(key)
-            for row in self.store.accounts():
-                if not is_frozen(row):
-                    lost += self._follow_record(row)
-            agy_back, agy_lost = self.agy.reconcile_restored()      # Antigravity's own table and records
-            back, lost = back + agy_back, lost + agy_lost
+            if checked:                         # the rows came back first (`readopt_restored`), or the next start tries
+                for row in self.store.accounts():
+                    if not is_frozen(row):
+                        lost += self._follow_record(row)
+                agy_back, agy_lost = self.agy.reconcile_restored()      # Antigravity's own table and records
+                back, lost = back + agy_back, lost + agy_lost
         except (DeckError, OSError) as exc:
             diagnostics.log_exception("db.restore_unchecked", exc)
             checked = False
@@ -1559,8 +1829,38 @@ class Engine:
                         lost=lost, checked=checked)
         return note
 
+    def readopt_restored(self, *, believed=True):
+        """The first half of `_reconcile_restored`, which LinkService.recover runs before it asks the keychain (SPEC
+        §6.11): a row for each saved sign-in whose row a restore of AccountDeck's own database lost, so that the ledger
+        item finds it. `believed`: the note is taken for what it says only when the link's stamp agrees (§0A A19, A23);
+        otherwise the data folder counts as one put back by hand, and the link's restore puts it right. The ids of the
+        rows it gave back; KeychainError when the vault can't be read now, and then the link waits (each tick asks
+        again). Anything else that stops it is logged, and as in 2.3 the next start tries again."""
+        note = self.store.setting(RESTORED)
+        if not isinstance(note, dict) or note.get("readopted"):
+            return set()
+        back, done = set(), True
+        try:
+            if believed:
+                known = {row["id"] for row in self.store.accounts()}
+                for key in sorted(self.vault.account_keys() - known):
+                    if self._readopt(key):
+                        back.add(key)
+        except KeychainError:
+            done = False
+            raise
+        except (DeckError, OSError) as exc:
+            diagnostics.log_exception("db.restore_unchecked", exc)
+            done = False
+        finally:                                # what came back is counted, also when it stopped half-way
+            self.store.set_setting(RESTORED, {**note, "back": int(note.get("back") or 0) + len(back), "readopted": done,
+                                              "believed": bool(believed)})
+        return back
+
     def _readopt(self, key):
-        """A row for the account record `key`, which has none: 1 when it got one. Read offline, without a provider."""
+        """A row for the account record `key`, which has none: 1 when it got one. Read offline, without a provider.
+        The very sign-in that a move is bringing here gets its row frozen ("moved"): R5 was cut short after it had
+        written the record, and the offer that comes again has to find a frozen row (§6.11, §0A A14)."""
         try:
             record = self.vault.get(key)
         except KeychainError:
@@ -1572,6 +1872,9 @@ class Engine:
         if account is None:
             diagnostics.log("db.record_unknown", lvl="warning", acct=diagnostics.account_ref(key))
             return 0
+        from .link import restore               # here, not at the top, as moves.py and copied.py import it
+        if restore.given_away(self.link, key, account, record):     # §0A A33 point 3: no row; the record stays
+            return 0
         other = self.store.find(account[0], account[1])
         if other is not None:
             if is_frozen(other) or self.vault.path(other["id"]).exists():
@@ -1579,6 +1882,8 @@ class Engine:
                 return 0
             self.store.remove(other["id"])      # removed and added again since the backup: this record is the account
         self.store.adopt_account(key, *account)
+        if self.link.moves.arriving(account[0], record):
+            self.store.update(key, owner="moved")
         return 1
 
     def _follow_record(self, row):
@@ -1629,6 +1934,10 @@ class Engine:
         self._wake.set()
         self.watch.stop()
         self.updates.stop()
+        try:
+            self.link.stop()
+        except Exception as exc:     # what the link can't end must not keep the rest from ending
+            diagnostics.log_exception("link.stop_failed", exc)
         if self.tray_handle is not None:
             try:
                 self.tray_handle.stop()

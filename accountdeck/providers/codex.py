@@ -56,6 +56,9 @@ from .errors import RATE_LIMIT_MARGIN, ProviderError
 
 HOUR, DAY = 3600, 86400
 REFRESH_WINDOW = 48 * HOUR
+# No sign-in's access token lasts longer: one that says so was made up. Its end isn't believed (SPEC §0A A18 point 3).
+LONGEST_ACCESS = 90 * DAY
+REFUSED_LOOK = ("unauthorized", "needs_attention")     # what a read answers for a login that the provider refuses
 STALE_REFRESH = 5 * DAY
 MIN_ATTEMPT_GAP = 6 * HOUR
 BACKOFF_BASE, BACKOFF_CAP = 300, 6 * HOUR
@@ -117,13 +120,17 @@ def backoff(failures, rng=random.random):
     return min(BACKOFF_CAP, BACKOFF_BASE * 2 ** max(0, int(failures))) * (0.9 + 0.2 * rng())
 
 
-def refresh_due(ts, *, owner, last_attempt, now, failures=0, rng=random.random):
+def refresh_due(ts, *, owner, last_attempt, now, failures=0, rng=random.random, refused=False):
     """Whether AccountDeck 2 should renew a saved Codex sign-in now (A8): only accounts it owns,
     only when the access token has ≤ 48 h left (or cannot be read and the last refresh is ≥ 5 days
-    old), and never sooner than max(6 h, backoff) after the previous attempt."""
+    old), and never sooner than max(6 h, backoff) after the previous attempt. `refused`: a read was just
+    refused although the access token says it has more than an hour left. Then its end date doesn't count:
+    only a renewal tells a made-up login from one that works (SPEC §0A A18 point 3)."""
     if owner != "v2":
         return False
-    if ts.readable:
+    if refused and ts.readable and ts.remaining > HOUR:
+        needed = True
+    elif ts.readable:
         needed = ts.remaining <= REFRESH_WINDOW
     else:
         needed = ts.last_refresh is not None and now - ts.last_refresh >= STALE_REFRESH
@@ -140,10 +147,15 @@ def identity_key(profile):
         return None
 
 
-def freshness(profile):
+def freshness(profile, now=None):
     """Comparable freshness of a saved auth.json for Vault.put_guarded: the access-token expiry. A login with
-    no refresh token has none: it can never be renewed, so it never replaces one that can."""
-    return token_state(profile, 0).exp if fingerprint(profile) else None
+    no refresh token has none: it can never be renewed, so it never replaces one that can. Nor has one whose
+    access token says it ends more than LONGEST_ACCESS from now: that end is made up, so it replaces nothing,
+    and any other replaces it (SPEC §0A A18 point 3)."""
+    exp = token_state(profile, 0).exp if fingerprint(profile) else None
+    if exp is not None and exp - (time.time() if now is None else now) > LONGEST_ACCESS:
+        return None
+    return exp
 
 
 def fingerprint(profile):
@@ -429,17 +441,17 @@ class Codex:
             atomic_write(path / "auth.json", json_bytes(value))
 
     def usage(self, profile, *, mode="read_only", owner="v2", persist=None, quarantine=None, account=None,
-              prepare=None):
+              prepare=None, left=None):
         """One probe of a saved auth.json through a private app-server (§5.11). Provider failures
         come back in the Reading; local ones (not installed, a refused refresh, a rotation that
         could not be stored) raise DeckError.
 
         read_only (always for the active account): blank refresh token, account/read{refreshToken:
         false}. refresh (owner "v2" only, through AccountService.renew_codex): the intact profile and
-        {refreshToken: true}, after `_may_renew`; `prepare(work)` records the renewal once nothing else
-        can refuse it, a rotated auth.json goes to `persist` (e.g. Vault.put_guarded), an unreadable or
-        incomplete one to `quarantine` (e.g. Vault.quarantine), and the helper folder is deleted only
-        after that succeeded; a "conflict" answer from `persist` raises DeckError "identity" and keeps
+        {refreshToken: true}, after `_may_renew` (which takes `left`); `prepare(work)` records the renewal
+        once nothing else can refuse it, a rotated auth.json goes to `persist` (e.g. Vault.put_guarded), an
+        unreadable or incomplete one to `quarantine` (e.g. Vault.quarantine), and the helper folder is deleted
+        only after that succeeded; a "conflict" answer from `persist` raises DeckError "identity" and keeps
         the folder. The Reading's meta says `rotated` when a renewed login came back and `unsent` when
         the token was certainly not sent; with neither it may be spent."""
         if mode not in MODES:
@@ -454,7 +466,7 @@ class Codex:
         if refresh and persist is None:
             raise ValueError("refresh mode needs persist")
         if refresh:
-            self._may_renew(profile, identity)
+            self._may_renew(profile, identity, left)
         now = self.clock()
         tokens = token_state(profile, now)
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -487,16 +499,17 @@ class Codex:
                         credential=reading.credential)
         return reading
 
-    def _may_renew(self, profile, identity):
+    def _may_renew(self, profile, identity, left=None):
         """Refuses a renewal before a helper can spend the refresh token. Who Codex holds is read here, at the
         point of consumption, not from a caller's earlier look: a login it holds is its own to renew, and one
-        that cannot be told may be any saved login. An unreachable token endpoint means an offline Mac, which
-        spends nothing and is tried again at the next read."""
+        that cannot be told may be any saved login. One of the same account that `left` names (AccountService.left:
+        this Mac gave it or put it away) is another login than the saved one. An unreachable token endpoint means
+        an offline Mac, which spends nothing and is tried again at the next read."""
         if fingerprint(profile) is None:
             raise DeckError("The saved Codex sign-in has no refresh token. Sign in again.", "login_needed")
         self.command()
         active = self.active_identity()
-        if active.status == "unknown" or active.identity == identity:
+        if active.status == "unknown" or active.identity == identity and not (left is not None and left(self.current())):
             raise DeckError("Codex may be using this login, so AccountDeck will not renew it.", "busy")
         if not self.token_endpoint_answers():
             raise ProviderError("network", detail="offline", meta={"class": "network"})

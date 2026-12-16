@@ -11,7 +11,7 @@ requests. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fi
 ## Layout
 
 - `run.py`: entry point (`--app`, `--serve`, `--demo <scenario>`, `--doctor`, `--version`, `--set-autostart`,
-  `--import-from-pc`, `--move-status`).
+  `--import-from-pc`, `--move-status`, and the `--link-*` commands, which act through the running service).
 - `accountdeck/`: the Python service. `engine`, `operations`, `switching` (plan and consent shared by all apps)
   with `switch_claude`/`claude_verify`/`switch_cli`/`switch_codex`/`switch_antigravity`, `providers/`; vault and
   database (integrity check, daily backups, restore) in `core`; the API in `server` + `contract` (validator) +
@@ -28,13 +28,25 @@ requests. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fi
   and Codex accounts, Claude's separate resets read after an ordinary read, and the actions `reset-plan` and
   `use-reset` (its memory is the internal setting `limit_resets`; no table, no vault record). `reset_auto`
   decides the automatic use of one (the setting `auto_reset`, off by default; `due` is pure) and acts only
-  through `Resets.use_automatically`, on the tick just before auto-switch.
+  through `Resets.use_automatically`, on the tick just before auto-switch. `needs` builds the one Needs-you
+  list that the window, the menu and the device picker all show.
+- `accountdeck/link/`: Linked Macs, off until the owner sets them up (a Mac that is not linked behaves as 2.3).
+  `protocol` (versions, slots, the payloads and their checks, the timing; pure), `crypto` (sealed notes,
+  one-time receive keys, invites, the pairing code; no I/O), `carrier` (the interface, the shared folder, an
+  in-memory hub) with `relay` (HTTPS to the owner's Worker) and `fake_relay` (its loopback stand-in for
+  tests), `keyring` (the keychain items `AccountDeck2 link` and `AccountDeck2 link ledger`), `store` (the
+  `link_*` tables, inside schema 2), `moves` (a sign-in moving between two Macs), `merge` (what linking does
+  with a new Mac's own sign-ins), `pairing` (setup, invite, join), `deck` (what the Main Mac publishes and how a
+  Linked Mac shows it), `service` (`LinkService`, the engine's one handle on the link) and `words` (every text
+  the link shows).
 - `accountdeck/platform/`: macOS integration. `appkit` (ctypes Objective-C bridge), `menubar` + `statusbar_mac`
   (menu bar item), `dashboard_window` (WKWebView window), `notify_mac`, `autostart_mac` (LaunchAgent),
   `keychain` + `credstore` (`keychain` also writes agy's item on stdin only and reads an item's attributes
   without its secret), `facts_mac` (where `codex` and `agy` are installed), `libproc` (read-only process
   facts), `procs_mac` (the only place a signal is sent to a program AccountDeck did not start; it also opens
-  the Terminal windows for a sign-in, Claude Code's or agy's, and for an update).
+  the Terminal windows for a sign-in, Claude Code's or agy's, and for an update), `idle` (the time since the
+  last keyboard or mouse input, which decides the Mac in use; never what was typed) and `hwid` (a hash of the
+  hardware id, which tells a copied Mac from the one it came from).
 - `accountdeck/web/`: the dashboard (static HTML/CSS/JS, no build step, no CDNs).
 - `install.sh` / `uninstall.sh`: install into `~/Library/Application Support/AccountDeck2` and
   `~/Applications/AccountDeck 2.app` (the bundle's `python3` is a signed copy so notifications work). An update
@@ -44,9 +56,13 @@ requests. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fi
 - `get.sh`: the one-line installer and the installed updater; downloads a GitHub release, checks its SHA-256 and
   runs its `install.sh`. `REPO=` at its top names the repository. The one-line install fetches it from the latest
   release (`https://github.com/boha-k/accountdeck/releases/latest/download/get.sh`), never from `main`.
+- `relay/`: the Cloudflare Worker that passes the link's sealed notes, which each owner deploys on their own
+  account (`relay/README.md`).
 - `tests/`: a deliberately small unittest suite guarding the risky paths (synthetic homes, safe mode), with one
   data fixture per released version in `tests/fixtures/`. This repository's history starts at 2.2.0: the
-  builds of 2.0.0 and 2.1.0 are not in it, only the data folders they saved.
+  builds of 2.0.0 and 2.1.0 are not in it, only the data folders they saved. The link's tests are
+  `tests/test_link_*.py`; `tests/link_rig.py` links two or three made-up Macs over the real engine and checks
+  that no two ever hold a usable copy of one sign-in.
 - `tools/check.sh`: lint, tests, shell, dashboard and workflow file syntax, every demo scenario's state against
   the contract, the doctor's shape and the old builds against this build's data. `tools/upgrade_test.sh`
   (+ `tools/upgrade/`): updates from every older version in a temporary prefix. `tools/build_mac_package.sh` and
@@ -69,12 +85,14 @@ installed works; name it with `ACCOUNTDECK_PYTHON`.
 ## Developing
 
 - `bash tools/check.sh`, or `ACCOUNTDECK_SAFE_MODE=1 <python> -E -s -m unittest discover -s tests -t .`
+  Without arguments check.sh runs each test file in a process of its own, several at once (`tests/__main__.py`,
+  6 to 10 minutes), so a test must use no fixed port and no fixed path outside its own `TMPDIR`.
 - Keep tests few and important: add one only where a regression would lose credentials, corrupt data or switch
   the wrong account.
 - `<python> run.py --demo typical --port 0 --no-browser` serves synthetic accounts in a temporary folder.
   Scenarios include `typical`, `terminal`, `ultra`, `mixed`, `runway`, `resets-soon`, `outage`, `fifty`,
-  `first-run`, `update-available`, `antigravity`, `antigravity-recover` (`accountdeck/fixtures.py` lists them
-  all).
+  `first-run`, `update-available`, `antigravity`, `antigravity-recover`, and the `link-*` scenarios, each Mac's
+  view of a link (`accountdeck/fixtures.py` lists them all).
 - On a Mac where AccountDeck is installed, the live service (port 53157) manages that user's real Claude Code,
   Claude Desktop, Codex and `agy` logins, including the login of any Claude Code session working on this code.
   Develop against demo mode and synthetic tests: switching accounts for real changes which account your own
@@ -85,6 +103,14 @@ installed works; name it with `ACCOUNTDECK_PYTHON`.
 - While developing, run `install.sh`, `uninstall.sh` and `get.sh` only with `--prefix DIR` or `--dry-run`;
   never over a live install. `install.sh --prefix DIR` never opens the app (it implies `--no-launch`), which is
   what makes it safe for testing. Never call the live service's API or read or write the login keychain.
+  No shell runs text taken out of these scripts (`bash -c`, `eval`, `source`, a pipe into `bash`). The one
+  exception is `tools/upgrade/lock_check.py`, and only as it is: it checks that its excerpt of `install.sh` holds
+  function definitions only, gives what it starts a `HOME` of its own, and runs only inside `upgrade_test.sh`'s
+  hermetic wrapper (`tests/test_install_lock_check.py`). `install.sh` and `uninstall.sh` also stop by themselves
+  when only a part of them runs: the first statement of their `main` ends the script unless `LABEL` holds the
+  name the top of the file sets (`tests/test_install_guard.py`).
+- Never deploy the relay or point a test at a real one. Tests use `link/fake_relay.py` on a loopback port (safe
+  mode refuses every other host) or the in-memory hub.
 - Never print tokens, cookies or secret-bearing URLs. Runtime credentials live only in the data folder.
 
 ## Releasing
@@ -100,6 +126,10 @@ copy that is running offers it in its update prompt. Push one only when the main
 - Process control stays in `procs.py` / `platform/procs_mac.py` (`platform/libproc.py` only reads); unknown
   process identity fails closed.
 - Shared Claude configuration, MCP definitions, plugins and transcripts are never touched by a switch.
+- At most one Mac holds a usable copy of a Claude Code or Codex sign-in at any moment (`tests/link_rig.py` checks
+  it after every step). A giver makes its own copy unusable before the sign-in leaves; an answer counts only when
+  it is authentic and fresh, and silence is never one; a clock decides no order of notes and no holder. Only the
+  owner at the Main Mac accepts an account that another Mac added. AccountDeck ends no sign-in at a provider.
 - AccountDeck never sends a request to Google and never uses an Antigravity token itself. The only
   program that talks to Google is the user's own `agy`, which AccountDeck starts only for its usage
   command, `agy --version` and the Terminal window of an Add. The version check runs only when the user
@@ -121,10 +151,10 @@ copy that is running offers it in its update prompt. Push one only when the main
   `reset_auto` uses one Claude Code reset by itself, and only when every account in the terminal pool is out. The
   pool is the account in use and every account auto-switch could move to. An account that is frozen, on hold,
   locked by Claude, in need of sign-in or about to lose its login is outside it, and so is one the user left out
-  unless the terminals are on it. Out means 97 % or more (for the account in use the switch point when that is
-  higher) of the weekly or the Fable weekly limit, by a reading at most 15 minutes old, with that limit's reset
-  still ahead; one account with room (the account in use too while only its sign-in keeps it out of the pool),
-  or one whose reading cannot say, and nothing is used. A reading that shows
+  unless the terminals are on it. Out means 3 % or less left (`reset_auto.BAR`, 97 % used; for the account in use
+  the switch point when that is higher) of the weekly or the Fable weekly limit, by a reading at most 15 minutes
+  old, with that limit's reset still ahead; one account with room (the account in use too while only its sign-in
+  keeps it out of the pool), or one whose reading cannot say, and nothing is used. A reading that shows
   an account out cannot say when it was taken before a reset used on that account through AccountDeck (the
   user's own included) or under 10 minutes after it, and a limit that refills by itself within 10 minutes is
   waited for. The 5-hour limit never makes an account out.
@@ -139,7 +169,8 @@ copy that is running offers it in its update prompt. Push one only when the main
   the record of the use (`last` in `limit_resets`) is saved before the request is sent, as the request key is. A
   reading taken 10 minutes or more after a reset that still shows its limit at the bar stops automatic resets,
   with an alert, until the user turns the setting off and on; so does a record that cannot be read back. Every
-  automatic use writes an event and an alert that name the account, the reset and the reason. Nothing else uses
+  automatic use writes an event that names the account, the reset and the reason, and an alert that names the
+  account, what the reset refilled and, when known, how many limit resets it has left. Nothing else uses
   a reset: the scheduler, auto-switch, the limit-error watch, the runway, alerts and the recommender never reach
   it. Never two resets for one click or one decision: the request key
   (Codex's `idempotencyKey`, Claude's `request_id`, a UUID 4) is saved before the request is sent and sent again

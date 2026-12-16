@@ -1,14 +1,16 @@
 """Terminal vault ownership, passive capture, consume gate and isolated enrollment."""
 import copy
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
+import sqlite3
 import threading
 import time
 import uuid
 
 from . import diagnostics, intel
 from .cli_locks import credential_locks
-from .core import DeckError, OwnerLock, is_frozen
+from .core import DeckError, OwnerLock, copied_link, is_frozen, placing_link
+from .link.protocol import MOVE_RETRIES, MOVE_TIMEOUT, PROVEN_FOR
 from .providers.claude_cli import expires, fingerprint, login_end, object_file, oauth, plan_of, profile
 from .platform.facts_mac import remove_work_directory
 from .platform.keychain import KeychainError
@@ -36,6 +38,7 @@ UNVERIFIABLE = "Sign in again so AccountDeck can confirm which account this save
 MISFILED = "This saved login belongs to a different Claude account. Sign in again with the right account."
 ON_HOLD = "Claude has put this account on hold, so AccountDeck won't switch to it. Details or appeal: claude.ai/restricted."
 NO_ANSWER = "Claude's sign-in service did not answer a moment ago, so this login is not renewed yet. AccountDeck tries again later."
+UNCHANGED = "Claude didn't renew this sign-in, so it stays here."
 REFUSED_ONCE = "Claude refused this terminal login. AccountDeck checks once more before asking you to sign in again."
 REFUSED = "Claude refused this terminal login twice. Sign in again to repair this terminal account."
 LIVE_REFUSED = "Claude refused the login your terminals hold. The other login saved for this account is kept."
@@ -44,7 +47,9 @@ RECOVERING = "An interrupted switch is not settled yet, so this terminal login i
 # A /login caught half way (its token is written before the account's name), or one that ended there.
 DISAGREE = ("Claude Code's account and login disagree. If a sign-in is running in a terminal, let it finish; "
             "if not, run /login in a terminal again.")
+ON_THE_MOVE = "This sign-in is on its way to another Mac. Try again in a moment."
 LIVE_RECORD = "cli-live"      # the vault record of `_live`
+LIVE_VERSION = 2              # its "v": the builds that keep the records' `touched` (`_settle_marks`). 2.3 writes none
 
 
 class TargetError(DeckError):
@@ -57,6 +62,12 @@ def login_ends(flags):
     sign-in Claude Code has not got yet (`save`) outlasts the login it holds, which `login_ends_at` tells the
     auto-switch policy while the terminals are on it."""
     return flags.get("signed_in_end") or flags.get("login_ends_at")
+
+
+def with_outcome(error, outcome):
+    """`error` with what a failed renewal says about the login that was to be renewed (`CLIAccounts._ask`)."""
+    error.outcome = outcome
+    return error
 
 
 def unheld(record):
@@ -104,6 +115,16 @@ def renewed(flags, credentials):
     return flags
 
 
+def row_fields(flags, record):
+    """What an account's row says about the login in its vault `record`: the fields for Store.update, its flags (after
+    `flags`, those it has) among them. A login kept dead keeps asking for sign-in; one kept on hold keeps saying so."""
+    health, flags = record["health"], renewed(flags, record["credentials"])
+    flags.update(restorable=health == "ok", health=health, excluded=record["excluded"], live_expired=False)
+    return {"flags": flags, "expires_at": expires(record["credentials"]),
+            **({"credential_state": "fresh", "error": None, "error_code": None} if health == "ok"
+               else {"credential_state": "reauth_required"} if health == "needs_signin" else {})}
+
+
 class CLIAccounts:
     """Locks: `mutex` covers cross-account work (the live files, capture, the cross-check, enrollment and
     a switch); `key_lock(key)` and the per-account file lock (`gate`) cover one record's vault/store
@@ -127,13 +148,17 @@ class CLIAccounts:
         # unanswered question may be asked again. `.claude.json` names the account separately from
         # the token and can lag it, so the provider is asked once per new token.
         self.owners, self.owner_retry = {}, {}
+        self.emails = {}             # fingerprint -> the e-mail Claude named with the accountUuid (`owner_email`)
         self._deferred = None        # (fingerprint, reason) of the capture deferral last logged
         # The token endpoint's silence (`_refresh`): no renewal is sent before `until`; `count` silences in a row.
         self.quiet = {"until": 0.0, "count": 0}
         self._refusals = {}          # account id -> (fingerprint, refused (401) usage reads of that live login in a row, first at)
         self._kept = {}              # account id -> fingerprint of the older login last kept out of its record
         # (account id, fingerprint) of the live login `mirror` last saved, kept out or matched; a restart keeps it.
-        self._live = self._held_login()
+        # `_marks`: the records' `touched` can be believed (`_settle_marks`).
+        self._live, self._marks = self._held_login()
+        self.sleep = engine.stopping.wait      # between two tries of one renewal (`_ask`); a quit ends the wait
+        self.ask_wanted = self._asked = None   # an account id, for `ask_saved`; the login it asked about last
         self.repair_wanted = None    # (account id, `_repair_due`'s reason) when `mirror` last found the saved login should go in
         # Recover's work done by itself (switch_cli.auto_recover): when next, tries in a row, what stops it now.
         self.recovery_wait = {"next": 0.0, "count": 0, "problem": None, "needs_you": False, "told": False}
@@ -143,13 +168,99 @@ class CLIAccounts:
             saved = self.vault.get(LIVE_RECORD) if self.vault.path(LIVE_RECORD).exists() else {}
         except DeckError:
             saved = {}
-        return (saved["id"], saved["fingerprint"]) if saved.get("id") and saved.get("fingerprint") else None
+        live = (saved["id"], saved["fingerprint"]) if saved.get("id") and saved.get("fingerprint") else None
+        return live, saved.get("v") == LIVE_VERSION
 
     def _note_live(self, key, fp):
-        """Claude Code holds login `fp` of account `key`: what `_repair_due` compares once it has lost it."""
-        if self._live != (key, fp):
-            self._live = (key, fp)
-            self.vault.put(LIVE_RECORD, {"id": key, "fingerprint": fp}, generation=False)
+        """Claude Code holds login `fp` of account `key`: what `_repair_due` compares once it has lost it. With None
+        for both it has no login, because AccountDeck took it out."""
+        live = (key, fp) if key else None
+        if self._live != live or not self._marks:
+            self._settle_marks(live)
+
+    def _settle_marks(self, live):
+        """Writes `live` as `_live`. First, once, every record whose `touched` was written before an older AccountDeck
+        ran here counts as touched: it gave logins to Claude Code without saying so, and all it leaves behind is a
+        `cli-live` without this build's "v". Until that has worked, no mark is believed (`touched`)."""
+        if not self._marks:
+            for row in self.store.accounts():
+                if row["provider"] != "claude_cli" or not self.vault.path(row["id"]).exists():
+                    continue
+                with self.key_lock(row["id"]):
+                    try:
+                        saved = self.vault.get(row["id"])
+                    except KeychainError:
+                        raise
+                    except DeckError:             # a damaged record: no login to say anything about
+                        continue
+                    if saved.get("touched") is False:
+                        self.vault.put(row["id"], {**saved, "touched": True}, generation=False)
+        key, fp = live or (None, None)
+        self.vault.put(LIVE_RECORD, {"v": LIVE_VERSION, "id": key, "fingerprint": fp}, generation=False)
+        self._live, self._marks = live, True
+
+    def touched(self, record):
+        """Claude Code on this Mac may have had the login in `record`, so a session may still remember it. False only
+        for one that AccountDeck renewed itself, or that a sign-in window brought, and that never went in since. A
+        login that leaves for another Mac while it is touched is renewed first, which uses up what a session has."""
+        return not self._marks or record.get("touched") is not False
+
+    def touch(self, key, fp):
+        """Claude Code gets, or has, login `fp` of this account (`touched`). Called before the login goes in, and an
+        error here keeps it out: a record must never say that a login was not in Claude Code when it was."""
+        with self.key_lock(key):
+            saved = self.vault.get(key)
+            if saved.get("fingerprint") == fp and saved.get("touched") is False:
+                self.vault.put(key, {**saved, "touched": True}, generation=False)
+
+    # ---- what the link has the last word on (SPEC §6.1) ----
+    def moving(self, identity):
+        """True while a move of this account is open: its sign-in is the link's alone then. Nobody else saves one for
+        it, renews it or gives it to Claude Code, nor waits for its key lock, which a renewal may hold for minutes."""
+        link = getattr(self.engine, "link", None)
+        return link is not None and bool(identity) and link.store.open_move("claude_cli", identity) is not None
+
+    def unmoved(self, key):
+        """Refuses while a move of the account is open. None can begin while the caller has the mutex, so it asks this
+        under it, and before it waits for the account's key lock."""
+        if self.moving(self.row(key)["identity"]):
+            raise DeckError(ON_THE_MOVE, "busy")
+
+    def steady(self):
+        """Refuses while a return that was cut short has Claude Code's login out (SPEC §6.4 B3): the link puts that
+        right first."""
+        link = getattr(self.engine, "link", None)
+        if link is not None and link.moves is not None and link.moves.unsettled("claude_cli"):
+            raise DeckError("Finish the current operation or recovery first.", "busy")
+
+    def ghost(self, fp):
+        """True for a login `fp` found in Claude Code that this Mac gave away, used up or put away: a session wrote back
+        what it remembered. It writes the login alone, so `.claude.json` may well name another account beside it, or
+        none. It is nobody's sign-in any more: it is never saved, and the link replaces it (Moves.ghost). The login that
+        a usable account's own record has is never one."""
+        link = getattr(self.engine, "link", None)
+        identity = link.store.ghost_of("claude_cli", fp) if link is not None and fp else None
+        if identity is None:
+            return False
+        row = self.store.find("claude_cli", identity)
+        if row is None or is_frozen(row):
+            return True
+        try:
+            return self.vault.get(row["id"]).get("fingerprint") != fp
+        except KeychainError:
+            raise
+        except DeckError:                 # no record of its own that could have it
+            return True
+
+    def live_fingerprint(self):
+        """The fingerprint of the login that Claude Code holds, whatever account `.claude.json` names beside it, or None
+        when it holds none."""
+        try:
+            return fingerprint(self.adapter.store.read(missing=True))
+        except DeckError as exc:
+            if exc.code != "login_needed":
+                raise
+            return None
 
     def key_lock(self, key):
         with self._keys_lock:
@@ -163,17 +274,25 @@ class CLIAccounts:
         if self.clock() < self.owner_retry.get(fp, 0):
             return None
         try:
-            found = self.adapter.resolve_account(credentials, timeout=5).get("accountUuid")
+            named = self.adapter.resolve_account(credentials, timeout=5)
         except DeckError:
-            found = None
+            named = {}
+        found = named.get("accountUuid")
         if not isinstance(found, str) or not found:
             self.owner_retry[fp] = self.clock() + 60
             return None
         if len(self.owners) >= 64:
             self.owners.clear()
+            self.emails.clear()
         self.owners[fp] = found
+        self.emails[fp] = named.get("emailAddress") or None
         self.owner_retry.pop(fp, None)
         return found
+
+    def owner_email(self, credentials):
+        """The e-mail Claude named when `owner` asked about this token, or None: whose account it is by the provider's
+        word, not by a record's (SPEC §0A A21)."""
+        return self.emails.get(fingerprint(credentials))
 
     def confirm(self, key, saved, *, active):
         """False when the login filed under this account belongs to another one. An inactive account
@@ -218,9 +337,10 @@ class CLIAccounts:
             raise TargetError(str(exc), exc.code) from None
 
     def _handed_over(self, key, fp):
-        """Claude Code gets, or holds, login `fp`: if that is a sign-in, it is no longer one Claude Code has not
-        held (`unheld`), as Claude Code renews it from then on."""
+        """Claude Code gets, or holds, login `fp` (`touch`): if that is a sign-in, it is no longer one Claude Code has
+        not held (`unheld`), as Claude Code renews it from then on."""
         with self.key_lock(key):
+            self.touch(key, fp)
             current = self._record(key)
             if unheld(current) and current["fingerprint"] == fp:
                 current.pop("signed_in")
@@ -238,7 +358,9 @@ class CLIAccounts:
         it has not held (`unheld`) replaces it, as any other saved login is the one it holds or one it renewed past
         (spent): "refused", Claude refused the one it holds REFUSALS times in a row (`_refusal`), or "older", what
         it holds is `older`. A login that is the same, or newer, stays. What it says about a login nobody has
-        confirmed yet is settled by switch_cli.repair, which asks before anything goes in."""
+        confirmed yet is settled by switch_cli.repair, which asks before anything goes in. One that came from another
+        Mac (`link_move`) is never "older": a login made here by hand while the account was away is the person's, and
+        only a refused one gives way to it (§0A A35 point 2)."""
         if saved is None or saved.get("health") != "ok" or not saved.get("credentials"):
             return None
         fp = saved.get("fingerprint")
@@ -250,7 +372,7 @@ class CLIAccounts:
         refused = self._refusals.get(key)
         if refused is not None and refused[0] == live["fingerprint"] and refused[1] >= REFUSALS:
             return "refused"
-        return "older" if older(live, saved) else None
+        return "older" if older(live, saved) and not saved.get("link_move") else None
 
     def repaired(self, key, saved):
         """The saved login went in (switch_cli.repair): the row says so at once, without waiting for a read."""
@@ -299,6 +421,13 @@ class CLIAccounts:
         current = self.vault.get(key)
         if current.get("fingerprint") == fp and current.get("verified") != fp:
             current["verified"] = fp
+            email = self.emails.get(fp)
+            if email and not current.get("email"):     # one another Mac brought learns it from Claude (SPEC §0A A21)
+                account = current.get("oauthAccount")
+                current["email"] = email
+                if isinstance(account, dict):
+                    current["oauthAccount"] = {**account, "emailAddress": email}
+                self.store.update(key, email=email)
             self.vault.put(key, current, generation=False)
 
     def _drop_foreign(self, key, fp):
@@ -317,6 +446,13 @@ class CLIAccounts:
                           credential_state="reauth_required", error_code="identity", error=MISFILED, expires_at=None)
         diagnostics.log("cli.login_dropped", lvl="warning", acct=diagnostics.account_ref(key))
         self.engine.bump()
+
+    def ask_saved(self, key):
+        """Claude Code has no login any more. Was this account's refused, or another account's that a session had put
+        back without its name (SPEC §0A A18 point 10)? One renewal of the saved login tells: when it works, it goes in
+        (`_repair_due`); only when it is refused does the account ask for a sign-in. Asked once per saved login."""
+        self._asked = self.vault.get(key)["fingerprint"]
+        self.refresh(key, for_switch=True)
 
     def guard(self):
         self.adapter.guard()
@@ -382,11 +518,18 @@ class CLIAccounts:
     def save(self, incoming, *, source="capture", drop=True):
         """Saves a login as its account's record (a new account for a new identity) and returns the id.
         An older login never replaces a newer one (`older`) except from a sign-in (source "enrollment"):
-        the record is then kept as it is. A sign-in is saved as one Claude Code has not held (`unheld`); any
-        other save is of a login Claude Code holds or held. `drop` is the cross-check's (`crosscheck`)."""
+        the record is then kept as it is. A sign-in is saved as one Claude Code has not held (`unheld`), and so is one
+        made on another Mac (source "delivery"), which may be the older one; any other save is of a login Claude Code
+        holds or held. `drop` is the cross-check's (`crosscheck`)."""
+        signed_in = source in ("enrollment", "delivery")
         self.guard()
         with self.mutex:
             old = self.store.find("claude_cli", incoming["identity"])
+            # On a copied Mac a sign-in made here for an account that came with the copy is this Mac's own (§6.11).
+            link = copied_link(getattr(self.engine, "link", None)) if is_frozen(old) else None
+            if link is not None and link.moves.turned_up("claude_cli", incoming, signed_in=source == "enrollment",
+                                                         now=True):
+                return old["id"]
             if is_frozen(old):
                 self.engine.notice("This terminal account's sign-in belongs to another computer, so it was not saved here.", "warning")
                 self.require_local(old["id"])
@@ -398,17 +541,20 @@ class CLIAccounts:
                 if source != "enrollment" and older(incoming, previous):
                     self._keep(old["id"], incoming, source)
                     return old["id"]
-                if source == "enrollment":
+                if signed_in:
                     incoming["signed_in"] = incoming["fingerprint"]
+                    incoming["touched"] = False
                 if old:
                     incoming["label"] = old["label"]
                     if previous:
                         incoming["excluded"] = previous.get("excluded", False)
+                        if "link_epoch" in previous:       # which time of having the account this is, for a restore
+                            incoming.setdefault("link_epoch", previous["link_epoch"])
                         if incoming["fingerprint"] == previous.get("fingerprint"):
                             incoming["refreshed"] = previous.get("refreshed", incoming["refreshed"])
                             if previous.get("verified") == incoming["fingerprint"]:
                                 incoming.setdefault("verified", incoming["fingerprint"])
-                        if (previous.get("health") in ("needs_signin", "on_hold") and source != "enrollment"
+                        if (previous.get("health") in ("needs_signin", "on_hold") and not signed_in
                                 and incoming["fingerprint"] in (previous.get("fingerprint"), previous.get("refused"))):
                             # A login found dead or on hold stays so when it is saved again (a switch saves the
                             # outgoing login): only another login, or a sign-in, starts it over.
@@ -427,15 +573,10 @@ class CLIAccounts:
                     raise
                 self.store.save_account("claude_cli", incoming["identity"], incoming["label"], incoming["email"],
                                         incoming["plan"], incoming["organizationUuid"])
-                health = incoming["health"]
-                flags = renewed(self.row(key)["flags"], incoming["credentials"])
-                flags.update(restorable=health == "ok", health=health, excluded=incoming["excluded"], live_expired=False)
-                if source == "enrollment" and flags.get("login_ends_at"):
-                    flags["signed_in_end"] = flags["login_ends_at"]
-                # A login kept dead keeps asking for sign-in; one kept on hold keeps saying so.
-                fields = ({"credential_state": "fresh", "error": None, "error_code": None} if health == "ok"
-                          else {"credential_state": "reauth_required"} if health == "needs_signin" else {})
-                self.store.update(key, flags=flags, expires_at=expires(incoming["credentials"]), **fields)
+                fields = row_fields(self.row(key)["flags"], incoming)
+                if signed_in and fields["flags"].get("login_ends_at"):
+                    fields["flags"]["signed_in_end"] = fields["flags"]["login_ends_at"]
+                self.store.update(key, **fields)
                 self.store.record_generation(key, digest, source=source, health=incoming["health"])
                 self._kept.pop(key, None)
             self.engine.bump()
@@ -463,26 +604,45 @@ class CLIAccounts:
         if is_frozen(old):
             return
         previous = self._record(old["id"]) if old else None
-        if previous and previous.get("fingerprint") == fp:
+        if previous and previous.get("fingerprint") == fp or self.ghost(fp) or self.moving(live["identity"]):
             return
         self.owner(live["credentials"])
+
+    def _current(self):
+        """`adapter.current()` for `mirror`: (the live login, None), or (None, who `.claude.json` names) when the link
+        has the last word on it: it is a `ghost`, its account's sign-in belongs elsewhere, or a move of that account is
+        open. Then nothing is saved. The link replaces a ghost, and takes in what was signed in here by hand (§7.4)."""
+        link = getattr(self.engine, "link", None)
+        try:
+            live = self.adapter.current()
+        except DeckError as exc:
+            fp = self.live_fingerprint() if exc.code == "identity" else None
+            if not self.ghost(fp):
+                raise
+            link.frozen_live({"identity": None, "fingerprint": fp})
+            return None, None
+        if self.ghost(live["fingerprint"]) or is_frozen(self.store.find("claude_cli", live["identity"])):
+            if link is not None:
+                link.frozen_live(live)
+            return None, live["identity"]
+        return (None, live["identity"]) if self.moving(live["identity"]) else (live, None)
 
     def mirror(self):
         self.adapter.guard()
         self._prefetch_owner()
         with self.mutex:
-            self.repair_wanted = None
+            self.repair_wanted = self.ask_wanted = None
             try:
-                live = self.adapter.current()
-                if is_frozen(self.store.find("claude_cli", live["identity"])):
-                    return live["identity"]
+                live, named = self._current()
+                if live is None:
+                    return named
                 live = self.crosscheck(live)
             except DeckError as exc:
                 if exc.code != "login_needed":
                     raise
                 account = object_file(self.paths.claude_user_config, missing=True).get("oauthAccount") or {}
                 known = self.store.find("claude_cli", account.get("accountUuid"))
-                if known and not is_frozen(known) and self.engine.owns_login:
+                if known and not is_frozen(known) and self.engine.owns_login and not self.moving(known["identity"]):
                     with self.key_lock(known["id"]):
                         saved = self._record(known["id"])
                         # Claude Code lost its login (it clears one whose renewal was refused). The row says so, which
@@ -491,6 +651,9 @@ class CLIAccounts:
                         # or a newer login kept over the one it had (`older`), stays usable, asks no sign-in, and the
                         # account's first read once the terminals have left clears the row.
                         newer = self._repair_due(known["id"], saved, None) is not None
+                        if not newer and (saved or {}).get("health") == "ok" and self._asked != saved["fingerprint"]:
+                            self.ask_wanted = known["id"]       # the refused one may have been another account's
+                            return known["identity"]
                         if not newer and saved is not None and saved.get("health") != "needs_signin":
                             saved["health"] = "needs_signin"
                             self.vault.put(known["id"], saved)
@@ -533,7 +696,8 @@ class CLIAccounts:
                         diagnostics.log("cli.mirror_saved", acct=diagnostics.account_ref(key),
                                         reason="new" if not old else "updated" if unchanged else "rotated")
                         if not old:
-                            self.engine.notice(f"Saved your current terminal login as {live['email']}.", "good")
+                            self.engine.notice(f"Saved Claude Code’s current sign-in as {live['email']}. Every terminal "
+                                               "keeps working as it is.", "good")
                     else:
                         reason = "owner_unknown" if found is None else "mismatch"
                         if self._deferred != (live["fingerprint"], reason):
@@ -542,7 +706,8 @@ class CLIAccounts:
                                             acct=diagnostics.account_ref(old["id"]) if old else None)
                 else:
                     self._note_live(old["id"], live["fingerprint"])
-                    if unheld(previous):        # it got the sign-in with no switch saying so (restore_login, a cut repair)
+                    # It got the login with no switch saying so (a cut repair, a person, an older build).
+                    if unheld(previous) or previous.get("touched") is False:
                         self._handed_over(old["id"], live["fingerprint"])
                     if old["error"] in (LIVE_LOST, LIVE_REFUSED) and previous.get("health") == "ok":
                         self.repaired(old["id"], previous)       # a repair cut short never said it went in
@@ -559,8 +724,15 @@ class CLIAccounts:
         return "cli-stash-" + key
 
     def adopt_stashes(self):
+        """What a start settles: which logins Claude Code may have had (`_settle_marks`), and the renewals a stopped
+        process left."""
         self.guard()
         with self.mutex:
+            if not self._marks:
+                try:
+                    self._settle_marks(self._live)
+                except DeckError as exc:      # a locked keychain: every login counts as touched until `mirror` can settle it
+                    diagnostics.log("cli.marks_unsettled", lvl="warning", code=exc.code)
             for row in self.store.accounts():
                 if row["provider"] != "claude_cli" or is_frozen(row):
                     continue
@@ -603,7 +775,82 @@ class CLIAccounts:
     def refresh(self, key, *, for_switch=False):
         return self._refresh(key, for_switch=for_switch)[0]
 
-    def _refresh(self, key, *, for_switch=False):
+    def renew_now(self, key):
+        """The record of `key` with a login renewed just now, for a sign-in that is about to leave this Mac (SPEC §6.1
+        rule 1): whatever a session here still remembers is used up then. It never comes back without having renewed,
+        and without saying so: the DeckError has an `outcome`.
+
+            refused              Claude no longer accepts the login; the account asks for a sign-in
+            on_hold, rejected    another answer; the login is as it was
+            unsent, not_asked    nothing left this Mac; the login is as it was
+            unchanged            a new access token, but the login is the same one, so a session could still use it
+            no_answer            the login may be used up: its stash waits for `_adopt`, and nothing may use it until then
+
+        It may take minutes (MOVE_TIMEOUT, MOVE_RETRIES), so the caller holds neither the mutex nor a key lock."""
+        try:
+            return self._refresh(key, for_move=True)[0]
+        except (DeckError, OSError, sqlite3.Error) as exc:
+            error = exc if isinstance(exc, DeckError) else DeckError("This sign-in could not be saved. Check that your "
+                                                                     "Mac's disk has free space.", "system")
+            if getattr(error, "outcome", None) is None:
+                # The stash is written last before the request and goes once its answer is stored.
+                asked = self.vault.path(self._stash_key(key)).exists()
+                with_outcome(error, "no_answer" if asked else "not_asked")
+            raise error from None
+
+    def prove(self, record):
+        """A copy of `record`, a sign-in from another Mac that no account here has yet, with its login renewed just now:
+        only that shows that it works on this Mac (SPEC §6.1 rule 2). It writes nothing: the caller keeps `record`
+        until the answer is stored. Fails as `renew_now` does, but a login that stays the same is fine here: nothing on
+        this Mac has ever used it, and the other Mac deletes its copy."""
+        try:
+            self.guard()
+            fingerprint(record["credentials"])        # no login in it: nothing to ask about
+            if self.clock() < self.quiet["until"]:
+                raise TargetError(NO_ANSWER, "network")
+            credentials = self._ask(record["credentials"], timeout=MOVE_TIMEOUT, again=MOVE_RETRIES, via="prove")
+        except DeckError as exc:
+            raise with_outcome(exc, getattr(exc, "outcome", None) or "not_asked")
+        proved = copy.deepcopy(record)
+        proved.pop("verified", None)
+        proved.update(credentials=credentials, fingerprint=fingerprint(credentials), refreshed=self.clock(), health="ok",
+                      touched=False)
+        return proved
+
+    def _ask(self, credentials, *, timeout=REFRESH_TIMEOUT, again=(), **note):
+        """Asks Claude for the login that follows `credentials`, which works once, and feeds the quiet period. A failure
+        has the `outcome` (`renew_now`) "refused", "on_hold", "rejected", "unsent" or "no_answer". After an answer
+        with a 5xx status the same login is sent again after each wait of `again`; silence is never asked again. The
+        last try counts, but a refusal then says nothing about the sign-in: the failed try before may have used the
+        login up. The caller has written down before that it asks."""
+        started, busy = time.perf_counter(), False
+        for wait in (*again, None):
+            try:
+                answer = self.adapter.refresh(credentials, timeout=timeout)
+            except DeckError as exc:
+                http, meta = getattr(exc, "http", None), getattr(exc, "meta", None) or {}
+                if wait is not None and http is not None and 500 <= http <= 599:
+                    busy = True
+                    self.sleep(wait)
+                    continue
+                # Claude Code's fixed strings tell an expired login from a revoked one or an account on hold.
+                description = meta.get("error_description")
+                outcome = ("on_hold" if http in (400, 401, 403) and description == HOLD_DESCRIPTION
+                           else "no_answer" if busy and http in (400, 401) and getattr(exc, "detail", None) == "invalid_grant"
+                           else "refused" if http in (400, 401) and getattr(exc, "detail", None) == "invalid_grant"
+                           else "rejected" if http in (400, 401, 403, 429)
+                           # The connection never opened (providers.http): the token never left this Mac.
+                           else "unsent" if meta.get("unsent") is True else "no_answer")
+                diagnostics.log("cli.refresh", lvl="warning", outcome=outcome, http=getattr(exc, "http_class", None),
+                                ms=round((time.perf_counter() - started) * 1000), code=exc.code,
+                                description=description, **note)
+                self._heard(self.clock(), answered=outcome not in ("no_answer", "unsent"))
+                raise with_outcome(exc, outcome)
+            self._heard(self.clock(), answered=True)
+            diagnostics.log("cli.refresh", outcome="ok", http="2xx", ms=round((time.perf_counter() - started) * 1000), **note)
+            return answer
+
+    def _refresh(self, key, *, for_switch=False, for_move=False):
         """(saved, renewed now). A token is consumed only once its owner is confirmed (`verified`):
         directly, or because it was renewed from a confirmed one (the same token family).
 
@@ -618,8 +865,12 @@ class CLIAccounts:
         (engine.login_held): the one it replaced, whose login Recover may put back or Claude Code may hold again
         (renewing it would leave only a spent one), and the one it gave Claude Code. Nor is the outgoing account
         of a switch in progress: switch_cli.perform holds its key lock until the switch commits or rolls back.
-        An open Add terminal account window holds no renewal (begin_enrollment)."""
-        with self.gate(key):
+        An open Add terminal account window holds no renewal (begin_enrollment).
+
+        `for_move` is `renew_now`'s: it renews, or raises. Claude may take minutes to answer then, and a session must
+        be able to renew its own login meanwhile. So Claude Code's locks are held only until it is certain that the
+        login isn't its own and the stash is written. Nothing puts it in afterwards: the caller has the account."""
+        with self.gate(key), ExitStack() as locks:
             self._adopt(key)
             saved = self.target_record(key)
             if saved["identity"] != self.row(key)["identity"]:
@@ -629,94 +880,94 @@ class CLIAccounts:
             if for_switch and saved["health"] == "on_hold":
                 raise TargetError(ON_HOLD, "unsupported")
             now = self.clock()
-            left = expires(saved["credentials"]) - now
-            if not for_switch and left > 60 and now - saved.get("refreshed", 0) < 7 * 86400:
+            left, due = expires(saved["credentials"]) - now, for_switch or for_move
+            if (for_switch and saved.get("link_move") and not self.touched(saved) and left > SWITCH_MARGIN
+                    and 0 <= now - saved.get("refreshed", 0) < PROVEN_FOR
+                    and saved.get("verified") == saved["fingerprint"]):
+                return saved, False       # it came from another Mac a moment ago, and was renewed here to take it
+            if not due and left > 60 and now - saved.get("refreshed", 0) < 7 * 86400:
                 return saved, False
-            if not for_switch and now - saved.get("refresh_attempt", -1e20) < 1800:
+            if not due and now - saved.get("refresh_attempt", -1e20) < 1800:
                 raise DeckError("This terminal login was checked recently. Its last reading is kept.", "busy")
             if self.engine.login_held(saved["identity"]):
                 raise DeckError(RECOVERING, "busy")
-            if self._quiet(key, saved, for_switch):
+            if self._quiet(key, saved, for_switch, for_move):
                 return saved, False
             saved = self._ensure_verified(key, saved, now)
             # Also hold CC's locks across the live comparison and consumption. This
             # closes the race with a concurrent CLI refresh or another file swap.
-            with credential_locks(self.paths, timeout=self.lock_timeout) as check:
-                live_credentials = self.adapter.store.read(missing=True)
-                live_account = object_file(self.paths.claude_user_config, missing=True).get("oauthAccount") or {}
-                try:
-                    live_fingerprint = fingerprint(live_credentials)
-                except DeckError:
-                    live_fingerprint = None
-                if (live_account.get("accountUuid") == saved["identity"] or
-                        live_fingerprint == saved["fingerprint"]):
-                    raise DeckError("Claude Code owns this active login; AccountDeck will not renew it.", "busy")
-                # Asked again: a renewal that got no answer may have held these locks while this one waited.
-                if self._quiet(key, saved, for_switch):
-                    return saved, False
-                check()
-                saved["refresh_attempt"] = now
-                self.vault.put(key, saved)
-                stash = {"before": saved["fingerprint"], "result": None}
-                self.vault.put(self._stash_key(key), stash, generation=False)
-                started = time.perf_counter()
-                try:
-                    credentials = self.adapter.refresh(saved["credentials"], timeout=REFRESH_TIMEOUT)
-                except DeckError as exc:
-                    http, cls = getattr(exc, "http", None), getattr(exc, "http_class", None)
-                    meta = getattr(exc, "meta", None) or {}
-                    # Claude Code's fixed strings tell an expired login from a revoked one or an account on hold.
-                    description = meta.get("error_description")
-                    outcome = ("on_hold" if http in (400, 401, 403) and description == HOLD_DESCRIPTION
-                               else "invalid_grant" if http in (400, 401) and getattr(exc, "detail", None) == "invalid_grant"
-                               else "rejected" if http in (400, 401, 403, 429)
-                               # The connection never opened (providers.http): the token never left this Mac.
-                               else "unsent" if meta.get("unsent") is True else "ambiguous")
-                    diagnostics.log("cli.refresh", lvl="warning", acct=diagnostics.account_ref(key), outcome=outcome,
-                                    http=cls, ms=round((time.perf_counter() - started) * 1000), for_switch=for_switch,
-                                    code=exc.code, description=description)
-                    self._heard(now, answered=outcome not in ("ambiguous", "unsent"))
-                    if outcome == "invalid_grant":
-                        saved["health"] = "needs_signin"
-                        self.vault.put(self._stash_key(key), {**stash, "result": saved}, generation=False)
-                        self._adopt(key)
-                        raise DeckError(REAUTH, "reauth_required") from None
-                    # A definite answer, or a request that never left, did not consume the token. Ambiguous
-                    # network failures retain the intent and are never automatically replayed.
-                    if outcome != "ambiguous":
-                        self.vault.remove(self._stash_key(key))
-                    if outcome == "on_hold":
-                        self._hold(key, saved, now)
-                        error = TargetError(ON_HOLD, "unsupported")
-                    elif outcome in ("rejected", "unsent") and for_switch and left > SWITCH_MARGIN:
-                        return saved, False      # that says nothing about the login, which is unchanged
-                    else:
-                        # This login cannot be used as it is; one with its margin left may still be switched to.
-                        error = TargetError("The terminal login could not be renewed. Its last reading is kept.",
-                                            exc.code, exc.retry_after)
-                    error.http_class = cls        # a provider answer (or its absence) counts as observed
-                    raise error from None
-                self._heard(now, answered=True)
-                new = fingerprint(credentials)
-                saved.update(credentials=credentials, fingerprint=new, refreshed=now, verified=new, health="ok")
-                self.vault.put(self._stash_key(key), {**stash, "result": saved}, generation=False)
-                digest = self.vault.put(key, saved)       # must succeed before a caller sees the access token
-                self.vault.remove(self._stash_key(key))
-                row = self.row(key)
-                self.store.update(key, flags=renewed(dict(row["flags"], health="ok", restorable=True), credentials))
-                self.store.record_generation(key, digest, source="renewal", health="ok")
-                diagnostics.log("cli.refresh", acct=diagnostics.account_ref(key), outcome="ok", http="2xx",
-                                ms=round((time.perf_counter() - started) * 1000), for_switch=for_switch)
-                return saved, True
+            check = locks.enter_context(credential_locks(self.paths, timeout=self.lock_timeout))
+            live_credentials = self.adapter.store.read(missing=True)
+            live_account = object_file(self.paths.claude_user_config, missing=True).get("oauthAccount") or {}
+            try:
+                live_fingerprint = fingerprint(live_credentials)
+            except DeckError:
+                live_fingerprint = None
+            # With no login at all Claude Code owns none, whatever `.claude.json` names (`ask_saved`).
+            if live_fingerprint is not None and (live_account.get("accountUuid") == saved["identity"] or
+                                                 live_fingerprint == saved["fingerprint"]):
+                raise DeckError("Claude Code owns this active login; AccountDeck will not renew it.", "busy")
+            # Asked again: a renewal that got no answer may have held these locks while this one waited.
+            if self._quiet(key, saved, for_switch, for_move):
+                return saved, False
+            check()
+            saved["refresh_attempt"] = now
+            self.vault.put(key, saved)
+            before = saved["fingerprint"]
+            stash = {"before": before, "result": None}
+            self.vault.put(self._stash_key(key), stash, generation=False)
+            patience = {"timeout": MOVE_TIMEOUT, "again": MOVE_RETRIES} if for_move else {}
+            if for_move:
+                locks.close()
+            try:
+                credentials = self._ask(saved["credentials"], **patience, acct=diagnostics.account_ref(key),
+                                        for_switch=for_switch)
+            except DeckError as exc:
+                outcome = exc.outcome
+                if outcome == "refused":
+                    saved["health"] = "needs_signin"
+                    self.vault.put(self._stash_key(key), {**stash, "result": saved}, generation=False)
+                    self._adopt(key)
+                    raise with_outcome(DeckError(REAUTH, "reauth_required"), outcome) from None
+                # A definite answer, or a request that never left, did not consume the token. Ambiguous
+                # network failures retain the intent and are never automatically replayed.
+                if outcome != "no_answer":
+                    self.vault.remove(self._stash_key(key))
+                if outcome == "on_hold":
+                    self._hold(key, saved, now)
+                    error = TargetError(ON_HOLD, "unsupported")
+                elif outcome in ("rejected", "unsent") and for_switch and left > SWITCH_MARGIN:
+                    return saved, False      # that says nothing about the login, which is unchanged
+                else:
+                    # This login cannot be used as it is; one with its margin left may still be switched to.
+                    error = TargetError("The terminal login could not be renewed. Its last reading is kept.",
+                                        exc.code, exc.retry_after)
+                # A provider answer (or its absence) counts as observed.
+                error.http_class = getattr(exc, "http_class", None)
+                raise with_outcome(error, outcome) from None
+            new = fingerprint(credentials)
+            saved.update(credentials=credentials, fingerprint=new, refreshed=self.clock(), verified=new, health="ok")
+            if new != before:
+                saved["touched"] = False     # Claude Code never had this one; the same login it may still remember
+            self.vault.put(self._stash_key(key), {**stash, "result": saved}, generation=False)
+            digest = self.vault.put(key, saved)       # must succeed before a caller sees the access token
+            self.vault.remove(self._stash_key(key))
+            row = self.row(key)
+            self.store.update(key, flags=renewed(dict(row["flags"], health="ok", restorable=True), credentials))
+            self.store.record_generation(key, digest, source="renewal", health="ok")
+            if for_move and new == before:
+                diagnostics.log("cli.refresh_unchanged", lvl="warning", acct=diagnostics.account_ref(key))
+                raise with_outcome(TargetError(UNCHANGED, "unsupported"), "unchanged")
+            return saved, True
 
-    def _quiet(self, key, saved, for_switch):
+    def _quiet(self, key, saved, for_switch, for_move=False):
         """While a renewal got no answer moments ago (QUIET), another could leave one more login uncertain:
-        True when the login goes on as it is (it has the margin left), NO_ANSWER when it cannot; False when
-        a renewal may be sent."""
+        True when the login goes on as it is (it has the margin left), NO_ANSWER when it cannot, and for a move, which
+        needs a renewed one; False when a renewal may be sent."""
         now = self.clock()
         if now >= self.quiet["until"]:
             return False
-        if expires(saved["credentials"]) - now > (SWITCH_MARGIN if for_switch else 60):
+        if not for_move and expires(saved["credentials"]) - now > (SWITCH_MARGIN if for_switch else 60):
             diagnostics.log("cli.refresh", acct=diagnostics.account_ref(key), outcome="quiet", for_switch=for_switch)
             return True
         raise TargetError(NO_ANSWER, "network")
@@ -986,6 +1237,7 @@ class CLIAccounts:
     def set_excluded(self, key, excluded):
         if type(excluded) is not bool:
             raise DeckError("Choose whether to leave this account out.", "invalid")
+        self.unmoved(key)
         with self.gate(key):
             saved = self.vault.get(key)
             saved["excluded"] = excluded
@@ -993,6 +1245,7 @@ class CLIAccounts:
             self.store.update(key, flags=dict(self.row(key)["flags"], excluded=excluded))
 
     def rename(self, key, label):
+        self.unmoved(key)
         with self.gate(key):
             self.engine.accounts.rename(key, label)
             saved = self.vault.get(key)
@@ -1042,6 +1295,12 @@ class CLIAccounts:
             raise DeckError("The saved enrollment folder is outside the private data folder.", "safety")
         self.enrollment = {**saved, "folder": folder}
         self.phase = {"phase": "waiting_exit", "message": "Close the enrollment terminal to finish saving its login."}
+
+    def window(self, identity):
+        """True while the Add terminal account window that brought a login of this account is not cleaned up: the same
+        login is still in its folder, so no move of the account starts (SPEC §6.1)."""
+        session = self.enrollment
+        return bool(session) and session.get("saved") is not None and session.get("identity") == identity
 
     def _prefetch_signin(self):
         """Asks whose the login in the open Add terminal account window is, outside the mutex and while its access
@@ -1093,18 +1352,34 @@ class CLIAccounts:
                 self.engine.bump()
                 return
             # This read happened AFTER observed exit. A valid login (including a repaired
-            # duplicate on cancel) is saved before any helper files can be discarded.
-            if found:
+            # duplicate on cancel) is saved before any helper files can be discarded, and once: when the
+            # clean-up fails and this runs again, the account may have a newer login by then.
+            if found and found["fingerprint"] == session.get("saved"):
+                self.phase = {"phase": "saved", "email": found["email"], "message": f"Saved {found['email']}."}
+            elif found:
                 duplicate = self.store.find("claude_cli", found["identity"]) is not None
                 # Asked while its access token is fresh: expired and never confirmed, it could never go in.
                 if self.owner(found["credentials"]) == found["identity"]:
                     found["verified"] = found["fingerprint"]
-                key = self.save(found, source="enrollment")
-                message = "Already saved — its login was refreshed" if duplicate else f"Saved {found['email']}."
-                for alert in self.store.alerts():     # a sign-in answers what asked for it: read on, it is a false alarm
-                    if alert["kind"] == "credential_expired" and alert["account"] == key:
-                        self.store.update_alert(alert["id"], dismissed=True)
-                self.engine.scheduler.request(key, self.clock())
+
+                def stored():               # once it is stored (saved, or sealed for the link): then only clean up
+                    session.update(saved=found["fingerprint"], identity=found["identity"])
+                    self.vault.put("cli-enrollment", {**self.vault.get("cli-enrollment"), "saved": found["fingerprint"],
+                                                      "identity": found["identity"]}, generation=False)
+                link = placing_link(getattr(self.engine, "link", None))
+                if link is None:
+                    answer = {"kept": self.save(found, source="enrollment")}
+                    stored()
+                else:                       # here, to the Main Mac, or put away: the link decides (SPEC §6.5)
+                    answer = link.deliver("claude_cli", found, discard=stored)
+                key = answer.get("kept")
+                message = answer.get("message") or (
+                    "Already saved — its login was refreshed" if duplicate else f"Saved {found['email']}.")
+                if key:
+                    for alert in self.store.alerts():     # a sign-in answers what asked for it: a false alarm
+                        if alert["kind"] == "credential_expired" and alert["account"] == key:
+                            self.store.update_alert(alert["id"], dismissed=True)
+                    self.engine.scheduler.request(key, self.clock())
                 self.phase = {"phase": "saved", "email": found["email"], "message": message}
             elif not session["cancel"]:
                 self.phase = {"phase": "failed", "message": "The terminal closed before a complete login was saved. Try adding the account again."}

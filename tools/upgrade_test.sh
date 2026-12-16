@@ -22,7 +22,9 @@
 # answering again, a new version that loses a saved sign-in is rolled back and the message names the snapshot, a
 # healthy update succeeds and prints the census, and a downgrade is refused while the service runs. Then, with two
 # Antigravity accounts saved by this build in the folder: an update keeps them and counts them (--dry-run too), and a
-# new version that loses one (its row and its record) is rolled back.
+# new version that loses one (its row and its record) is rolled back. Last, 2.3.0 on a folder that this build has
+# linked to another Mac: a sign-in leaves for that Mac while the new version starts, inside the health check, and the
+# update goes through (SPEC §3.7).
 #
 # Prints one PASS or FAIL line per case and exits 1 when any failed. --downloads DIR is passed to every install
 # (the pinned runtime files, still SHA-256 checked); without it each install downloads them (about 30 MB).
@@ -103,6 +105,38 @@ for email in ("ada@example.test", "bob@example.test"):
         vault.put(agy_key(key), saved_record(email, {"token": {"refresh_token": "synthetic"}, "id_token_email": email},
                                              saved_at=saved))
 print(len(store.agy_accounts()))
+store.close()
+PYTHON
+# This build's code makes a data folder a Linked Mac's (SPEC §3.1 to §3.3): the link's tables, a Claude Code account
+# borrowed from the Main Mac, one given back to it (its row frozen, its record gone), a one-time key. Fixture key.
+cat > "$T/link_data.py" <<'PYTHON'
+import os, sys
+from pathlib import Path
+sys.path.insert(0, os.getcwd())                         # this build's code: run from the checkout
+from accountdeck.core import Store, Vault
+from accountdeck.link.store import LinkStore
+from accountdeck.platform.keychain import VaultCipher
+data = Path(sys.argv[1])
+cipher = VaultCipher(data)
+cipher._key = bytes.fromhex(sys.argv[2])              # the fixture's key; no Keychain access
+vault, store = Vault(data / "vault", protect=cipher), Store(data)
+link, here, main = LinkStore(store), "a1" * 16, "b2" * 16
+link.set_meta(group="0e" * 16, role="linked", mac=here, name="MacBook Pro", main=main, status="active", created=1.0,
+              carrier={"kind": "relay", "url": "https://relay.example.test"})
+link.bump_ledger()
+link.add_peer(main, name="Mac Studio", role="main", x25519=b"x" * 32, ed25519=b"e" * 32, pv_min=1, pv_max=1)
+borrowed, given = [row for row in store.accounts() if row["provider"] == "claude_cli" and row["owner"] == "v2"
+                   and vault.path(row["id"]).exists()][:2]
+link.set_account("claude_cli", borrowed["identity"], main_id="f6" * 16, holder=here, epoch=3, status="held")
+link.add_move("c3" * 16, kind="return", provider="claude_cli", identity=given["identity"], giver=here, receiver=main,
+              epoch=4, side="giver", state="freezing")
+for state in ("sent", "took"):
+    link.set_move("c3" * 16, state)
+link.set_account("claude_cli", given["identity"], main_id="f7" * 16, holder=main, epoch=4, status="held")
+link.update_account(given["id"], owner="moved")
+vault.remove(given["id"])
+vault.put("link-otk-" + "0f" * 8, {"v": 1, "private": "eA==", "made": 1.0})
+print(len(link.accounts()))
 store.close()
 PYTHON
 
@@ -574,6 +608,27 @@ part2_agy_kept() {   # part2_agy_kept ROOT: with two Antigravity accounts saved,
     [ "$(data_hash "$root")" = "$before" ] || why "a data file changed"
 }
 
+part2_linked_move() {   # part2_linked_move ROOT: 2.3.0 on a folder this build linked; a sign-in leaves for another Mac
+                        # while the new version starts, and the count lets it (SPEC §3.7)
+    local root=$1 tree="$T/new-move" log="$T/logs/p2-move" data total
+    data=$(support "$root")
+    (cd "$REPO" && hermetic "$data/runtime/python/bin/python3.14" -E -s -B "$T/link_data.py" "$data" "$KEY") \
+        > "$T/link.out" 2>&1 && [ "$(tail -n 1 "$T/link.out")" = 2 ] \
+        || { show "$T/link.out"; why "this build did not link the made-up folder"; return 1; }
+    copy_tree "$tree" && printf '{"mode": "move"}\n' > "$tree/upgrade-stub.json" || why "no tree" || return 1
+    total=$(rows_in "$root" all) || return 1
+    update_in_root "$root" "$tree" "$log" || { show "$log"; why "the update failed"; return 1; }
+    if [ "$NEW" = 2.3.0 ]; then         # this tree before its version moves on: the same version, other code
+        said "$log" "Checking AccountDeck 2 2.3.0, the version already installed" || return 1
+    else
+        said "$log" "Updating AccountDeck 2 from 2.3.0 to $NEW" || return 1
+    fi
+    said "$log" "Healthy: version $NEW answers on /_health" || return 1
+    said "$log" "All $((total - 1)) saved accounts are still here (1 more, whose sign-in is on another Mac, is no" || return 1
+    [ "$(health_of "$root")" = "$NEW" ] && [ "$(stubs_running "$root")" = 1 ] || why "the service does not answer as $NEW" || return 1
+    ls "$data/vault" | grep -qE '^link-out-[0-9a-f]{32}\.dpapi$' || why "the stub moved no sign-in" || return 1
+}
+
 part2_agy_lost() {   # part2_agy_lost ROOT: a new version that loses an Antigravity account is rolled back
     local root=$1 tree="$T/new-agy-lose" log="$T/logs/p2-agy-lose" data app before previous gone status=0
     data=$(support "$root")
@@ -593,7 +648,7 @@ part2_agy_lost() {   # part2_agy_lost ROOT: a new version that loses an Antigrav
 
 echo "AccountDeck 2 upgrade test: this build is $NEW (temporary folder $T)"
 echo "Part 1: updates under --prefix"
-for old in 2.0.0 2.1.0 2.2.0; do
+for old in 2.0.0 2.1.0 2.2.0 2.3.0; do
     [ "$old" != "$NEW" ] || continue
     run "update $old -> $NEW keeps every account (data unchanged, backups, snapshot, all rows and records read)" part1_update "$old"
 done
@@ -604,7 +659,7 @@ run "2.10.0 is newer than $NEW; going back is refused (also by --dry-run) unless
 run "uninstall.sh removes the program and app-backups/, keeps the data and update-backups/" part1_uninstall
 
 echo "Part 2: updates with a running service (ACCOUNTDECK2_INSTALL_ROOT, fake launchctl/open, stub service)"
-P21="$T/p2-2.1.0" P20="$T/p2-2.0.0"
+P21="$T/p2-2.1.0" P20="$T/p2-2.0.0" P23="$T/p2-2.3.0"
 run "2.1.0 installed with its data and a running service" part2_setup 2.1.0 "$P21"
 run "a busy service (2.1: /_health says so) is refused with nothing changed" part2_busy "$P21" 2.1.0
 run "an unhealthy new version is rolled back: data untouched, the old service answers again" part2_unhealthy "$P21" 2.1.0
@@ -616,6 +671,8 @@ run "a new version that loses an Antigravity account is rolled back" part2_agy_l
 run "2.0.0 installed with its data and a running service" part2_setup 2.0.0 "$P20"
 run "a busy service (2.0: only /api/state says so) is refused with nothing changed" part2_busy "$P20" 2.0.0
 run "a healthy update 2.0.0 -> $NEW succeeds and prints the census" part2_healthy "$P20" 2.0.0
+run "2.3.0 installed with its data and a running service" part2_setup 2.3.0 "$P23"
+run "2.3.0 -> $NEW on a linked folder, with a sign-in moving inside the health check, succeeds" part2_linked_move "$P23"
 
 echo "upgrade test: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

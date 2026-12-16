@@ -53,8 +53,8 @@ __all__ = [
     "FakeProcessController", "get_controller", "run_security", "PIPE", "DEVNULL",
 ]
 
-KINDS = ("claude_desktop", "claude_code", "claude_foreign", "claude_unknown", "codex_tui", "codex_daemon",
-         "codex_daemon_updater", "codex_app_server_child", "codex_desktop", "agy", "other")
+KINDS = ("claude_desktop", "claude_code", "claude_foreign", "claude_unknown", "claude_script", "codex_tui",
+         "codex_daemon", "codex_daemon_updater", "codex_app_server_child", "codex_desktop", "agy", "other")
 CONSUMER_KINDS = frozenset({"codex_tui", "codex_app_server_child", "codex_desktop"})
 # What every Codex 0.161 process holds open under its CODEX_HOME from its first second (exec, TUI, app-server, daemon).
 # Its databases say nothing: T3 Code's homes link them to ~/.codex, and the kernel reports where a link leads.
@@ -78,7 +78,12 @@ NOT_CLAUDE_NAMES = frozenset({"chrome-native-host", "cowork-svc", "shipit"})
 # their own, so they are not agy.
 AGY_NAMES = frozenset({"agy"})
 PROTECTED_NAMES = frozenset({"chrome-native-host", "cowork-svc", "chatgpt", "shipit"})   # never signalled
-CMDLINE_NAMES = frozenset({"codex", "chatgpt"})            # the only rows whose argv is read
+# Claude Code as a script ("claude_script"): npm's package, the copy inside the Agent SDK, or the link `claude` that npm
+# makes. Only a sign-in that is to leave this Mac waits for one (link/moves.py); nothing here stops it, and no plan
+# counts it. A Mac runs many other scripts, which are in no snapshot.
+SCRIPT_RUNTIMES = frozenset({"node", "bun", "deno"})
+CLAUDE_SCRIPT = re.compile(r"(?:^|/)(?:claude-code|claude-agent-sdk)/(?:.+/)?cli\.m?js$|(?:^|/)claude$")
+CMDLINE_NAMES = frozenset({"codex", "chatgpt"})            # the only rows whose argv is read, and kept, whole
 INSPECTED_NAMES = CLAUDE_NAMES | CODEX_NAMES | CODEX_APP_NAMES | NOT_CLAUDE_NAMES | AGY_NAMES
 # Claude Desktop's bundled Claude Code: ~/Library/Application Support/Claude/claude-code/<version>/claude.
 CODE_CHILD_PATH = re.compile(r"/claude/claude-code/[^/]+/claude$", re.IGNORECASE)
@@ -188,7 +193,7 @@ class ProcessInfo:
     path: str | None
     ctime: int                      # start time in FILETIME units (100 ns); 0 if unknown
     family: str | None = None       # bundle id of the enclosing .app; None = none; "?" = could not be read
-    cmdline: str | None = None      # read only for Codex/ChatGPT rows
+    cmdline: str | None = None      # read only for Codex/ChatGPT rows, and what `script_command` keeps of a script's
     kind: str = "other"             # one of KINDS; set by classify()
 
 
@@ -429,6 +434,21 @@ def is_agy(name: str, path: str | None, agy_path: str | None = None) -> bool:
     return bool(name) and (name == own or (len(name) >= 15 and own.startswith(name)))
 
 
+def script_command(argv) -> str | None:
+    """What is kept of the argv of a node, bun or deno: the words that name Claude Code. What else is in there, a
+    secret maybe, is nobody's business here. None when the argv could not be read."""
+    return None if argv is None else shlex.join(word for word in argv if CLAUDE_SCRIPT.search(word))
+
+
+def runs_claude(command: str | None) -> bool:
+    """Whether a script's command line names Claude Code; one that can't be read may. Claude Code also gives itself the
+    title `claude`, which then stands where its command line was."""
+    try:
+        return command is None or any(CLAUDE_SCRIPT.search(word) for word in shlex.split(command))
+    except ValueError:
+        return True
+
+
 def _kind(row: ProcessInfo, desktop: dict, paths, agy_path=None) -> str:
     name = row.name.lower()
     if desktop.get(row.pid) is row:
@@ -459,6 +479,8 @@ def _kind(row: ProcessInfo, desktop: dict, paths, agy_path=None) -> str:
         return "agy"
     if name in CODEX_APP_NAMES and row.family == "?":
         return "codex_desktop"   # cannot tell whether it is the Codex app: count it as a consumer
+    if name in SCRIPT_RUNTIMES and runs_claude(row.cmdline):
+        return "claude_script"
     return "other"
 
 

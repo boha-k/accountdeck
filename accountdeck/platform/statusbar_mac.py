@@ -2,9 +2,10 @@
 
 `AppKitStatusBar` is the StatusBar seam `menubar.MenuBar` talks to. Its setters queue their AppKit work on
 the main thread (`MacApp.call`) and return at once; `alert` waits for the answer. The item keeps its place
-when the owner ⌘-drags it (autosave name), stays narrow (a 16-pt ring plus a short title, so it is not the
-first item macOS hides behind the notch) and draws its ring at 1× and 2×, as a template image whenever the
-ring is in the menu bar's own colour.
+when the owner ⌘-drags it (autosave name), stays narrow (a 16-pt ring, and text only while every account is
+out, so it is not the first item macOS hides behind the notch) and draws its ring at 1× and 2×, as a template
+image whenever the ring is in the menu bar's own colour. In the menu a section's header is an
+`NSMenuItem.sectionHeader` (macOS 14 and later; a disabled line before) and an app's line carries its 14-pt ring.
 
 `start` builds the item in the running app (run.py --app) and starts the menu bar thread. Tests pass their
 own `bar` (and sink); without one, `start` refuses in safe mode and outside the app process.
@@ -18,7 +19,7 @@ import threading
 from .. import config, diagnostics
 from ..config import SafetyViolation
 from .appkit import COMMAND, OPTION, MacApp, NSSize
-from .menubar import QUIT, MenuBar, MenuBarHandle
+from .menubar import LINE_POINTS, QUIT, MenuBar, MenuBarHandle, ring_images
 
 __all__ = ["AppKitStatusBar", "MacApp", "MenuBarHandle", "start"]
 
@@ -46,6 +47,8 @@ class AppKitStatusBar:
         self.waiting = None         # a menu to put in place once the open one closes
         self.builds = deque()       # tags of the menus still on screen, oldest first
         self.removed = False
+        self.headers = False        # NSMenuItem.sectionHeader is there (macOS 14 and later)
+        self.hours24 = True         # the owner's clock, for the menu's times (MenuBar reads it)
         app.call_wait(self._create)
         app.tickers.append(self)
 
@@ -57,6 +60,13 @@ class AppKitStatusBar:
         rt.send(self.item, "setAutosaveName:", rt.string(AUTOSAVE_NAME), restype=None)
         self.button = rt.send(self.item, "button")
         rt.send(self.button, "setImagePosition:", IMAGE_LEFT, restype=None, argtypes=[ctypes.c_long])
+        self.headers = bool(rt.send(rt.cls("NSMenuItem"), "respondsToSelector:", rt.sel("sectionHeaderWithTitle:"),
+                                    restype=ctypes.c_bool, argtypes=[ctypes.c_void_p]))
+        # "HH:mm" or "h:mm a": the hour format of the owner's locale and of System Settings' 24-hour switch.
+        hours = rt.send(rt.cls("NSDateFormatter"), "dateFormatFromTemplate:options:locale:", rt.string("j"), 0,
+                        rt.send(rt.cls("NSLocale"), "currentLocale"),
+                        argtypes=[ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p])
+        self.hours24 = "a" not in (rt.text(hours) or "")
         self._tick()
 
     def _live(self) -> bool:
@@ -117,26 +127,31 @@ class AppKitStatusBar:
         self.app.call(lambda: self._set_image(images, points, template))
 
     def _set_image(self, images, points: int, template: bool) -> None:
-        """One NSImage with a bitmap representation per display scale, so the ring is drawn pixel for pixel
-        on Retina and on 1× displays alike."""
         if not self._live():
             return
+        image = self._image(images, points, template, ACCESSIBILITY_LABEL)
+        try:
+            self.rt.send(self.button, "setImage:", image, restype=None)
+        finally:
+            self.rt.send(image, "release", restype=None)
+
+    def _image(self, images, points: int, template: bool, label: str | None = None):
+        """One NSImage (owned: the caller releases it) with a bitmap representation per display scale, so the ring is
+        drawn pixel for pixel on Retina and on 1× displays alike."""
         rt = self.rt
         size = NSSize(points, points)
         image = rt.send(rt.send(rt.cls("NSImage"), "alloc"), "initWithSize:", size, argtypes=[NSSize])
-        try:
-            for data, _scale in images:
-                blob = rt.send(rt.cls("NSData"), "dataWithBytes:length:", data, len(data),
-                               argtypes=[ctypes.c_char_p, ctypes.c_ulong])
-                rep = rt.send(rt.cls("NSBitmapImageRep"), "imageRepWithData:", blob)
-                if rep:
-                    rt.send(rep, "setSize:", size, restype=None, argtypes=[NSSize])
-                    rt.send(image, "addRepresentation:", rep, restype=None)
-            rt.send(image, "setTemplate:", bool(template), restype=None, argtypes=[ctypes.c_bool])
-            rt.send(image, "setAccessibilityDescription:", rt.string(ACCESSIBILITY_LABEL), restype=None)
-            rt.send(self.button, "setImage:", image, restype=None)
-        finally:
-            rt.send(image, "release", restype=None)
+        for data, _scale in images:
+            blob = rt.send(rt.cls("NSData"), "dataWithBytes:length:", data, len(data),
+                           argtypes=[ctypes.c_char_p, ctypes.c_ulong])
+            rep = rt.send(rt.cls("NSBitmapImageRep"), "imageRepWithData:", blob)
+            if rep:
+                rt.send(rep, "setSize:", size, restype=None, argtypes=[NSSize])
+                rt.send(image, "addRepresentation:", rep, restype=None)
+        rt.send(image, "setTemplate:", bool(template), restype=None, argtypes=[ctypes.c_bool])
+        if label:
+            rt.send(image, "setAccessibilityDescription:", rt.string(label), restype=None)
+        return image
 
     def set_menu(self, items, choose) -> None:
         self.app.call(lambda: self._set_menu(items, choose))
@@ -167,9 +182,18 @@ class AppKitStatusBar:
             if item.separator:
                 rt.send(menu, "addItem:", rt.send(rt.cls("NSMenuItem"), "separatorItem"), restype=None)
                 continue
+            if item.header and self.headers:
+                entry = rt.send(rt.send(rt.cls("NSMenuItem"), "sectionHeaderWithTitle:", rt.string(item.text)), "retain")
+                rt.send(menu, "addItem:", entry, restype=None)
+                rt.send(entry, "release", restype=None)
+                continue
             action = rt.sel("onMenu:") if item.command and not item.submenu else None
             entry = rt.send(rt.send(rt.cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
                             rt.string(item.text), action, rt.string(item.key))
+            if item.ring is not None:
+                image = self._image(ring_images(item.ring, self.is_dark, LINE_POINTS), LINE_POINTS, item.ring.template)
+                rt.send(entry, "setImage:", image, restype=None)
+                rt.send(image, "release", restype=None)
             if action:
                 tag = self.app.menu_tag(lambda command=item.command: choose(command))
                 tags.append(tag)
@@ -283,7 +307,8 @@ def start(engine, *, app=None, bar=None, sink=None, autostart_api=None, open_url
         bar = AppKitStatusBar(app)
         if sink is None:
             from . import notify_mac
-            sink = notify_mac.make_sink(app, on_open=lambda: holder["menubar"].request("open"))
+            # A click on a notification opens the window on the Mac it is about: its key says which (SPEC §7.3).
+            sink = notify_mac.make_sink(app, on_open=lambda key=None: holder["menubar"].request("open", key))
         if autostart_api is None:
             autostart_api = _login_items()
         open_url = open_url or _window_opener(app)
@@ -293,6 +318,7 @@ def start(engine, *, app=None, bar=None, sink=None, autostart_api=None, open_url
                                           open_url=open_url or _refuse_browser, quit=quit or (lambda: None),
                                           open_browser=app.open_url if app is not None else None)
     bar.on_open = lambda: menubar.request("look")      # the main thread only queues it: the menu never waits
+    menubar.on_name = getattr(open_url, "name", None)   # the window's title names this Mac
     ready = threading.Event()
     thread = threading.Thread(target=menubar.run, args=(ready,), name="ad2-menubar", daemon=True)
     thread.start()
@@ -316,13 +342,20 @@ def _window_opener(app):
     """open_url for the menu bar: the dashboard in the app's own window (dashboard_window.py), the browser
     when that window cannot be shown, and any other address (System Settings) with its own app."""
     from . import dashboard_window
-    window = {}
+    window, named = {}, {"mac": None}
 
     def show(url) -> bool:
         if "it" not in window:
             window["it"] = dashboard_window.DashboardWindow(app, app.open_url)
+            window["it"].name(named["mac"])
         window["it"].show(url)
         return True
+
+    def name(mac) -> None:
+        """The name of this Mac changed (or is first known): the window's title says it."""
+        named["mac"] = mac
+        if "it" in window:
+            app.call(lambda: window["it"].name(mac))
 
     def open_url(url):
         if dashboard_window.is_dashboard(url) and app.call_wait(lambda: show(url), default=False):
@@ -330,6 +363,7 @@ def _window_opener(app):
         if dashboard_window.is_dashboard(url):
             diagnostics.log("dashboard.window_unavailable", "warning")
         app.open_url(url)
+    open_url.name = name
     return open_url
 
 

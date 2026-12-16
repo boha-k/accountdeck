@@ -9,6 +9,10 @@
 # in ~/Library/Application Support/AccountDeck2 unless you pass --delete-data, which asks you to type "delete"
 # first; there is no way back from that.
 #
+# On a Linked Mac (one that shows another Mac's accounts), choose Unlink… in Settings › Macs first, so that what it
+# borrowed goes back to your Main Mac. Uninstalled, it keeps that until AccountDeck runs on it again, and
+# --delete-data deletes it.
+#
 # Options:
 #   --delete-data   also delete the data folder (update-backups/ with it), AccountDeck's logs, its lock file and
 #                   the app's own macOS state (window position, dashboard web storage); asks first
@@ -24,6 +28,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'AccountDeck 2 was not removed: %s\n' "$*" >&2; exit 1; }
 
 main() {
+    [ "${LABEL:-}" = local.accountdeck2 ] || { printf '%s\n' 'uninstall.sh: only a part of this file is running, so it stops here. Nothing was changed.' >&2; exit 2; }
     local delete_data=0 prefix="" manage=true base
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -61,7 +66,8 @@ main() {
     if [ "$delete_data" = 1 ]; then
         say "This deletes AccountDeck 2's data folder for good: every saved account sign-in, the settings, the"
         say "usage history and the sign-in snapshots in $support, and the logs in $logs."
-        say "Accounts that are not signed in anywhere else cannot be recovered afterwards."
+        say "Accounts that are not signed in anywhere else cannot be recovered afterwards. On a Linked Mac that"
+        say "includes what it borrowed: choose Unlink… in Settings › Macs first, and it goes back to your Main Mac."
         printf 'Type delete to confirm: '
         read -r answer || true
         [ "$answer" = delete ] || die "you did not type delete. Nothing was changed."
@@ -103,6 +109,11 @@ main() {
         say "Deleted the data folder, the logs and the app's own macOS state."
         say "The vault key stays in your login keychain as \"AccountDeck2 vault\"; it unlocks nothing without"
         say "the deleted data. Keychain Access can delete it."
+        say "If this Mac was ever linked to other Macs, \"AccountDeck2 link ledger\" stays there too. It holds"
+        say "nothing secret, and it keeps a copy of the data you might put back later from using a sign-in that"
+        say "another Mac has: leave it there. If this Mac was still linked, \"AccountDeck2 link\", its keys for"
+        say "the link, stays as well: choose Remove… for this Mac on your Main Mac, then Keychain Access can"
+        say "delete it."
     elif [ -d "$support" ]; then
         say "Your data was kept in $support (bash uninstall.sh --delete-data removes it)."
         if [ -d "$support/update-backups" ]; then

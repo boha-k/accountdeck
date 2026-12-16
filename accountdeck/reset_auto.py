@@ -35,6 +35,8 @@ What it remembers is the `auto` part of resets.py's memory (`Resets.auto`, `Rese
 when, which limits, `open` until a reading settled it, `unsure` while it is not known whether it was used), `failed`
 (tries in a row that used nothing) and `stopped`. `last` is written before the request is sent, as the request key
 is, so a failure after it can never lead to a second reset.
+
+A Linked Mac uses none: its Main Mac decides alone (SPEC §7.1), over the accounts it has.
 """
 import math
 
@@ -290,7 +292,7 @@ def tick(engine):
     prefs, resets = engine.prefs, engine.resets
     auto = resets.auto()
     last = auto.get("last") or {}
-    on = enabled(prefs) and not auto.get("stopped")
+    on = enabled(prefs) and not auto.get("stopped") and engine.link.role != "linked"
     # Nothing is looked at while a job runs or records how it ended: an automatic use under way has written `last`
     # and not yet its request key, which `_settled` would take for a use cut short.
     if not (on or last.get("open")) or engine.runner.busy:
@@ -341,7 +343,7 @@ def tick(engine):
         automatic["marked"] = True
         return True
 
-    automatic = {"confirm": confirm, "why": f"every terminal account was at {BAR}% or more", "limits": list(limits),
+    automatic = {"confirm": confirm, "why": f"every terminal account had {100 - BAR}% left or less", "limits": list(limits),
                  "marked": False, "dropped": False}
     try:
         resets.use_automatically(row, chosen, automatic)
@@ -373,7 +375,10 @@ def _record(engine, op, report, automatic, now):
         resets.set_auto(last={"account": key, "at": now, "limits": list(automatic["limits"]), "open": True,
                               "unsure": False}, failed=None)
         engine.store.event("use-reset", text)
-        _alert(engine, "reset_confirmed", "good", key, f"Limit reset used on {label}", text, now)
+        held = (resets.view(op.row, now)["block"] or {}).get("available")
+        more = "" if held is None else f" {held or 'None'} left on this account."
+        _alert(engine, "reset_confirmed", "good", key, f"Used a limit reset on {label}",     # the event says why
+               f"It refilled the {_names(automatic['limits'])}.{more}", now)
         return
     if getattr(op, "unsure", False):
         # Not known whether it was used: `last` stays as marked, and the open request key holds everything back

@@ -239,6 +239,8 @@ class CodexRenewalTests(SyntheticTestCase):
         with self.helper(meanwhile=session_starts):
             self.engine.action("switch", {"id": target, "plan_id": plan["plan_id"], "consent": "now"})
             self.assertTrue(self.engine.runner.wait(10))
+        record = self.engine.vault.get(self.engine.recovery[0])       # the state names both accounts of it
+        self.assertEqual((record["outgoing_id"], record["target_id"]), (self.key, target))
         # That session renews the login it found in auth.json, the target's, and ends.
         renewed = codex_auth("acct-other", exp=time.time() + 20 * 86400, refresh="rt-other-renewed")
         self.auth.write_text(json.dumps(renewed))

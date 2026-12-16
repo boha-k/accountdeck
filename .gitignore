@@ -6,6 +6,9 @@ test-results/
 *.dpapi
 runtime.json
 node_modules/
+# relay/: what `wrangler dev` writes there.
+relay/.wrangler/
+relay/.dev.vars
 .pytest_cache/
 # AccountDeck 2 runtime files, should a --data folder ever sit inside the checkout.
 service.lock

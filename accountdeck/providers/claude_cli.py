@@ -76,6 +76,7 @@ def plan_of(credentials, account):
 
 
 def profile(credentials, account, now):
+    oauth(credentials)            # asked first: no login and no account is "nobody is signed in", not a mismatch
     if not isinstance(account, dict) or not isinstance(account.get("accountUuid"), str) or not account["accountUuid"]:
         raise DeckError("Claude Code's account identity is not available yet.", "identity")
     return {"provider": "claude_cli", "identity": account["accountUuid"],

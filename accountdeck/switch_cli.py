@@ -52,7 +52,9 @@ class CLITransaction(FileTransaction):
 
     @property
     def wrote(self):
-        return bool(self.doc["changes"] or self.doc.get("keychain_changes"))
+        """Something of Claude Code's may have changed. `clear_account` comes before the login, so its note counts."""
+        change = self.doc.get("oauth_change")
+        return bool(self.doc["changes"] or self.doc.get("keychain_changes") or change and change["after"] is None)
 
     @property
     def repairs(self):
@@ -67,7 +69,9 @@ class CLITransaction(FileTransaction):
         the vault holds a newer login of the pre-switch account (the account whose oauthAccount the switch
         replaced) confirmed as its own, that login with `before`'s shared entries. A refresh token is single
         use: once the vault's login was renewed from `before`, `before` is spent and must never reach Claude
-        Code again. Claude Code still holds what the switch wrote whenever this is asked."""
+        Code again. Claude Code still holds what the switch wrote whenever this is asked. The record says first
+        that Claude Code gets that login (`CLIAccounts.touch`), for which the caller has the account's key lock:
+        none is waited for under Claude Code's locks (`returning`)."""
         service = self.service
         identity = ((self.doc.get("oauth_change") or {}).get("before") or {}).get("accountUuid")
         row = service.store.find("claude_cli", identity) if isinstance(identity, str) and identity else None
@@ -82,8 +86,16 @@ class CLITransaction(FileTransaction):
             return before
         if not newer:
             return before
+        service.touch(row["id"], saved["fingerprint"])
         diagnostics.log("cli.rollback_renewed", acct=diagnostics.account_ref(row["id"]))
         return merge(saved["credentials"], before)
+
+    @property
+    def returning(self):
+        """The id of the account whose login a rollback puts back, or None."""
+        identity = ((self.doc.get("oauth_change") or {}).get("before") or {}).get("accountUuid")
+        row = self.service.store.find("claude_cli", identity) if isinstance(identity, str) and identity else None
+        return row["id"] if row else None
 
     def restore_bytes(self, path, before):
         """The credentials file gets `restore_login`'s login; every other file its own bytes."""
@@ -105,6 +117,21 @@ class CLITransaction(FileTransaction):
                                         "before": current.get("oauthAccount"), "after": copy.deepcopy(target)}
             self.save()
             current["oauthAccount"] = target
+            check()
+            atomic_write(service.paths.claude_user_config, json_bytes(current))
+
+    def clear_account(self):
+        """Takes the account's name out of `.claude.json`, for a login that leaves this Mac (SPEC §6.4 B3), noted as
+        `write_account` notes it: any build's rollback puts it back. It goes before the login does: the other order,
+        cut in half, would leave a name without a login, which says that the account needs a sign-in (`mirror`)."""
+        service = self.service
+        with config_lock(service.paths, timeout=service.lock_timeout) as check:
+            current = object_file(service.paths.claude_user_config, missing=True)
+            if "oauthAccount" not in current:
+                return
+            self.doc["oauth_change"] = {"present": True, "file_present": True, "before": current.pop("oauthAccount"),
+                                        "after": None}
+            self.save()
             check()
             atomic_write(service.paths.claude_user_config, json_bytes(current))
 
@@ -240,17 +267,43 @@ def _undoing(service, tx):
         raise
 
 
+def _ghost(service, credentials):
+    """True when these credentials are a login that this Mac gave away, used up or put away (CLIAccounts.ghost)."""
+    try:
+        fp = fingerprint(credentials)
+    except DeckError:                 # no login in them
+        return False
+    return service.ghost(fp)
+
+
+def _typed_over(moves, tx, put):
+    """A login typed by hand that this switch put away (§6.14) is decided by what Claude Code holds once the switch is
+    over. One that Recover still has waits for the link's pass (Moves._typed_leftover)."""
+    if put and (not tx.wrote or tx.doc["status"] in ("complete", "rolled_back")):
+        try:
+            moves.typed_left(put[0])
+        except Exception as exc:                # noqa: BLE001 - the switch is over either way; the pass decides it then
+            diagnostics.log("link.typed_left_failed", lvl="warning", error_type=type(exc).__name__)
+
+
 def perform(service, key):
     """§6, shared by manual/automatic/Undo switches; returns the outgoing account id.
 
     Locks, in the order every terminal path takes them (CLIAccounts): the mutex, the target's key lock, the
     outgoing account's key lock, then Claude Code's locks, under which no key lock is waited for. The
     outgoing account's key lock is held until the switch commits or rolls back, so its login, which a
-    rollback puts back, is not renewed meanwhile (CLIAccounts._refresh)."""
+    rollback puts back, is not renewed meanwhile (CLIAccounts._refresh). Of an account that is on its way to
+    another Mac neither is waited for (`unmoved`): a move keeps its key lock while it renews the login."""
     service.guard()
-    with service.mutex, service.key_lock(key), ExitStack() as locks:
+    with service.mutex, ExitStack() as locks:
         # An open Add terminal account window does not stop it: that sign-in has its own folder and Keychain
         # item (CLIAccounts.begin_enrollment).
+        moves = getattr(getattr(service.engine, "link", None), "moves", None)
+        if moves is not None and (busy := moves.signing_out("claude_cli")):
+            raise DeckError(busy, "busy")       # a copied Mac: F3 takes the copied login out first (§6.11)
+        service.unmoved(key)
+        service.steady()
+        locks.enter_context(service.key_lock(key))
         row = service.row(key)
         service.require_local(key)
         target = service.target_record(key)
@@ -265,7 +318,10 @@ def perform(service, key):
             raise DeckError("Your terminals already use this account.", "invalid")
         outgoing_row = service.store.find("claude_cli", live_identity) if live_identity else None
         held = outgoing_row["id"] if outgoing_row else None
-        if held:
+        # A login typed by hand that can't be saved as its account's: the switch puts it away and goes on (§6.14).
+        typed = held is not None and moves is not None and moves.leaves_typed("claude_cli", outgoing_row)
+        if held and not typed:
+            service.unmoved(held)       # a new login of an account on the move: it stays where it is until that ends
             locks.enter_context(service.key_lock(held))
         # Renewed now, its recovery stash written first: a dead login fails here and needs sign-in, instead
         # of failing in every terminal later (CLIAccounts._refresh says when the switch goes ahead without).
@@ -273,7 +329,8 @@ def perform(service, key):
         # Claude Code renews whatever is swapped in, so only a login confirmed as this account's goes in.
         target = service.verified(key, target)
         store = service.adapter.store
-        tx = CLITransaction(service)
+        tx, put = CLITransaction(service), []
+        locks.callback(_typed_over, moves, tx, put)     # once the switch is over, still under the mutex
         with _undoing(service, tx):
             with credential_locks(service.paths, timeout=service.lock_timeout, storage_write=store.storage_lock) as check:
                 service.guard()
@@ -295,8 +352,10 @@ def perform(service, key):
                 known = service.store.find("claude_cli", account_uuid) if account_uuid else None
                 if (known["id"] if known else None) != held:
                     raise DeckError(CHANGED, "busy")     # that account's key lock cannot be taken under these locks
-                if absent and account_uuid is None:
-                    previous = None
+                if account_uuid is None and (absent or not credentials.get("claudeAiOauth")):
+                    previous = None         # nobody is signed in: never was, or the login left for another Mac
+                elif _ghost(service, credentials):
+                    previous = held         # an old login that a session wrote back is saved for nobody
                 else:
                     try:
                         outgoing = profile(credentials, config.get("oauthAccount"), service.clock())
@@ -311,8 +370,12 @@ def perform(service, key):
                         # known yet does not stop the switch (an outage of that endpoint would stop every one).
                         if service.owners.get(outgoing["fingerprint"]) not in (None, outgoing["identity"]):
                             raise DeckError(DISAGREE, "identity")
-                        # Its cross-check refuses a login another record holds rather than wait for that key lock.
-                        previous = service.save(outgoing, source="sync-back", drop=False)
+                        if typed:
+                            put.append(moves.put_typed_away("claude_cli", outgoing))
+                            previous = None     # no Undo: the account is where it was (§6.14)
+                        else:
+                            # Its cross-check refuses a login another record holds rather than wait for that key lock.
+                            previous = service.save(outgoing, source="sync-back", drop=False)
                 composed = merge(target["credentials"], credentials)
                 expected_shared = shared(credentials)
                 account = target.get("oauthAccount") or {"accountUuid": target["identity"],
@@ -346,11 +409,14 @@ def repair(service, key):
     refresh token is sent: a login AccountDeck hands over needs no renewal, Claude Code renews
     what it gets. True when the login went in, False when it no longer should (one Claude Code renewed since stays)."""
     service.guard()
-    with service.mutex, service.key_lock(key):
+    with service.mutex, ExitStack() as locks:
+        service.unmoved(key)
+        service.steady()
+        locks.enter_context(service.key_lock(key))
         row = service.row(key)
         service.require_local(key)
-        if service.mirror() != row["identity"]:
-            return False
+        if service.mirror() != row["identity"] or _ghost(service, service.adapter.store.read(missing=True)):
+            return False                # what the link replaces is no login of this account, whatever the name says
         target = service.target_record(key)
         if target["identity"] != row["identity"] or (target.get("oauthAccount") or {}).get("accountUuid", target["identity"]) != row["identity"]:
             raise TargetError("The saved terminal login has a different identity.", "identity")
@@ -386,6 +452,7 @@ def repair(service, key):
                 tx.doc["oauth_change"] = {"present": True, "file_present": True, "before": copy.deepcopy(account),
                                           "after": copy.deepcopy(account)}
                 tx.save()     # encrypted recovery exists before the live write
+                service.touch(key, target["fingerprint"])
                 check()
                 tx.write_login(merge(target["credentials"], credentials))
                 check()
@@ -419,7 +486,8 @@ def environment_failure(exc):
 
 
 class CLISwitch(Operation):
-    """A terminal switch; `kind` "repair" gives the account in use its saved login instead (`repair`)."""
+    """A terminal switch; `kind` "repair" gives the account in use its saved login instead (`repair`), and "link" is a
+    switch to a sign-in that just came to this Mac, or came back to it (link/moves.py)."""
 
     def __init__(self, engine, key, *, kind="manual", reason=""):
         row = engine.cli.row(key)
@@ -457,9 +525,12 @@ class CLISwitch(Operation):
             now = self.engine.clock()
             with cli_auto.history(self.engine) as history:
                 history.update(left=previous, left_at=now, exhausted=False)    # any switch, manual too, ends it
-                if self.auto_kind == "manual":
-                    # The user's own choice, Undo included: cli_policy holds it against the threshold switch.
-                    history["manual_at"], history["manual_for"] = now, self.account
+                if self.auto_kind in ("manual", "link"):
+                    if self.auto_kind == "manual":
+                        # The user's own choice, Undo included: cli_policy holds it against the threshold switch.
+                        history["manual_at"], history["manual_for"] = now, self.account
+                    else:       # a sign-in that came from another Mac (link/moves.py): there is nothing to go back to
+                        history.pop("manual_for", None)
                     if history.get("last"):
                         history["last"]["undo_until"] = now
                 else:
@@ -471,7 +542,7 @@ class CLISwitch(Operation):
                     if self.auto_kind == "early":
                         history["early_at"] = now
             self.report.update(verified="verified", summary=f"Terminals now use {self.label}. Open terminals switch on their next message; the first reply may be slower.")
-            self.engine.notice(self.report["summary"], "good")
+            self.engine.notice(self.report["summary"], "good", sticky=False)      # the list says it live
             diagnostics.log("cli.switched", acct=diagnostics.account_ref(self.account), kind=self.auto_kind)
             manifest.set("verification.result", "verified").set("kind", self.auto_kind).finish()
 
@@ -509,6 +580,8 @@ def plan(engine, key, purpose="switch"):
         # Only an interrupted terminal switch holds one: a Claude Desktop or Codex recovery touches none of its files.
         if engine.runner.busy or engine.recovering("claude_cli"):
             raise DeckError("Finish the current operation or recovery first.", "busy")
+        service.unmoved(key)
+        service.steady()
         if row["flags"].get("health") == "on_hold":
             raise DeckError(ON_HOLD, "unsupported")
         if row["flags"].get("health") == "needs_signin":
@@ -558,8 +631,12 @@ def recover(engine, *, automatic=False):
                     tx.rollback()        # puts nothing back
                     repaired = True
             if undo:
-                with credential_locks(service.paths, timeout=min(RETRY_LOCKS, service.lock_timeout) if automatic else service.lock_timeout,
-                                      storage_write=service.adapter.store.storage_lock):
+                with ExitStack() as locks:
+                    for key in {tx.returning for tx in undo} - {None}:
+                        locks.enter_context(service.key_lock(key))
+                    locks.enter_context(credential_locks(
+                        service.paths, timeout=min(RETRY_LOCKS, service.lock_timeout) if automatic else service.lock_timeout,
+                        storage_write=service.adapter.store.storage_lock))
                     for tx in undo:
                         try:
                             tx.rollback()
@@ -632,7 +709,7 @@ def auto_recover(engine, *, ending=False):
             wait["told"] = True
             if engine.prefs.get("alerts_enabled"):
                 title, message = engine.recovery_words()
-                engine.store.add_alert({"kind": "switch_result", "level": "critical", "account": None, "window": None,
+                engine.store.add_alert({"kind": "switch_result", "level": "critical", "account": None, "window": "claude_cli",
                                         "title": title, "message": message, "at": now})
         engine.bump()
         return None

@@ -19,6 +19,10 @@ session). What it does comes from <app folder>/upgrade-stub.json ({"mode": ...})
                at start it takes the first Antigravity account out, its row in antigravity_accounts and every copy of
                its record (vault/agy-<id>*.dpapi), as a new version that loses one would; the records and the database
                as it was go to <root>/lost-antigravity/; healthy otherwise
+  move         at start a sign-in leaves for another Mac, as linked Macs move them (SPEC §3.7): the first Claude Code
+               account used here is frozen (owner moved) and its record becomes vault/link-out-<id>.dpapi, and the first
+               row whose sign-in another computer has and that has no record goes, as the end of a link takes it away;
+               healthy otherwise
 It refuses to run on the real data folder.
 """
 import http.server
@@ -91,6 +95,20 @@ def main():
             db.close()
         for path in (data / "vault").glob("agy-%s*.dpapi" % key):
             shutil.move(path, lost / path.name)
+    if mode == "move":
+        vault = data / "vault"
+        db = sqlite3.connect(data / "accounts.sqlite3")
+        try:
+            rows = db.execute("SELECT id, provider, owner FROM accounts ORDER BY id").fetchall()
+            saved = {path.name[:-len(".dpapi")] for path in vault.glob("*.dpapi")}
+            gone = next(key for key, _, owner in rows if owner in ("moved", "on_pc") and key not in saved)
+            lent = next(key for key, provider, owner in rows if provider == "claude_cli" and owner == "v2" and key in saved)
+            db.execute("DELETE FROM accounts WHERE id = ?", (gone,))
+            db.execute("UPDATE accounts SET owner = 'moved' WHERE id = ?", (lent,))
+            db.commit()
+        finally:
+            db.close()
+        os.replace(vault / (lent + ".dpapi"), vault / ("link-out-%s.dpapi" % lent))
     token, session, cookie = secrets.token_urlsafe(24), secrets.token_urlsafe(24), "accountdeck2_stub"
     started = time.monotonic()
     pending = {"kind": "switch", "provider": "claude_cli", "phase": "applying"} if mode == "busy" else None

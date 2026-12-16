@@ -1,9 +1,10 @@
 #!/bin/bash
-# The developer gate: lint, the unit tests in safe mode, the syntax of the shell scripts, the dashboard and the workflow
-# files, a smoke run of every demo scenario with its /api/state checked against the contract, and the shape of the
-# doctor's report. Nothing here touches the live service, the real accounts or the login keychain.
+# The developer gate: lint, the unit tests in safe mode, the syntax of the shell scripts, the dashboard, the relay and
+# the workflow files, a smoke run of every demo scenario with its /api/state checked against the contract, and the
+# shape of the doctor's report. Nothing here touches the live service, the real accounts or the login keychain.
 #
-#     tools/check.sh [unittest arguments…]     e.g. tools/check.sh -k test_mac_platform
+#     tools/check.sh                           each test file in a process of its own, several at once
+#     tools/check.sh [unittest arguments…]     the tests in one process, e.g. tools/check.sh -k test_mac_platform
 #
 # ACCOUNTDECK_PYTHON names another Python 3.14 with cryptography (CI has its own); the installed runtime is the default.
 set -euo pipefail
@@ -27,7 +28,7 @@ trap 'rm -rf "$T"' EXIT
 if [ -z "${ACCOUNTDECK_BASELINES:-}" ]; then
     found=() names=()
     if [ -e .git ] && command -v git >/dev/null 2>&1; then
-        for version in 2.0.0 2.1.0 2.2.0; do
+        for version in 2.0.0 2.1.0 2.2.0 2.3.0; do
             git rev-parse --verify --quiet "v$version^{commit}" >/dev/null || continue
             mkdir "$T/release-$version"
             git archive "v$version" | tar -x -C "$T/release-$version"
@@ -45,29 +46,36 @@ else
 fi
 export ACCOUNTDECK_BASELINES
 
-# Synthetic roots must sit under the temporary folder the tests see (procs.register_test_root).
-env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m unittest discover -s tests -t . "$@"
+# Synthetic roots must sit under the temporary folder the tests see (procs.register_test_root). Without arguments each
+# test file gets a TMPDIR of its own inside $T (tests/__main__.py).
+if [ $# -eq 0 ]; then
+    env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m tests
+else
+    env TMPDIR="$T" ACCOUNTDECK_SAFE_MODE=1 "$PY" -E -s -m unittest discover -s tests -t . "$@"
+fi
 
 for script in install.sh uninstall.sh get.sh tools/*.sh; do
     if [ "$script" = get.sh ] && [ ! -f get.sh ]; then continue; fi       # get.sh is new; an older tree has none
     bash -n "$script" || { echo "FAIL: $script has a syntax error" >&2; exit 1; }
 done
-# The dashboard's JavaScript: with node when it is installed, else with the JavaScriptCore shell every Mac has (the
-# engine of the app's own window).
+# The dashboard's JavaScript and the relay's: with node when it is installed, else with the JavaScriptCore shell every
+# Mac has (the engine of the app's own window). The relay's Worker is a module, which node tells by the name's ending.
 JSC=/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc
-js_syntax=()
+js_syntax=() module_syntax=()
 if command -v node >/dev/null 2>&1; then
-    js_syntax=(node --check)
+    js_syntax=(node --check) module_syntax=(node --check)
 elif [ -x "$JSC" ]; then
-    js_syntax=("$JSC" -e "checkSyntax(arguments[0])" --)
+    js_syntax=("$JSC" -e "checkSyntax(arguments[0])" --) module_syntax=("$JSC" -e "checkModuleSyntax(read(arguments[0]))" --)
 fi
 if [ "${#js_syntax[@]}" -gt 0 ]; then
     for script in accountdeck/web/js/*.js; do
         "${js_syntax[@]}" "$script" || { echo "FAIL: $script has a syntax error" >&2; exit 1; }
     done
-    echo "shell and dashboard syntax: PASS"
+    cp relay/worker.js "$T/worker.mjs"
+    "${module_syntax[@]}" "$T/worker.mjs" || { echo "FAIL: relay/worker.js has a syntax error" >&2; exit 1; }
+    echo "shell, dashboard and relay syntax: PASS"
 else
-    echo "shell syntax: PASS; dashboard syntax: skipped (no node or jsc here)"
+    echo "shell syntax: PASS; dashboard and relay syntax: skipped (no node or jsc here)"
 fi
 # A workflow file that is not valid YAML fails as a run of its own, which no pull request shows; release.yml would
 # first say so on a release tag.

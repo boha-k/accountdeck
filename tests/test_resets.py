@@ -378,6 +378,19 @@ class LimitResetTests(SyntheticTestCase):
             self.assertEqual(self.account(engine, cli)["resets"]["available"], 1)
             engine.stop()
 
+    def test_a_fable_resets_plan_says_what_it_refills_and_no_more(self):
+        # The refill line and the sentence under it agree: Fable's weekly limit, and its session limit if it has one,
+        # not all weekly usage (`resets._limit_reached`; DESIGN §0 point 28).
+        engine = self.engine()
+        cli, _identity, _org = self.terminal_account(engine, "cli", fable_grant("grant_fable"))
+        self.read(engine, cli)
+        plan = engine.action("reset-plan", {"id": cli})["plan"]
+        self.assertEqual([choice["restores"] for choice in plan["choices"]],
+                         ["Fable’s weekly limit, and its session limit if it has one"])
+        self.assertEqual(plan["effects"][0], "The selected reset restores the allowance described above. A Fable reset "
+                                             "does not refill all weekly usage. The day the weekly limits reset stays "
+                                             "the same.")
+
     def test_the_last_look_refuses_a_reset_that_changed_since_the_plan(self):
         engine = self.engine()
         cli, cli_identity, _org = self.terminal_account(engine, "cli")
@@ -608,12 +621,13 @@ class AutomaticResetTests(SyntheticTestCase):
         self.assertEqual(self.look(), ["a_weekly"])
         report = engine.runner.snapshot()["report"]
         self.assertEqual((report["kind"], report["outcome"]), ("use-reset", "success"))
-        said = (f"AccountDeck used one Weekly reset on {engine.store.account(self.alpha)['label']} by itself: every "
-                "terminal account was at 97% or more.")
-        self.assertEqual(engine.store.events(1)[0]["message"], said)
+        label = engine.store.account(self.alpha)["label"]
+        self.assertEqual(engine.store.events(1)[0]["message"], f"AccountDeck used one Weekly reset on {label} by itself: "
+                                                               "every terminal account had 3% left or less.")
         alert = engine.store.alerts()[0]
-        self.assertEqual((alert["kind"], alert["level"], alert["account"], alert["message"]),
-                         ("reset_confirmed", "good", self.alpha, said))
+        self.assertEqual((alert["kind"], alert["level"], alert["account"], alert["title"], alert["message"]),
+                         ("reset_confirmed", "good", self.alpha, f"Used a limit reset on {label}",
+                          "It refilled the weekly limit. None left on this account."))
         self.assertEqual(engine.snapshot()["providers"]["claude_cli"]["auto_reset"]["last"]["account"], self.alpha)
         # Auto-switch waits for the reading that shows the room, and that reading settles the reset.
         self.assertIn("after its limit reset", cli_auto.paused(engine))

@@ -37,10 +37,10 @@ from ..updates import update_command
 from ..procs import (
     AGY_ENV, CHANGED_MESSAGE, CMDLINE_NAMES, CODEX_APP_BUNDLE_IDS, DAEMON_EXIT_WAIT, DAEMON_START_WAIT,
     DAEMON_STOP_MARGIN, DEVNULL, INSPECTED_NAMES, KINDS, LAUNCH_FAILED_MESSAGE, PIPE, REMEMBERED_LIMIT,
-    SAFE_MODE_MESSAGE, ConsentToken,
+    SAFE_MODE_MESSAGE, SCRIPT_RUNTIMES, ConsentToken,
     ProcessController, ProcessInfo, _check_spawn_target, _family_attribution, _is_owned_pid, _is_registered,
     _is_test_bundle_id, _log, _refusal, filetime, is_agy, is_code_child_path, is_test_owned_path, process_name,
-    with_kinds)
+    script_command, with_kinds)
 from . import facts_mac, libproc
 from .libproc import BUNDLE_ID_PATTERN, OS_ERROR, bundle_family, valid_pid
 
@@ -131,9 +131,12 @@ class MacProcessController(ProcessController):
             return None
         ctime = info.ctime
         command = None
-        if ctime and name.lower() in CMDLINE_NAMES:
+        if ctime and name.lower() in CMDLINE_NAMES | SCRIPT_RUNTIMES:
             argv = libproc.parse_procargs2(lib.procargs(pid))
-            command = shlex.join(argv) if argv is not None else None
+            if name.lower() in SCRIPT_RUNTIMES:
+                command = script_command(argv)
+            else:
+                command = shlex.join(argv) if argv is not None else None
         if ctime:
             # Everything read above must belong to the process the start time names: a pid reused meanwhile
             # leaves an unknown row (start time 0, family "?"), which nothing acts on.
@@ -145,8 +148,9 @@ class MacProcessController(ProcessController):
 
     def _relevant(self, name: str, path: str | None) -> bool:
         """Whether a process is one of Claude's, Codex's or agy's: by name, by the app bundle it runs from, or (agy)
-        by being the file the agy AccountDeck found resolves to (`agy_path`, procs.is_agy)."""
-        if name.lower() in INSPECTED_NAMES or is_agy(name, path, self.agy_path):
+        by being the file the agy AccountDeck found resolves to (`agy_path`, procs.is_agy). A node, bun or deno may be
+        Claude Code; its command line tells (`snapshot`)."""
+        if name.lower() in INSPECTED_NAMES | SCRIPT_RUNTIMES or is_agy(name, path, self.agy_path):
             return True
         if not path or ".app/" not in path.lower():
             return False
@@ -176,6 +180,9 @@ class MacProcessController(ProcessController):
             row = self._row(pid, path)
             if row is None:
                 continue
+            if name.lower() in SCRIPT_RUNTIMES and (
+                    not row.ctime or with_kinds([row], self.paths, agy_path=self.agy_path)[0].kind == "other"):
+                continue        # another program, or another user's, who has that user's sign-ins and not this one's
             if synthetic:
                 # Keep the real machine out of synthetic runs: only rows a test owns or placed under a test root.
                 if not (self._owns(pid, row.ctime) or (inspected and is_test_owned_path(row.path))):

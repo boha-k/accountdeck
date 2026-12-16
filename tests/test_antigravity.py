@@ -168,7 +168,7 @@ class SwitchTests(AgyCase):
         self.assertEqual((self.holds(), self.saved_email(beta), self.transactions()), (ALPHA, BETA, []))
         self.assertEqual(self.block()["active"], alpha)
         label = self.engine.store.agy_account(alpha)["label"]
-        self.assertIn(f"Switched Antigravity to {label}.", [a["title"] for a in self.engine.snapshot()["alerts"]])
+        self.assertIn(f"Switched Antigravity to {label}", [a["title"] for a in self.engine.snapshot()["alerts"]])
         self.assertEqual(self.named(alpha, beta, dave["id"]), set())
         # Switching away from an account that is not saved saves it first.
         self.sign_in(CAROL)
