@@ -1,17 +1,20 @@
-/* AccountDeck 2 — the list: every other account of the app you picked, one row each, under a header that stands over the
- * columns. The account in use is the card, never a row. */
+/* AccountDeck 2 — the accounts: one table for each app that has any, every account a row with its limits as long bars.
+ * A Claude Code row always has its three: 5-hour, weekly and Fable 5.1 weekly. The account in use stands first, marked.
+ * Under the tables, one quiet line adds an account of an app that has none yet; with no account at all, the first-run
+ * page. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { el, icon, button, ring, maskEmail } = AD.dom;
+  const { el, icon, button, avatar, badge, mark, maskEmail } = AD.dom;
   const { t } = AD;
 
   const TERMINALS = 'claude_cli';
   const AGY = 'antigravity';
-  const MANY = 12;                             // above this many rows: closer together, with a filter
+  const MANY = 12;                             // above this many rows a table gets a filter
   const HOUR = 3600;
+  const SPOTLIGHT_MS = 1400;
 
-  // ---- The order, the owner's choice on this Mac, the same for every app ------------------------------------------
+  // ---- The order, the owner's choice on this Mac, the same for every table -----------------------------------------
 
   const SORT_KEY = 'ad2.terminalSort';
   let sort = storedSort();
@@ -35,40 +38,38 @@
     AD.app.draw();
   }
 
-  function sortButton() {
+  // The orders a table can stand in: Fable 5.1's only for Claude Code, the 5-hour one only where that limit shows.
+  const sortsOf = (app, session) => AD.model.SORTS.filter((choice) => (choice !== 'fable' || app === TERMINALS) && (choice !== 'session' || session));
+
+  function sortButton(app, choices, now) {
     const L = AD.copy.list;
-    const name = `${L.sort}: ${L.sorts[AD.model.SORTS.indexOf(sort)]}`;
-    const open = (event) => AD.menu.show(event.currentTarget, AD.model.SORTS.map((choice, i) => (
-      { text: L.sorts[i], radio: true, checked: choice === sort, run: () => sortBy(choice) })), { label: L.sort });
-    return button('', open, { kind: 'round', icon: 'updown', haspopup: 'menu', label: name, title: name, attrs: { id: 'sort' } });
+    const name = (choice) => L.sorts[AD.model.SORTS.indexOf(choice)];
+    const open = (event) => AD.menu.show(event.currentTarget, choices.map((choice) => (
+      { text: name(choice), radio: true, checked: choice === now, run: () => sortBy(choice) })), { label: L.sort });
+    return [el('span', { class: 'section-actions__label', 'aria-hidden': 'true' }, AD.copy.section.sortBy),
+      button(name(now), open, { popup: true, haspopup: 'menu', label: `${L.sort}: ${name(now)}`, attrs: { id: `sort-${app}` } })];
   }
 
   // ---- The filter ---------------------------------------------------------------------------------------------------
 
-  let filter = { view: null, text: '' };       // what is typed, and the app and Mac it is about: elsewhere the field is empty
+  let filter = { view: null, text: '' };       // what is typed, and the table and Mac it is about: elsewhere the field is empty
 
-  const viewOf = (ctx) => `${ctx.mac.ref} ${ctx.app}`;
-  const typed = (ctx) => (filter.view === viewOf(ctx) ? filter.text : '');
+  const viewOf = (app, ctx) => `${ctx.mac.ref} ${app}`;
+  const typed = (app, ctx) => (filter.view === viewOf(app, ctx) ? filter.text : '');
 
-  function search(count, ctx) {
+  function search(app, count, ctx) {
     const text = t(AD.copy.list.filter, { n: count });
     const change = (event) => {
-      filter = { view: viewOf(ctx), text: event.currentTarget.value };
+      filter = { view: viewOf(app, ctx), text: event.currentTarget.value };
       AD.app.draw();
     };
-    return el('label', { class: 'search', key: `filter ${viewOf(ctx)}` }, icon('search', { small: true }),
-      el('input', { class: 'field field--search', type: 'search', value: typed(ctx), placeholder: text, 'aria-label': text, autocomplete: 'off', spellcheck: 'false', on: { input: change, search: change } }));
+    return el('label', { class: 'search', key: `filter ${viewOf(app, ctx)}` }, icon('search', { small: true }),
+      el('input', { class: 'field field--search', type: 'search', value: typed(app, ctx), placeholder: text, 'aria-label': text, autocomplete: 'off', spellcheck: 'false', on: { input: change, search: change } }));
   }
 
   const matches = (account, text) => `${account.label} ${account.email || ''}`.toLowerCase().includes(text.trim().toLowerCase());
 
-  // ---- The header ------------------------------------------------------------------------------------------------------
-
-  // What is left across the accounts auto-switch may use, as the server adds it up; only where a total makes sense.
-  function poolOf(ctx) {
-    const pool = ctx.app === TERMINALS && !ctx.own && !ctx.loading ? (ctx.state.providers[TERMINALS] || {}).pool : null;
-    return pool && pool.counted > 1 ? pool : null;
-  }
+  // ---- What stands over a table ---------------------------------------------------------------------------------------
 
   /** Why Switch is off while a job runs on the Mac you look at: "Switching waits for the Claude Desktop switch to finish."
    * The menu says the same (menubar.py `_busy`). */
@@ -77,158 +78,254 @@
     return job.kind === 'switch' && AD.copy.app[job.provider] ? t(L.waitsSwitch, { app: AD.copy.app[job.provider] }) : L.waitsAction;
   }
 
-  // The line under the title: what the other accounts mean for you, in one sentence.
-  function note(ctx, inUse, others, pool) {
+  const readThere = (account, ctx) => AD.accounts.borrowed(account, ctx) && account.place !== 'here';
+
+  /** How old the newest reading of the Main Mac's accounts of this app is, in words ("2 h"), when it is over an hour;
+   * else null. */
+  function mainAge(app, ctx) {
+    const now = ctx.now / 1000;
+    const newest = Math.max(0, ...AD.model.accounts(app, ctx.state).filter((one) => readThere(one, ctx)).map((one) => one.last_good_at || 0));
+    return newest && now - newest > HOUR ? AD.age(now - newest) : null;
+  }
+
+  // One sentence about the whole table, when there is one: a reason that covers every row stands here once, and on no
+  // row (DESIGN §0 point 28).
+  function note(app, ctx, others) {
     const L = AD.copy.list;
-    const label = inUse ? AD.accounts.label(inUse) : '';
-    if (!others.length) return inUse && !ctx.readOnly ? { text: t(L.noMoreLead, { label }) } : null;      // read-only adds none
-    // A reason that covers the list stands here once, and on no row (DESIGN §0 point 28).
-    const covers = AD.accounts.covering(ctx);
-    if (ctx.own && AD.model.SHARED.has(ctx.app)) {
-      if (!ctx.linkDown) return covers ? { text: covers.text, tone: 'warn' } : null;
-      if (ctx.behind) return { text: t(L.updateFirst, { mac: ctx.behind.name }), tone: 'warn' };
-      const age = mainAge(ctx);                      // all of the Main Mac's readings are old: said here, not on each row
-      return { text: age ? t(L.noSwitchingOld, { main: ctx.main, age }) : t(L.noSwitching, { main: ctx.main }), tone: 'warn' };
+    const warn = (text) => ({ text, level: 'warn', icon: 'warning' });
+    const info = (text) => ({ text, level: 'info', icon: 'info' });
+    if (!others.length) return null;
+    const covers = AD.accounts.covering(ctx, app);
+    if (ctx.own && AD.model.SHARED.has(app)) {
+      if (!ctx.linkDown) return covers ? warn(covers.text) : null;
+      if (ctx.behind) return warn(t(L.updateFirst, { mac: ctx.behind.name }));
+      const age = mainAge(app, ctx);                 // all of the Main Mac's readings are old: said here, not on each row
+      return warn(age ? t(L.noSwitchingOld, { main: ctx.main, age }) : t(L.noSwitching, { main: ctx.main }));
     }
-    if (covers) return { text: covers.text, tone: 'warn' };
-    if (ctx.running && !ctx.off) return { text: waits(ctx.running) };
-    if (ctx.old) return ctx.heard ? { text: t(L.asOf, { clock: AD.clock(ctx.heard) }) } : null;
-    if (!pool) return null;
-    const { runway } = ctx.state.providers[TERMINALS];
-    const ends = ctx.needs.items.find((item) => item.kind === 'runway');
-    if (ends) return { text: t(inUse ? L.withOut : L.togetherOut, { label, when: AD.needs.around(ends.args.runs_out_at) }), tone: 'warn' };
-    // They last only when the forecast is sure of it: after an idle night it isn't.
-    const sure = runway && runway.confidence === 'ok' && !ctx.needs.items.some((item) => item.kind === 'all_out');
-    return { text: sure ? t(inUse ? L.with : L.together, { label }) : t(inUse ? L.withOnly : L.togetherOnly, { label }) };
+    if (covers) return warn(covers.text);
+    if (ctx.running && !ctx.off) return info(waits(ctx.running));
+    if (ctx.old) return ctx.heard ? info(t(L.asOf, { clock: AD.clock(ctx.heard) })) : null;
+    return null;
   }
 
-  function total(name, left, pool, ctx) {
-    const known = pool && typeof left === 'number';
-    return el('div', { class: ['total', !pool && 'total--label'], title: pool ? t(AD.copy.list.totalHelp, { n: pool.counted }) : null },
-      el('span', 'total__label', name),
-      pool ? el('span', { class: ['total__number', 'num', known && `tone-${AD.model.tone(left)}`] }, known ? `${AD.model.shown(left, ctx)}%` : '–') : null);
+  // Antigravity is read only when the owner asks: the button that reads it again.
+  function refreshUsage(ctx) {
+    const H = AD.copy.hero;
+    const { refresh = {} } = ctx.state.providers[AGY];
+    const wait = refresh.next_allowed ? ctx.until(refresh.next_allowed) : 0;
+    return button(wait > 0 ? t(H.againIn, { countdown: AD.countdown(wait) }) : H.refreshUsage, () => ctx.action('refresh', { provider: AGY }),
+      { key: 'refresh-usage', icon: 'refresh', title: H.agyHow, busy: refresh.busy, disabled: ctx.off || wait > 0 });
   }
 
-  function head(ctx, inUse, others) {
-    const [L, W] = [AD.copy.list, AD.copy.windows];
-    const n = others.length;
-    const pool = n ? poolOf(ctx) : null;
-    const said = note(ctx, inUse, others, pool);
-    const title = !inUse ? (n === 1 ? L.one : t(L.many, { n })) : n === 0 ? L.noMore : n === 1 ? L.moreOne : t(L.more, { n });
-    const name = (window) => t(ctx.display === 'used' ? L.colUsed : L.colLeft, { window });
-    const [first, second] = ctx.app === AGY ? [W.gemini, W.other] : [W.five, W.week];
-    const there = AD.accounts.onlyThere(ctx.app, ctx);
-    const cut = ctx.off || !!there || (ctx.linkDown && AD.model.SHARED.has(ctx.app));
-    return el('div', { class: ['list__head', !pool && 'list__head--plain'] },
-      el('div', 'list__about', el('h2', { class: 'list__title', id: 'list-title' }, title), said ? el('p', { class: ['list__note', said.tone && `tone-${said.tone}`] }, said.text) : null),
-      n ? [total(name(first), pool && pool.five_left, pool, ctx), total(name(second), pool && pool.week_left, pool, ctx)] : null,
-      el('div', 'list__tools', n > 1 ? sortButton() : null,
-        button('', () => AD.app.run('add'), { kind: 'round', icon: 'plus', label: L.add, title: there || `${L.add} (⌘N)`, disabled: cut, key: 'add' })));
+  function addButton(app, ctx, kind = '') {
+    const S = AD.copy.section;
+    const there = AD.accounts.onlyThere(app, ctx);
+    const off = AD.app.off('add');
+    const cut = ctx.off || !!there || !!off || (ctx.linkDown && AD.model.SHARED.has(app));
+    return button(S.add, () => AD.app.run('add', { provider: app }),
+      { kind, icon: 'plus', key: `add-${app}`, disabled: cut, title: there || (typeof off === 'string' ? off : null), label: t(S.addSay, { app: AD.copy.app[app] }) });
   }
 
   // ---- A row --------------------------------------------------------------------------------------------------------------
 
-  // Under the name: at most two facts, the most important first; nothing when there is nothing to say.
-  function notes(account, ctx, binding, next) {
-    const R = AD.copy.row;
-    const own = AD.accounts.borrowed(account, ctx);
-    const signedOut = AD.model.signedOut(account, ctx);
-    const parts = [];
-    const add = (text, tone, sign, help) => parts.push({ text: maskEmail(text), tone, sign, help });       // the server's sentences name accounts
-    if (account.place === 'unknown') add(account.place_text, 'warn', 'clock');
-    else if (account.place === 'moving') add(account.place_text, 'muted', 'clock');
-    else if (account.place_text && (account.place === 'other' || account.in_use_on)) add(account.place_text, 'muted');
-    else {
-      const why = AD.accounts.obstacle(account, ctx);
-      if (why) add(why.text, 'muted');
-    }
-    if (signedOut) add(R.signedOut, 'warn', 'key');
-    if (account.health === 'on_hold') add(R.onHold, 'muted', null, maskEmail((account.error || {}).message) || null);
-    if (account.saved === false) add(R.notSaved, 'warn');
-    if (!own && !signedOut) {
-      const due = account.provider === TERMINALS ? ((ctx.state.providers[TERMINALS] || {}).signin_due || []).find((row) => row.id === account.id && row.state === 'soon' && row.ends_at) : null;
-      if (due) add(t(R.ends, { when: AD.accounts.day(due.ends_at, ctx) }), 'warn', 'clock');
-    }
-    // Of the two that aren't numbers in a column: a lock, and the limit that binds without having one.
-    if (binding && binding.state === 'locked') add(R.lockedBy, 'bad');
-    else if (binding && binding.alone) add(t(AD.copy.hero.other, { window: binding.name, value: AD.model.shown(binding.left, ctx) }), AD.model.tone(binding.left) || 'muted');
-    if (account.id === next) add(R.next, 'accent');
-    if (account.excluded && !own) add(R.leftOut, 'muted');
-    const age = staleness(account, ctx);
-    if (age) add(age, 'muted', account.provider === AGY ? null : 'clock');
-    return parts.filter((part) => part.text).slice(0, 2);
-  }
-
-  // How old its reading is: always for Antigravity, which is read only on request; for the others when it is over an hour
-  // old and older than the others that came from the same Mac (DESIGN §0 point 28). In a Linked Mac's own view the Main
-  // Mac's accounts were read there, the one it has here, here. When all of them are old, the item in Needs you says it
-  // once; when all of the Main Mac's are, the line over the list.
+  // How old its reading is, when it is over an hour old and older than the others that came from the same Mac (DESIGN §0
+  // point 28). In a Linked Mac's own view the Main Mac's accounts were read there, the one it has here, here. When all of
+  // them are old, the banner says it once; when all of the Main Mac's are, the line over the table.
   function staleness(account, ctx) {
     const now = ctx.now / 1000;
-    const read = account.provider === AGY ? (account.usage || {}).at : account.last_good_at;
-    if (!read) return null;
-    if (account.provider === AGY) return t(AD.copy.row.read, { age: `${AD.age(now - read)} ago` });
+    const read = account.last_good_at;
+    if (!read || account.provider === AGY) return null;
     const there = readThere(account, ctx);
     const newest = Math.max(...AD.model.accounts(account.provider, ctx.state).filter((one) => readThere(one, ctx) === there).map((one) => one.last_good_at || 0));
     return now - read > HOUR && newest - read > HOUR && !AD.model.signedOut(account, ctx) ? t(AD.copy.row.stale, { age: AD.age(now - read) }) : null;
   }
 
-  const readThere = (account, ctx) => AD.accounts.borrowed(account, ctx) && account.place !== 'here';
-
-  /** How old the newest reading of the Main Mac's accounts of this app is, in words ("2 h"), when it is over an hour;
-   * else null. */
-  function mainAge(ctx) {
-    const now = ctx.now / 1000;
-    const newest = Math.max(0, ...AD.model.accounts(ctx.app, ctx.state).filter((one) => readThere(one, ctx)).map((one) => one.last_good_at || 0));
-    return newest && now - newest > HOUR ? AD.age(now - newest) : null;
-  }
-
-  function cell(limit, binds, silent, ctx) {
-    const R = AD.copy.row;
-    if (ctx.loading) return el('div', 'cell', el('span', 'soon'));
-    const unit = ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left;
-    const help = limit.state !== 'none' ? null : ctx.app === 'codex' ? R.noLimitHelpCodex : R.noLimitHelp;
-    const under = silent ? null : AD.accounts.timing(limit, ctx, 'row');
-    if (limit.left === null) {
-      // Of an account that is signed out there is nothing to read out.
-      return el('div', { class: 'cell', 'aria-hidden': silent ? 'true' : null }, el('span', { class: ['cell__number', limit.state === 'amount' && 'num'] }, el('span', 'visually-hidden', `${limit.label} `), limit.state === 'amount' ? limit.amount.toLocaleString('en-US') : '–'),
-        under || limit.state === 'amount' ? el('span', { class: 'cell__when', title: help }, under || R.amount) : null);
-    }
-    const tone = AD.model.tone(limit.left);
-    return el('div', { class: ['cell', 'num', binds && 'cell--binds'] },
-      el('span', { class: ['cell__number', tone && `tone-${tone}`] },
-        el('span', 'visually-hidden', `${limit.label} `), `${AD.model.shown(limit.left, ctx)}%`, el('span', 'visually-hidden', ` ${unit}, `)),
-      el('span', 'cell__when', under));
-  }
-
-  function row(account, ctx, next) {
-    const { columns, others, binding } = AD.model.limits(account, ctx);
+  // Under the name: at most two facts in words, the most important first; nothing when there is nothing to say.
+  function status(account, ctx, binding) {
+    const [R, S] = [AD.copy.row, AD.copy.section];
+    const own = AD.accounts.borrowed(account, ctx);
     const signedOut = AD.model.signedOut(account, ctx);
-    const alone = binding && others.includes(binding);
-    const under = notes(account, ctx, binding && { ...binding, alone }, next);
-    return el('li', { class: 'row', key: account.id },
-      ring(binding ? AD.model.shown(binding.left, ctx) : 0, { tone: binding ? AD.model.tone(binding.left) : 'unknown' }),
-      el('div', 'row__who',
-        el('div', 'row__title', AD.accounts.nameButton(account, ctx, 'row__name'), AD.accounts.chip(account, ctx)),
-        under.length ? el('p', 'row__note', under.map(({ text, tone, sign, help }) => el('span', { class: ['status', `tone-${tone}`], title: help }, sign ? icon(sign, { small: true }) : null, text))) : null),
-      columns.map((limit) => cell(signedOut ? { ...limit, left: null } : limit, limit === binding, signedOut, ctx)),
-      el('div', 'row__actions', AD.accounts.act(account, ctx), AD.accounts.more(account, ctx)));
+    const parts = [];
+    const add = (text, tone, sign, help) => parts.push({ text: maskEmail(text), tone, sign, help });       // the server's sentences name accounts
+    if (account.place === 'unknown') add(account.place_text, 'warn', 'clock');
+    else if (account.place === 'moving') add(account.place_text, 'quiet', 'clock');
+    else if (account.place_text && (account.place === 'other' || account.in_use_on)) add(account.place_text, 'quiet', 'laptop');
+    else {
+      const why = AD.accounts.obstacle(account, ctx);
+      if (why) add(why.text, 'quiet');
+    }
+    if (signedOut) add(S.signInNeeded, 'warn', 'key');
+    if (account.health === 'on_hold') add(R.onHold, 'bad', 'pause', maskEmail((account.error || {}).message) || null);
+    if (!own && !signedOut && account.provider === TERMINALS) {
+      const due = ((ctx.state.providers[TERMINALS] || {}).signin_due || []).find((row) => row.id === account.id && row.state === 'soon' && row.ends_at);
+      if (due) add(t(S.loginEnds, { clock: AD.clock(due.ends_at) }), ctx.until(due.ends_at) <= 86400 ? 'warn' : 'quiet', 'clock', S.loginTip);
+    }
+    if (!signedOut && account.health !== 'on_hold' && binding) {
+      const said = (account.headline || {}).kind === 'out' ? account.headline.text : null;
+      if (binding.state === 'locked') add(R.lockedBy, 'bad', 'lock');
+      else if (binding.left <= AD.model.OUT) add(said || AD.copy.card.out, 'bad', 'alert');
+    }
+    const age = staleness(account, ctx);
+    if (age) add(age, 'quiet', 'clock');
+    return parts.filter((part) => part.text).slice(0, 2);
+  }
+
+  function badges(account, ctx, marks) {
+    const S = AD.copy.section;
+    const credit = /^claude/.test(account.provider) ? AD.details.credit(account) : null;
+    return [
+      account.active ? badge('good', S.inUse, { dot: true }) : null,
+      account.id === marks.next ? badge('accent', S.next, { icon: 'bolt' }) : null,
+      account.id === marks.best ? badge('accent', S.best) : null,
+      account.id === marks.leader ? badge('fable', S.fable, { icon: 'crown' }) : null,
+      account.saved === false ? badge('warn', S.notSaved) : null,
+      account.excluded && !AD.accounts.borrowed(account, ctx) ? badge('', S.leftOut) : null,
+      credit && credit.enabled ? badge('', S.credits, { icon: 'card', title: AD.copy.overview.creditsTip }) : null,
+    ];
+  }
+
+  // Antigravity: each group of models under its own name, its 5-hour and its weekly limit side by side.
+  function groups(account, ctx, found) {
+    const S = AD.copy.section;
+    if (!found.groups.length) return el('div', 'row__limits row__limits--message', account.active ? S.agyNone : S.agyNoneOther);
+    return el('div', 'row__limits', el('div', 'agy', found.groups.map((group) => el('div', { class: 'agy__group', key: group.name },
+      el('p', { class: 'agy__name', title: group.name }, group.name),
+      el('div', 'agy__limits', group.limits.map((limit) => AD.accounts.limit(limit, account, ctx, { name: limit.span || limit.label })))))));
+  }
+
+  /** The limits of a row, as bars side by side. `session`: the table shows the 5-hour limit; `fable`: it shows Fable's,
+   * with an empty place where an account reports none. Answers the node and the ids of the limits it shows. */
+  function cells(account, ctx, found, { session, fable }) {
+    if (!ctx.loading && AD.model.signedOut(account, ctx)) return { node: el('div', 'row__limits row__limits--message row__limits--quiet', AD.copy.section.usageSignedOut), shown: [] };
+    if (account.provider === AGY) return { node: groups(account, ctx, found), shown: found.every.map((limit) => limit.id) };
+    const [five, week] = found.columns;
+    const main = [session ? five : null, week, fable ? found.fable || AD.model.noFable() : null].filter(Boolean);
+    return {
+      node: el('div', 'row__limits', main.map((limit) => AD.accounts.limit(limit, account, ctx)), found.extras.map((limit) => AD.accounts.limit(limit, account, ctx, { extra: true }))),
+      shown: [...main, ...found.extras].map((limit) => limit.id),
+    };
+  }
+
+  function row(account, ctx, marks) {
+    const found = AD.model.limits(account, ctx);
+    const { binding } = found;
+    const signedOut = AD.model.signedOut(account, ctx);
+    // Greyed: an account nothing can switch to right now. Never the one in use: it matters most when it is out.
+    const blocked = !ctx.loading && !account.active && (signedOut || account.health === 'on_hold' || AD.model.frozen(account) || (!!binding && binding.left <= AD.model.OUT));
+    const under = ctx.loading ? [] : status(account, ctx, binding);
+    const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : null;
+    const read = account.provider === AGY && (account.usage || {}).at ? t(AD.copy.section.agyRead, { age: AD.age(ctx.now / 1000 - account.usage.at) }) : null;
+    const sub = [plan, account.email ? maskEmail(account.email) : null].filter(Boolean).join(' · ');
+    const { node, shown } = cells(account, ctx, found, marks);
+    // A borrowed account that is in use here goes back by its row too: for Codex the row is the one place.
+    const back = ctx.own && account.active && (account.link_actions || []).includes('give_back')
+      ? button(AD.copy.hero.giveBack, () => AD.app.run('give-back', { provider: account.provider, id: account.id }), { key: 'give-back', disabled: ctx.off || !!AD.app.off('give-back') }) : null;
+    return [
+      el('li', { class: ['row', account.active && 'row--current', blocked && 'row--blocked', account.stale && 'is-stale'], id: `row-${account.id}`, key: account.id },
+        el('div', 'row__id', avatar(account.label, { active: account.active, muted: blocked }),
+          el('div', 'row__text',
+            el('div', 'row__title', AD.accounts.nameButton(account, ctx, 'row__name'), badges(account, ctx, marks), AD.accounts.chip(account, ctx)),
+            under.map(({ text, tone, sign, help }) => el('p', { class: 'row__status', title: help, dataset: { tone } }, sign ? icon(sign, { small: true }) : null, el('span', null, text))),
+            sub ? el('p', { class: 'row__sub', title: sub }, sub) : null,
+            read ? el('p', 'row__sub', read) : null)),
+        node,
+        el('div', 'row__actions', AD.accounts.act(account, ctx, { primary: account.id === (marks.next || marks.best) }), back, AD.accounts.more(account, ctx))),
+      AD.details.draw(account, ctx, shown),
+    ];
+  }
+
+  // ---- A table --------------------------------------------------------------------------------------------------------------
+
+  function head(session, fable) {
+    const [S, W] = [AD.copy.section, AD.copy.windows];
+    const name = (text, mark) => el('span', null, mark ? el('span', { class: 'fable-mark' }) : null, text);
+    return el('div', { class: 'table__head', 'aria-hidden': 'true' }, el('span', null, S.account),
+      el('div', 'table__limits', session ? name(W.five) : null, name(W.week), fable ? name(W.model, true) : null), el('span'));
+  }
+
+  function section(app, ctx) {
+    const [S, L] = [AD.copy.section, AD.copy.list];
+    const all = AD.model.accounts(app, ctx.state);
+    const inUse = all.find((account) => account.active) || null;
+    const others = all.filter((account) => account !== inUse);
+    const session = app !== AGY && all.some((account) => AD.model.limits(account, ctx).columns[0].state !== 'none');
+    // Fable's limit has its column in Claude Code's table always, in another app's once an account reports it.
+    const fable = app === TERMINALS || (app !== AGY && all.some((account) => !!AD.model.limits(account, ctx).fable));
+    const choices = sortsOf(app, session);
+    const order = choices.includes(sort) ? sort : 'room';
+    const many = all.length > MANY;
+    const text = many ? typed(app, ctx) : '';
+    const fits = all.filter((account) => matches(account, text));
+    // The account in use stands first, except in the owner's own order.
+    const ranked = AD.model.ranked(fits, order, ctx);
+    const rows = order === 'manual' ? ranked : [...ranked.filter((account) => account.active), ...ranked.filter((account) => !account.active)];
+    const auto = app === TERMINALS && !ctx.own && !ctx.loading ? (ctx.state.providers[TERMINALS] || {}).autoswitch : null;
+    const next = auto && auto.enabled ? ((auto.next_up || []).find((one) => !one.skip && !(inUse && one.id === inUse.id)) || {}).id || null : null;
+    const best = auto && !auto.enabled ? ((AD.overview.bestPick(ctx) || {}).account || {}).id || null : null;
+    const leader = app === TERMINALS && !ctx.loading ? AD.model.fableLeader(AD.model.fableBoard(ctx)) : null;
+    const marks = { next, best, leader, session, fable };
+    const said = ctx.loading ? null : note(app, ctx, others);
+    const own = ctx.own && AD.model.SHARED.has(app);
+    const sub = [all.length === 1 ? S.countOne : t(S.count, { n: all.length }), own && ctx.main ? AD.macs.after(t(S.fromMain, { main: ctx.main }), ctx) : S.sub[app]].join(' · ');
+    const columns = app === AGY ? 1 : (session ? 1 : 0) + 1 + (fable ? 1 : 0);
+    const titled = `title-${app}`;
+    return el('section', { class: ['accounts', app !== AGY && 'accounts--columns'], id: `section-${app}`, key: app, 'aria-labelledby': titled },
+      el('div', 'section-head',
+        el('div', null, el('h2', { class: 'section-title', id: titled, tabindex: '-1', title: `⌘${AD.app.APPS.indexOf(app) + 1}` }, S.title[app]), el('p', 'section-sub', sub)),
+        el('div', 'section-actions', many ? search(app, all.length, ctx) : null, app === AGY ? refreshUsage(ctx) : null,
+          all.length > 1 ? sortButton(app, choices, order) : null, ctx.readOnly ? null : addButton(app, ctx))),
+      said ? el('div', 'group-notes', AD.frame.need({ key: 'note', level: said.level, icon: said.icon, title: said.text })) : null,
+      el('div', { class: 'table', style: { '--limit-columns': String(columns) } },
+        app === AGY ? null : head(session, fable),
+        rows.length ? el('ul', { class: 'rows', role: 'list', 'aria-labelledby': titled }, rows.map((account) => row(account, ctx, marks)))
+          : el('p', 'empty-line', t(L.noMatch, { text: text.trim() }))),
+      app === AGY ? el('div', 'foot-notes', el('p', 'foot-note', icon('info', { small: true }), el('span', null, S.agyHow))) : null);
+  }
+
+  // The apps with no account yet on this Mac: one quiet line, a button each.
+  function moreApps(ctx) {
+    const missing = AD.app.APPS.filter((app) => !ctx.apps.includes(app));
+    if (!missing.length || ctx.readOnly) return null;
+    return el('div', { class: 'apps-more', key: 'more-apps' }, el('p', null, AD.copy.section.moreApps),
+      el('div', 'apps-more__apps', missing.map((app) => {
+        const there = AD.accounts.onlyThere(app, ctx);
+        const off = AD.app.off('add');
+        return button(AD.copy.app[app], () => AD.app.run('add', { provider: app }),
+          { icon: 'plus', key: `add-${app}`, disabled: ctx.off || !!there || !!off || (ctx.linkDown && AD.model.SHARED.has(app)), title: there, label: t(AD.copy.section.addSay, { app: AD.copy.app[app] }) });
+      })));
   }
 
   function draw(ctx) {
-    const all = AD.model.accounts(ctx.app, ctx.state);
-    const inUse = all.find((account) => account.active) || null;
-    const others = all.filter((account) => account !== inUse);
-    const many = others.length > MANY;
-    const text = many ? typed(ctx) : '';
-    const rows = AD.model.ranked(others.filter((account) => matches(account, text)), sort, ctx);
-    const auto = ctx.app === TERMINALS && !ctx.own ? (ctx.state.providers[TERMINALS] || {}).autoswitch : null;
-    const next = auto && auto.enabled ? ((auto.next_up || []).find((one) => !one.skip) || {}).id : null;
-    return el('section', { class: ['panel', 'list', ctx.app === AGY && 'list--wide', many && 'list--dense'], 'aria-labelledby': 'list-title' },
-      el('div', 'rows', head(ctx, inUse, others), many ? search(others.length, ctx) : null,
-        rows.length ? el('ul', { class: 'rows__list', role: 'list', 'aria-labelledby': 'list-title' }, rows.map((account) => [row(account, ctx, next), AD.details.draw(account, ctx)])) : null,
-        others.length && !rows.length ? el('p', 'search tone-muted', t(AD.copy.list.noMatch, { text: text.trim() })) : null));
+    return [ctx.apps.map((app) => section(app, ctx)), moreApps(ctx)];
   }
 
-  AD.app.view('list', { name: 'the list', when: (ctx) => !!ctx.app, draw });
+  /** Bring an account's row into view and mark it for a moment: where a name in the overview leads. */
+  function spotlight(id) {
+    const node = document.getElementById(`row-${id}`);
+    if (!node) return false;
+    node.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    node.classList.remove('is-spotlit');
+    window.requestAnimationFrame(() => node.classList.add('is-spotlit'));
+    window.setTimeout(() => node.classList.remove('is-spotlit'), SPOTLIGHT_MS);
+    const name = node.querySelector('.row__name');
+    if (name) name.focus({ preventScroll: true });
+    return true;
+  }
+
+  // ---- First run ----------------------------------------------------------------------------------------------------------
+
+  function welcome(ctx) {
+    const [W, S] = [AD.copy.welcome, AD.copy.sheet];
+    const what = { claude_cli: S.addClaudeCode, codex: S.addCodex, claude: S.addDesktop, antigravity: S.addAgy };
+    return el('section', 'welcome', AD.needs.draw(ctx), mark(),
+      el('h2', 'welcome__title', W.title), el('p', 'welcome__lead', W.lead),
+      el('div', 'apps', AD.app.APPS.map((app) => el('button', { type: 'button', class: 'app-choice', key: app, disabled: ctx.off, on: { click: () => AD.app.run('add', { provider: app }) } },
+        el('span', 'app-choice__mark', icon(AD.app.SIGNS[app])), el('span', 'app-choice__name', AD.copy.app[app]), el('span', 'app-choice__what', what[app])))),
+      el('p', 'tone-muted', W.second, ' ', button(W.join, () => AD.app.run('link-join'), { kind: 'plain', disabled: ctx.off })));
+  }
+
+  AD.app.view('accounts', { name: 'the accounts', draw });
+  AD.app.view('page', { name: 'the first-run page', when: (ctx) => !ctx.loading && !ctx.linked && !ctx.apps.length, draw: welcome });
+
+  AD.rows = { spotlight, cells };
 })();

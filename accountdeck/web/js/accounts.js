@@ -1,10 +1,10 @@
-/* AccountDeck 2 — what the card, the rows and the detail share about one account: its name, which opens the detail, the
- * words beside its limits, the chip of its limit resets, its one button and its ⋯ menu.
+/* AccountDeck 2 — what the overview, the rows and the detail share about one account: its name, which opens the detail, a
+ * limit as a bar with its words, the chip of its limit resets, its one button and its ⋯ menu.
  * A button that opens somebody else's sheet runs a command by its name (AD.app.run). */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { el, icon, button, maskEmail } = AD.dom;
+  const { el, icon, button, meter, maskEmail } = AD.dom;
   const { t } = AD;
 
   const NEAR = 6 * 3600;                       // a reset this near is a countdown, a later one a clock time
@@ -58,6 +58,64 @@
     return { label: t(AD.copy.windows.gauge, { window: limit.name }), text: [number, timing(limit, ctx, place)].filter(Boolean).join(', ') };
   }
 
+  // ---- One limit, as a bar ----------------------------------------------------------------------------
+
+  const GATING = new Set(['session', 'weekly', 'model']);      // the limits auto-switch watches: their bars show its notch
+  const unitOf = (ctx) => (ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left);
+
+  /** A limit's value in words: "60% used" or "40% left", "Not started", "Locked by Claude", a count, or "—". */
+  function valueOf(limit, ctx) {
+    const W = AD.copy.windows;
+    if (limit.state === 'locked' || limit.elsewhere) return AD.copy.row.lockedBy;
+    if (limit.state === 'not_started') return limit.span ? t(W.value, { n: AD.model.shown(100, ctx), unit: unitOf(ctx) }) : W.notStarted;
+    if (limit.state === 'amount') return t(W.amountLeft, { amount: limit.amount.toLocaleString('en-US') });
+    if (limit.state === 'off') return W.notAvailable;
+    if (ctx.loading || limit.left === null) return '—';
+    return t(W.value, { n: AD.model.shown(limit.left, ctx), unit: unitOf(ctx) });
+  }
+
+  /** The line about a limit's reset: {text, tone, icon, title}, or null when there is nothing to say. `held`: no reset
+   * brings the account back, so none is named. */
+  function noteOf(limit, ctx, held) {
+    const W = AD.copy.windows;
+    if (ctx.loading || held) return null;
+    if (limit.state === 'not_started') return limit.span ? { text: W.resetSince, title: t(W.resetSinceTip, { clock: AD.clock(limit.reset) }) } : { text: W.startsNext };
+    if (limit.state === 'expected') return { text: W.expected };
+    if (limit.state === 'resetting') return { text: W.resetting, icon: 'refresh', title: t(W.resettingTip, { clock: AD.clock(limit.reset) }) };
+    if (limit.state === 'refilled') return { text: t(W.refilled, { clock: AD.clock(limit.at) }), tone: 'good', icon: 'spark' };
+    if (limit.state === 'unknown') return { text: W.notReported };
+    const left = limit.reset === null ? 0 : ctx.until(limit.reset);
+    if (left <= 0 || !/^(live|out)$/.test(limit.state)) return null;
+    const out = limit.state === 'out';
+    return { text: t(out ? W.backIn : W.resetsIn, { countdown: AD.countdown(left) }), tone: out ? 'bad' : left <= 3600 ? 'soon' : null, title: t(W.resetsAt, { clock: AD.clock(limit.reset) }) };
+  }
+
+  /** One limit of an account, the same wherever it stands: its name, its value in words, its bar, and the line about its
+   * reset. Options: compact (the overview: the line stands beside the name), extra (one beyond the columns of its table: it
+   * keeps its name under a column header), name (in place of its label). */
+  function limit(item, account, ctx, { compact = false, extra = false, name = item.label } = {}) {
+    const W = AD.copy.windows;
+    const label = el('span', 'limit__label', item.fable ? el('span', { class: 'fable-mark', 'aria-hidden': 'true' }) : null, name);
+    const classes = ['limit', compact && 'limit--compact', extra && 'limit--extra'];
+    if (item.state === 'none') {                        // the provider gives this account no such limit
+      const help = account.provider === 'codex' ? AD.copy.row.noLimitHelpCodex : AD.copy.row.noLimitHelp;
+      return el('div', { class: [...classes, 'limit--placeholder'], key: item.id }, el('div', 'limit__head', label, el('span', { class: 'limit__note', title: help }, W.noSession)));
+    }
+    const known = !ctx.loading && item.left !== null;
+    const out = known && (item.state === 'out' || item.state === 'locked');
+    const tone = !known ? 'unknown' : out ? 'bad' : AD.model.tone(item.left);
+    const said = noteOf(item, ctx, AD.model.held(account));
+    const note = said ? el(compact ? 'span' : 'p', { class: 'limit__note', title: said.title, dataset: { tone: said.tone } }, said.icon ? icon(said.icon, { small: true }) : null, said.text) : null;
+    const auto = account.provider === 'claude_cli' && GATING.has(item.kind) ? ((ctx.state.providers || {}).claude_cli || {}).autoswitch : null;
+    const notch = auto && auto.enabled && typeof auto.threshold === 'number' ? (ctx.display === 'used' ? auto.threshold : 100 - auto.threshold) : null;
+    const aside = item.elsewhere ? el('p', { class: 'limit__aside', title: W.elsewhereTip }, icon('lock', { small: true }), W.elsewhere)
+      : item.kind === 'session' && account.temporary_limit ? el('p', { class: 'limit__aside', title: W.temporaryTip }, icon('info', { small: true }), W.temporary) : null;
+    return el('div', { class: classes, key: item.id, dataset: { tone: tone || null, state: item.state } },
+      el('div', 'limit__head', compact ? el('span', 'limit__lead', label, note) : label, el('span', 'limit__value', valueOf(item, ctx))),
+      meter(known ? AD.model.shown(item.left, ctx) : 0, { tone, out, resetting: /^(resetting|expected)$/.test(item.state), mark: notch, ...spoken({ ...item, name: item.name || name }, ctx, 'card') }),
+      compact ? null : note, aside);
+  }
+
   /** What a switch changes, for VoiceOver: "terminals", "Mac Studio’s terminals", "Codex on Mac Studio". */
   function target(account, ctx) {
     const R = AD.copy.row;
@@ -80,7 +138,7 @@
     const R = AD.copy.row;
     if (toAccept(account, ctx)) return { text: addedOn(account, ctx) };                  // E4 (A18)
     if (account.active || account.saved === false || account.switchable || account.health === 'on_hold' || AD.model.signedOut(account, ctx)) return null;
-    const covers = covering(ctx);
+    const covers = covering(ctx, account.provider);
     if (borrowed(account, ctx)) return account.lend_block && !ctx.linkDown && !(covers && covers.rows(account)) ? { text: account.lend_block } : null;
     if (account.place_text && !account.place) return covers && covers.rows(account) ? null : { text: account.place_text };       // it came here with a copied Mac
     if (account.owner === 'on_pc') return { text: R.onPC };
@@ -93,15 +151,15 @@
   /** The reason that holds for every account of the list it can hold for: said once, over the list, and on no row (DESIGN
    * §0 point 28). On a Linked Mac's own view, what stops the whole app here: the server's `link.lend[app].why`, which every
    * account's `lend_block` then repeats (its sign-ins didn't work on this Mac; this Mac's accounts are to be reviewed
-   * first). While the Main Mac can't be reached or a Mac must update, the line over the list says that (rows.js `note`).
+   * first). While the Main Mac can't be reached or a Mac must update, the line over the list says that (rows.js `notes`).
    * On a Mac whose data was copied: the accounts that came with the copy. {text, rows(account): it is that account's
    * reason}, or null when it covers no row besides the one in use. A row keeps a note only for what sets it apart. The
    * menu finds it the same way (menubar.py `_covering`). */
-  function covering(ctx) {
-    const all = AD.model.accounts(ctx.app, ctx.state);
+  function covering(ctx, app) {
+    const all = AD.model.accounts(app, ctx.state);
     let found;
-    if (ctx.own && AD.model.SHARED.has(ctx.app)) {
-      const lend = ((ctx.mine.link || {}).lend || {})[ctx.app] || {};
+    if (ctx.own && AD.model.SHARED.has(app)) {
+      const lend = ((ctx.mine.link || {}).lend || {})[app] || {};
       const blocked = all.filter((one) => one.lend_block);
       if (lend.pick || !lend.why || !blocked.length || blocked.some((one) => one.lend_block !== lend.why)) return null;
       found = { text: lend.why, rows: (account) => account.lend_block === lend.why };
@@ -131,17 +189,21 @@
 
   let opened = null;                           // {id, view}: the account whose detail is open, and where
 
-  // Another app, another Mac: its detail is closed there.
-  const viewOf = (ctx) => `${ctx.mac.ref} ${ctx.app}`;
-  const isOpen = (account, ctx) => !!opened && opened.id === account.id && opened.view === viewOf(ctx);
+  // Another Mac: its detail is closed there. An id belongs to one app.
+  const viewOf = (account, ctx) => `${ctx.mac.ref} ${account.provider}`;
+  const isOpen = (account, ctx) => !!opened && opened.id === account.id && opened.view === viewOf(account, ctx);
 
   function toggle(account, ctx) {
-    opened = isOpen(account, ctx) ? null : { id: account.id, view: viewOf(ctx) };
+    opened = isOpen(account, ctx) ? null : { id: account.id, view: viewOf(account, ctx) };
     AD.app.draw();
   }
 
-  /** The account's name: a click opens and closes its detail. The same button on the card and in a row, so it keeps the
-   * focus when the account moves from one to the other. */
+  /** Open an account's detail, if it isn't; the page is drawn again. */
+  function open(account, ctx) {
+    if (!isOpen(account, ctx)) toggle(account, ctx);
+  }
+
+  /** The account's name: a click opens and closes its detail under its row. */
   function nameButton(account, ctx, className) {
     const open = isOpen(account, ctx);
     const name = label(account);
@@ -181,8 +243,9 @@
   // Switching here needs the Main Mac's sign-in; a switch on the Mac you look at waits for the job that runs there.
   const cut = (account, ctx) => ctx.off || (borrowed(account, ctx) && ctx.linkDown) || (!!ctx.running && AD.model.way(account, ctx) === 'switch');
 
-  /** A row's one button, the next sensible step: Save, Sign In… or Switch; null when there is none. */
-  function act(account, ctx) {
+  /** A row's one button, the next sensible step: Save, Sign In… or Switch; null when there is none. `primary`: its Switch
+   * is the blue one, for the account that would be picked next. */
+  function act(account, ctx, { primary = false } = {}) {
     const R = AD.copy.row;
     const name = label(account);
     if (ctx.readOnly) return null;
@@ -202,7 +265,7 @@
     }
     const say = t(R.switchSay, { what: target(account, ctx), label: name });
     if (!AD.model.way(account, ctx)) return heldBack(account, ctx) ? button(R.switch, () => {}, { disabled: true, label: say }) : null;
-    return button(R.switch, () => switchTo(account, ctx), { disabled: cut(account, ctx), label: say });
+    return button(R.switch, () => switchTo(account, ctx), { kind: primary && !cut(account, ctx) ? 'primary' : '', disabled: cut(account, ctx), label: say });
   }
 
   /** The line over the list says why this row can't move, and nothing of the row's own does (it isn't in use on another
@@ -210,7 +273,7 @@
   function heldBack(account, ctx) {
     if (account.active || account.in_use_on || LENT.has(account.place) || AD.model.signedOut(account, ctx)) return false;
     if (borrowed(account, ctx) && ctx.linkDown) return true;
-    const covers = covering(ctx);
+    const covers = covering(ctx, account.provider);
     return !!covers && covers.rows(account);
   }
 
@@ -276,5 +339,8 @@
       { kind: 'icon', icon: 'ellipsis', haspopup: 'menu', label: t(AD.copy.row.moreFor, { label: label(account) }) });
   }
 
-  AD.accounts = { label, when, day, timing, spoken, borrowed, onlyThere, obstacle, covering, importing, isOpen, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more };
+  AD.accounts = {
+    label, when, day, timing, spoken, limit, valueOf, noteOf, unitOf, borrowed, onlyThere, obstacle, covering, importing,
+    isOpen, open, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more,
+  };
 })();

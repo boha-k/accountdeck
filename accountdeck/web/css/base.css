@@ -19,10 +19,12 @@ body {
   font-size: var(--text-body);
   line-height: var(--leading-body);
   font-weight: var(--weight-regular);
+  letter-spacing: -0.003em;
   color: var(--label);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
   font-kerning: normal;
+  accent-color: var(--accent);
   /* The window is an app, not a document: no text selection by accident, except where text is meant to be copied. */
   -webkit-user-select: none;
   user-select: none;
@@ -53,6 +55,7 @@ input,
 select,
 textarea {
   font: inherit;
+  letter-spacing: inherit;
   color: inherit;
   margin: 0;
 }
@@ -74,10 +77,15 @@ a {
 
 a:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 [hidden] {
   display: none !important;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 /* Copyable text (emails, invite codes, version) opts back in to selection. */
@@ -87,7 +95,10 @@ a:hover {
   cursor: text;
 }
 
-.num {
+/* Every figure, countdown and percentage keeps its width as it changes. */
+.num,
+time,
+kbd {
   font-variant-numeric: tabular-nums;
 }
 
@@ -103,14 +114,14 @@ a:hover {
   border: 0;
 }
 
-/* One focus ring for everything, shown for keyboard focus only. Solid, so it passes 3:1 on every surface. */
+/* One focus ring for everything, shown for keyboard focus only: the accent, outside the control, following its shape. */
 :focus {
   outline: none;
 }
 
 :focus-visible {
   outline: var(--focus-width) solid var(--focus);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 @media (forced-colors: active) {
@@ -131,7 +142,6 @@ a:hover {
   container: content / inline-size;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 4px var(--space-6) 28px;
   scroll-padding-top: var(--space-4);
 }
 

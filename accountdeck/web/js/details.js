@@ -1,29 +1,22 @@
-/* AccountDeck 2 — one account's detail, on demand: under its row, or as a card under the blue one for the account in use.
- * Every limit with its bar (under the blue card only those it doesn't show), the facts, the limit resets, and what can be
- * done with the account. */
+/* AccountDeck 2 — one account's detail, on demand, under its row: the limits the row doesn't show, each with its bar, the
+ * facts, the limit resets, and what can be done with the account. */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { el, icon, button, meter, maskEmail } = AD.dom;
+  const { el, icon, button, maskEmail } = AD.dom;
   const { t } = AD;
 
   const DAY = 86400;
 
-  function bar(limit, ctx) {
-    const value = limit.left === null ? null : AD.model.shown(limit.left, ctx);
-    return el('div', { class: 'limit', key: limit.id },
-      el('div', 'limit__line',
-        el('strong', 'num', value === null ? limit.name : t(AD.copy.hero.other, { window: limit.name, value })),
-        el('span', 'num', AD.accounts.timing(limit, ctx, 'detail'))),
-      meter(value || 0, { tone: AD.model.tone(limit.left), ...AD.accounts.spoken(limit, ctx, 'detail') }),
-      limit.elsewhere ? el('p', 'tone-muted', AD.copy.detail.locked) : null);
-  }
-
-  function bars(account, ctx, onCard) {
-    const { every, columns, binding } = AD.model.limits(account, ctx);
-    const rows = AD.model.signedOut(account, ctx) ? [] : every.filter((limit) => !onCard || ![...columns, binding].some((one) => one && one.id === limit.id));
-    const temporary = account.temporary_limit ? el('p', 'tone-muted', AD.copy.detail.temporary) : null;
-    return rows.length || temporary ? el('div', 'detail__limits', rows.map((limit) => bar(limit, ctx)), temporary) : null;
+  // The limits the row itself doesn't show (`shown`, their ids), and a sentence about one that needs it.
+  function bars(account, ctx, shown) {
+    const D = AD.copy.detail;
+    const { every } = AD.model.limits(account, ctx);
+    const rows = AD.model.signedOut(account, ctx) ? [] : every.filter((limit) => !shown.includes(limit.id));
+    const said = [account.temporary_limit ? D.temporary : null, every.some((limit) => limit.elsewhere) ? D.locked : null].filter(Boolean);
+    if (!rows.length && !said.length) return null;
+    return el('div', 'detail__limits', rows.length ? el('div', 'detail__bars', rows.map((limit) => AD.accounts.limit(limit, account, ctx, { name: limit.name }))) : null,
+      said.map((text) => el('p', 'tone-muted', text)));
   }
 
   // ---- Facts --------------------------------------------------------------------------------------------
@@ -48,16 +41,26 @@
     return holder ? holder.name : { main: ctx.main, here: ctx.mac.name }[account.place] || null;
   }
 
-  // Real money, at API prices: what Claude charged past the limits this month.
+  /** An account's usage credits, real money at API prices: {enabled, spent: "$12.50" this month or null, limit: "$50" or
+   * null, share: the percentage of the monthly limit spent, or null}; null when Claude reports none for it. */
+  function credit(account) {
+    const one = (account.credits || []).find((row) => row && row.label === 'Usage credits');
+    if (!one) return null;
+    const money = (amount) => {
+      const value = amount / 10 ** (one.exponent === undefined || one.exponent === null ? 2 : one.exponent);
+      return value.toLocaleString('en-US', { style: 'currency', currency: one.currency || 'USD', minimumFractionDigits: Number.isInteger(value) ? 0 : 2 });
+    };
+    const used = typeof one.used === 'number' && one.used > 0 ? one.used : 0;
+    const share = used && one.limit > 0 ? (used / one.limit) * 100 : typeof one.percent === 'number' ? one.percent : null;
+    return { enabled: one.enabled === true, spent: used ? money(used) : null, limit: one.limit > 0 ? money(one.limit) : null, share };
+  }
+
+  // What Claude charged past the limits this month.
   function extraUsage(account) {
     const D = AD.copy.detail;
-    const credit = (account.credits || []).find((one) => one.label === 'Usage credits' && one.enabled);
-    if (!credit) return null;
-    const money = (amount) => {
-      const value = amount / 10 ** (credit.exponent === undefined || credit.exponent === null ? 2 : credit.exponent);
-      return value.toLocaleString('en-US', { style: 'currency', currency: credit.currency || 'USD', minimumFractionDigits: Number.isInteger(value) ? 0 : 2 });
-    };
-    const text = !credit.used ? D.extraOn : credit.limit ? t(D.spent, { used: money(credit.used), limit: money(credit.limit) }) : t(D.spentOpen, { used: money(credit.used) });
+    const found = credit(account);
+    if (!found || !found.enabled) return null;
+    const text = !found.spent ? D.extraOn : found.limit ? t(D.spent, { used: found.spent, limit: found.limit }) : t(D.spentOpen, { used: found.spent });
     return el('span', { title: D.extraHelp }, text);
   }
 
@@ -126,13 +129,13 @@
     return [rename, leaveOut, remove].filter(Boolean).map(asButton);
   }
 
-  /** The detail of one account, when it is the open one; else null. `onCard`: it stands under the blue card, as a card. */
-  function draw(account, ctx, onCard = false) {
+  /** The detail of one account, when it is the open one; else null. `shown`: the ids of the limits its row shows. */
+  function draw(account, ctx, shown = []) {
     if (!AD.accounts.isOpen(account, ctx)) return null;
     const below = actions(account, ctx);
-    return el(onCard ? 'div' : 'li', { class: ['detail', onCard && 'panel detail--card'], id: 'detail', key: `detail ${account.id}` },
-      bars(account, ctx, onCard), facts(account, ctx), resets(account, ctx), below.length ? el('div', 'detail__actions', below) : null);
+    return el('li', { class: 'detail', id: 'detail', key: `detail ${account.id}` },
+      bars(account, ctx, shown), facts(account, ctx), resets(account, ctx), below.length ? el('div', 'detail__actions', below) : null);
   }
 
-  AD.details = { draw };
+  AD.details = { draw, credit };
 })();

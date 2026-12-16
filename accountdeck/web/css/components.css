@@ -20,35 +20,41 @@
 
 /* ---------- Buttons ---------- */
 
+/* A push button: a white capsule with a hairline and a soft shadow. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex: none;
   gap: 6px;
   height: var(--control-height);
   padding: 0 14px;
   border: 0;
   border-radius: var(--radius-round);
-  background: var(--fill);
+  background: var(--control-bg);
+  box-shadow: var(--shadow-control);
   color: var(--label);
   font-size: var(--text-body);
   font-weight: var(--weight-medium);
   line-height: 1;
+  text-decoration: none;
   white-space: nowrap;
-  transition: background-color var(--duration-fast) var(--ease);
+  transition: background-color var(--duration-fast) var(--ease), box-shadow var(--duration-fast) var(--ease);
 }
 
-.btn:hover { background: var(--fill-hover); }
-.btn:active { background: var(--fill-pressed); }
+.btn:hover { background: var(--control-hover); }
+.btn:active { background: color-mix(in srgb, var(--control-bg) 90%, var(--label)); }
 
 .btn:disabled {
-  background: var(--fill);
+  background: var(--control-bg);
   color: var(--label-3);
+  box-shadow: 0 0 0 0.5px var(--line);
 }
 
 /* The button that acts. One per sheet, at most one per view. */
 .btn--primary {
   background: var(--accent);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24), 0 0.5px 1.5px rgba(0, 0, 0, 0.2);
   color: var(--on-accent);
   font-weight: var(--weight-bold);
 }
@@ -58,12 +64,14 @@
 
 .btn--primary:disabled {
   background: color-mix(in srgb, var(--accent) 30%, var(--surface));
+  box-shadow: none;
   color: color-mix(in srgb, var(--on-accent) 80%, transparent);
 }
 
 /* Something to do when you feel like it (Update): the accent as words on a tint. */
 .btn--tint {
   background: var(--info-bg);
+  box-shadow: none;
   color: var(--accent-text);
 }
 
@@ -78,16 +86,20 @@
   min-height: 24px;
   padding: 0 2px;
   background: transparent;
+  box-shadow: none;
   color: var(--accent-text);
 }
 
 .btn--plain:hover,
-.btn--plain:active {
+.btn--plain:active,
+.btn--plain:disabled {
   background: transparent;
-  text-decoration: underline;
+  box-shadow: none;
 }
 
-/* Icon buttons: bare in the toolbar and on rows, on a fill in a panel's header. */
+.btn--plain:hover:not(:disabled) { text-decoration: underline; }
+
+/* Icon buttons: round and bare, in the toolbar, on rows and in a card's header. */
 .btn--icon,
 .btn--round {
   width: var(--control-height);
@@ -96,16 +108,24 @@
 
 .btn--icon {
   background: transparent;
+  box-shadow: none;
   color: var(--label-2);
 }
 
 .btn--icon:hover,
+.btn--icon:active,
 .btn--icon[aria-expanded="true"] {
   background: var(--fill);
   color: var(--label);
 }
 
-.btn--icon:disabled { background: transparent; }
+.btn--icon:disabled { background: transparent; box-shadow: none; }
+
+.btn--small {
+  height: 24px;
+  padding: 0 11px;
+  font-size: var(--text-small);
+}
 
 .btn--large {
   height: var(--control-height-large);
@@ -119,7 +139,7 @@
 .btn[aria-pressed="true"] { background: var(--fill-pressed); }
 
 @media (prefers-contrast: more) {
-  .btn:not(.btn--primary, .btn--icon, .btn--plain, .btn--hero) { box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .btn:not(.btn--primary, .btn--icon, .btn--plain) { box-shadow: inset 0 0 0 1px var(--line-strong); }
 }
 
 /* ---------- Words with a tone, tags, counts ---------- */
@@ -221,738 +241,32 @@
   to { transform: rotate(360deg); }
 }
 
-/* ---------- Gauges ---------- */
-
-/* A ring is an account: how much its tightest limit has left. The same ring as the menu bar's and the app icon's. */
-.ring {
-  display: block;
-  width: 30px;
-  height: 30px;
-}
-
-.ring__track { stroke: var(--track); }
-.ring__arc { stroke: var(--ink); stroke-linecap: round; }
-.ring--warn .ring__arc { stroke: var(--warn-ui); }
-.ring--bad .ring__arc { stroke: var(--bad-ui); }
-.ring--bad .ring__track { stroke: color-mix(in srgb, var(--bad-ui) 34%, var(--surface)); }
-.ring--unknown .ring__track { stroke: color-mix(in srgb, var(--label-3) 70%, var(--surface)); }
-
-.gauge {
-  display: grid;
-  place-items: center;
-}
-
-.gauge > * { grid-area: 1 / 1; }
-.gauge > .ring { width: 44px; height: 44px; }
-.gauge > .icon { width: 18px; height: 18px; }
-
-/* A bar is one limit. role="meter"; the fill comes from --value, set through the CSSOM. */
-.meter {
-  position: relative;
-  height: 4px;
-  border-radius: var(--radius-round);
-  background: var(--track);
-}
-
-.meter__fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--value, 0%);
-  border-radius: inherit;
-  background: var(--ink);
-}
-
-.meter--warn .meter__fill { background: var(--warn-ui); }
-.meter--bad .meter__fill { background: var(--bad-ui); }
-.meter--unknown .meter__fill { display: none; }
-
-.limit__line {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-3);
-}
-
-.limit__line > strong { font-weight: var(--weight-bold); }
-
-/* ---------- Toolbar ---------- */
-
-.toolbar {
-  position: relative;
-  z-index: 2;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  column-gap: var(--space-3);
-  padding: 8px max(18px, calc((100% - var(--page-width)) / 2 - 6px)) 12px max(26px, calc((100% - var(--page-width)) / 2 + 2px));
-  border-bottom: 0.5px solid transparent;
-  background: var(--bg);
-  transition: border-color var(--duration-fast) var(--ease);
-}
-
-.is-scrolled .toolbar { border-bottom-color: var(--line); }
-
-.toolbar__where { min-height: 44px; }
-
-/* The tag beside the name shows whole or not at all: when it doesn't fit it wraps out of sight. */
-.toolbar__mac {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--leading-large);
-  overflow: hidden;
-  font-size: var(--text-large);
-  font-weight: var(--weight-heavy);
-  line-height: var(--leading-large);
-  letter-spacing: -0.015em;
-  white-space: nowrap;
-}
-
-.toolbar__mac > .name { max-width: 100%; }
-.toolbar__mac > .tag { margin-block: 3px; }
-
-.toolbar__mood {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.toolbar__tools {
-  grid-column: 3;          /* the right edge, also when there is no picker */
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.toolbar__tools .btn--icon .icon { width: 17px; height: 17px; }
-.toolbar__tools .btn--tint { margin-right: var(--space-1); }
-
-/* ---------- Device picker ---------- */
-
-.picker__macs {
-  display: flex;
-  padding: 3px;
-  border-radius: var(--radius-round);
-  background: var(--fill);
-}
-
-.picker__mac {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 14px 0 11px;
-  border: 0;
-  border-radius: var(--radius-round);
-  background: transparent;
-  color: var(--label-2);
-  font-weight: var(--weight-medium);
-  white-space: nowrap;
-  transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
-}
-
-.picker__mac:hover { color: var(--label); }
-
-.picker__mac[aria-checked="true"] {
-  background: var(--picked);
-  box-shadow: var(--shadow-picked);
-  color: var(--label);
-  font-weight: var(--weight-bold);
-}
-
-.picker__word {
-  color: var(--label-2);
-  font-size: var(--text-small);
-  font-weight: var(--weight-regular);
-}
-
-.picker__word.tone-warn { color: var(--warn); }
-
-.picker__popup {
-  height: 36px;
-  padding: 0 12px;
-  font-weight: var(--weight-bold);
-}
-
-.picker__popup { position: relative; }
-.picker__popup > .icon:first-child { width: var(--icon-size); height: var(--icon-size); }
-
-/* On the corner, like a badge: something on another Mac, not on the one named here. */
-.picker__popup .count {
-  position: absolute;
-  top: -6px;
-  right: -3px;
-  box-shadow: 0 0 0 2px var(--bg);
-}
-.picker--three .picker__popup { display: none; }
-
-@media (max-width: 940px) {
-  .picker--three .picker__macs { display: none; }
-  .picker--three .picker__popup { display: inline-flex; }
-}
-
-@media (prefers-contrast: more), (forced-colors: active) {
-  .picker__macs { box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .picker__mac[aria-checked="true"] { outline: 2px solid var(--label); outline-offset: -2px; }
-}
-
-/* ---------- Panel: a large soft card ---------- */
-
-.panel {
-  border-radius: var(--radius-card);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-}
-
-/* ---------- The stage: what you are on at the left; what needs you and the other accounts at the right ---------- */
-
-.stage {
-  display: grid;
-  grid-template-columns: var(--deck-width) minmax(0, 1fr);
-  grid-template-rows: auto 1fr;
-  column-gap: var(--space-5);
-  align-items: start;
-  max-width: var(--page-width);
-  margin-inline: auto;
-}
-
-.stage > .needs { grid-area: 1 / 2; margin-bottom: 14px; }
-.stage > .deck { grid-area: 1 / 1 / span 2; }
-.stage > .list,
-.stage > .about { grid-area: 2 / 2; }
-
-@media (min-width: 949px) and (min-height: 720px) {
-  .stage > .deck { position: sticky; top: 0; }
-}
-
-/* ---------- Needs you ---------- */
-
-.needs { padding: 2px 14px 2px 22px; }          /* the list's own edges, so the two panels line up */
-
-.need {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-4);
-  min-height: 66px;
-  padding: 11px 0;
-}
-
-.need + .need { border-top: 0.5px solid var(--line); }
-
-.need__mark {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: var(--fill);
-  color: var(--label-2);
-}
-
-.need--warn .need__mark { background: var(--warn-bg); color: var(--warn); }
-.need--bad .need__mark { background: var(--bad-bg); color: var(--bad); }
-.need--good .need__mark { background: var(--good-bg); color: var(--good); }
-.need--info .need__mark { background: var(--info-bg); color: var(--accent-text); }
-
-.need__title {
-  font-size: var(--text-name);
-  font-weight: var(--weight-bold);
-  line-height: var(--leading-name);
-  letter-spacing: -0.005em;
-  text-wrap: balance;
-}
-
-.need__detail { color: var(--label-2); text-wrap: balance; }
-
-.need__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-/* ---------- The deck: one card per app, the one you picked opened ---------- */
-
-.deck {
-  display: grid;
-  gap: 10px;
-}
-
-/* The blue card: the account in use. One per view. */
-.hero {
-  display: grid;
-  overflow: hidden;
-  border-radius: var(--radius-card);
-  background: var(--hero);
-  box-shadow: var(--hero-shadow);
-  color: var(--on-hero);
-}
-
-/* Out, or not live: the same card with the colour drained. The words say why. */
-.hero--drained {
-  --on-hero-track: rgba(0, 0, 0, 0.26);
-  --on-hero-fill: rgba(0, 0, 0, 0.26);
-  --on-hero-fill-hover: rgba(0, 0, 0, 0.38);
-  --on-hero-foot: rgba(0, 0, 0, 0.18);
-  background: var(--hero-drained);
-  box-shadow: var(--hero-drained-shadow);
-}
-
-.hero :focus-visible { outline-color: var(--on-hero); }
-
-.hero__top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 54px;
-  padding: var(--space-3) var(--space-3) 0 22px;
-}
-
-.hero__app {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  font-weight: var(--weight-bold);
-}
-
-.hero__app:focus-visible { outline: none; }
-
-.hero .chip {
-  background: var(--on-hero-fill);
-  color: var(--on-hero);
-}
-
-.hero .chip:hover { background: var(--on-hero-fill-hover); }
-
-.hero .btn--icon { color: var(--on-hero); }
-
-.hero .btn--icon:hover,
-.hero .btn--icon[aria-expanded="true"] {
-  background: var(--on-hero-fill);
-  color: var(--on-hero);
-}
-
-.hero__main { padding: 10px 22px 0; }
-
-.hero__name {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 100%;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font-size: 20px;
-  font-weight: var(--weight-bold);
-  line-height: 26px;
-  letter-spacing: -0.01em;
-  text-align: left;
-}
-
+/* A name that may be long: it ends in an ellipsis where it has one line. */
 .name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.name__chevron {
-  transition: transform var(--duration-fast) var(--ease);
-}
-
-[aria-expanded="true"] > .name__chevron { transform: rotate(90deg); }
-
-.hero__number {
-  display: flex;
-  align-items: baseline;
-  margin-left: -3px;          /* the digits' own side bearing: their edge lines up with the name above */
-  font-family: var(--font-num);
-}
-
-.hero__digits {
-  font-size: var(--num-hero);
-  font-weight: var(--weight-heavy);
-  line-height: var(--num-hero-leading);
-  font-variant-numeric: proportional-nums;          /* it stands alone, so a 1 needs no room for an 8 */
-  letter-spacing: -0.045em;
-}
-
-/* First readings: a still placeholder where a number will stand. */
-.soon {
-  display: inline-block;
-  width: 44px;
-  height: 12px;
-  border-radius: var(--radius-round);
-  background: var(--track);
-}
-
-.hero__number > .soon {
-  width: 128px;
-  height: 56px;
-  margin: 14px 0 14px 3px;
-  border-radius: var(--radius-inner);
-  background: var(--on-hero-track);
-}
-
-.hero__percent {
-  margin-left: 5px;
-  font-size: 38px;
-  font-weight: var(--weight-bold);
-}
-
-.hero__unit {
-  margin-left: var(--space-2);
-  font-family: var(--font);
-  font-size: 20px;
-  font-weight: var(--weight-medium);
-}
-
-.hero__limits {
-  display: grid;
-  gap: var(--space-4);
-  padding: 8px 22px 20px;
-}
-
-.hero .meter { background: var(--on-hero-track); }
-.hero .meter__fill { background: var(--on-hero); }
-.hero .limit--main .meter { height: 10px; }
-.hero .limit__line { margin-top: var(--space-2); }
-
-.hero__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px var(--space-3);
-  width: 100%;
-  min-height: 46px;
-  padding: var(--space-2) 22px;
-  border: 0;
-  background: var(--on-hero-foot);
-  color: inherit;
-  font-weight: var(--weight-medium);
-  text-align: left;
-}
-
-.hero__foot--tall { padding-block: 12px 14px; }
-.hero__foot--link { padding-right: 16px; }          /* the arrow's point, not its box, meets the bars' edge */
-.hero__foot--link:hover { background: var(--on-hero-fill); }
-.hero__foot--link:focus-visible { outline-offset: -4px; border-radius: 0 0 var(--radius-card) var(--radius-card); }
-.hero__foot .icon { flex: none; }
-
-.hero__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.btn--hero {
-  background: var(--on-hero-fill);
-  color: var(--on-hero);
-}
-
-.btn--hero:hover { background: var(--on-hero-fill-hover); }
-.btn--hero:active,
-.btn--hero[aria-pressed="true"] { background: var(--on-hero-fill-hover); }
-
-.btn--hero:disabled {
-  background: var(--on-hero-fill);
-  color: color-mix(in srgb, var(--on-hero) 75%, transparent);
-}
-
-/* Nothing in use: the card's empty place. */
-.hero--empty {
-  border: 1.5px dashed var(--line-field);
-  background: transparent;
-  box-shadow: none;
-  color: var(--label);
-}
-
-.hero--empty :focus-visible { outline-color: var(--focus); }
-.hero--empty .hero__top { padding-left: 20px; }
-
-.hero__none {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-2);
-  padding: 12px 22px 22px;
-}
-
-.hero--empty .hero__none { padding-inline: 20px; }          /* its dashed border takes the rest */
-
-.hero__title {
-  font-size: 20px;
-  font-weight: var(--weight-bold);
-  line-height: 26px;
-  letter-spacing: -0.01em;
-}
-
-.hero--empty .hero__lead { color: var(--label-2); }
-.hero__none .btn { margin-top: var(--space-3); }
-
-/* The account in use is signed out: words where the number was. */
-.hero__state {
-  margin: 2px 0 2px -1px;
-  font-family: var(--font-num);
-  font-size: 44px;
-  font-weight: var(--weight-heavy);
-  line-height: 50px;
-  letter-spacing: -0.02em;
-}
-
-/* The other apps: a ring around the app's sign, the account, how much is left. */
-.app {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--space-3);
-  width: 100%;
-  min-height: 66px;
-  padding: 10px 18px 10px 13px;
-  border: 0;
-  border-radius: var(--radius-app);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  text-align: left;
-  transition: background-color var(--duration-fast) var(--ease);
-}
-
-button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--label)); }
-
-.app__who { display: grid; min-width: 0; }
-
-.app__name {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 14px;
-  font-weight: var(--weight-bold);
-}
-
-.app__account,
-.app__limit {
-  overflow: hidden;
-  color: var(--label-2);
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.app__left { display: grid; justify-items: end; }
-
-.app__number,
-.app__out {
-  font-family: var(--font-num);
-  font-size: var(--num-total);
-  font-weight: var(--weight-bold);
-  line-height: 26px;
-  letter-spacing: -0.02em;
-}
-
-.app__percent {
-  margin-left: 1px;
-  color: var(--label-2);
-  font-size: 14px;
-  letter-spacing: 0;
-}
-
-.app--empty .gauge > .icon { color: var(--label-2); }
-
-/* ---------- The list: one row per other account; its header is a row of the same table ---------- */
-
-.list {
-  container: list / inline-size;
-  padding: 0 14px 8px 22px;
-}
-
-.rows {
-  display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 106px 106px max-content;
-  column-gap: var(--space-4);
-}
-
-.list--wide .rows { grid-template-columns: 30px minmax(0, 1fr) 124px 124px max-content; }
-
-.list__head,
-.rows__list,
-.row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-}
-
-.list__head {
-  align-items: center;
-  min-height: 80px;
-  padding-top: 2px;
-}
-
-.list__about { grid-column: 1 / span 2; min-width: 0; }
-
-.list__title {
-  font-size: var(--text-title);
-  font-weight: var(--weight-bold);
-  line-height: var(--leading-title);
-  letter-spacing: -0.01em;
-}
-
-.list__note { color: var(--label-2); text-wrap: balance; }
-.list__note.tone-warn { color: var(--warn); }
-
-.total { display: grid; }
-
-.total__label {
-  color: var(--label-2);
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-}
-
-.total__number {
-  font-family: var(--font-num);
-  font-size: var(--num-total);
-  font-weight: var(--weight-bold);
-  line-height: var(--num-total-leading);
-  letter-spacing: -0.02em;
-}
-
-/* Without totals the header is one line: the columns' names stand on the title's baseline (or its note's). */
-.list__head--plain {
-  align-items: last baseline;
-  min-height: 0;
-  padding: 18px 0 13px;
-}
-
-.list__head--plain .list__tools { align-self: center; margin-block: -6px; }
-
-.list__tools {
-  grid-column: 5;
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-
-.row {
-  position: relative;
-  isolation: isolate;
-  align-items: center;
-  min-height: var(--row-height);
-  border-top: 0.5px solid var(--line);
-}
-
-.list--dense .row { min-height: 50px; }
-
-.row::before {
-  position: absolute;
-  z-index: -1;
-  inset: 2px -8px 2px -14px;
-  border-radius: var(--radius-inner);
-  content: "";
-  transition: background-color var(--duration-fast) var(--ease);
-}
-
-.row:hover::before { background: var(--hover); }
-
-/* The padding only shows when a note takes a second line: then the row grows. */
-.row__who { display: grid; min-width: 0; padding-block: 7px; }
-.list--dense .row__who { padding-block: 4px; }
-
-.row__title {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.row__name {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  font-size: var(--text-name);
-  font-weight: var(--weight-bold);
-  letter-spacing: -0.005em;
-  text-align: left;
-}
-
-.row__name .icon { color: var(--label-3); }
-
-.row__note {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--space-3);
-  margin-top: -2px;
-  padding-bottom: 2px;
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-}
-
-.cell { display: grid; }
-
-.cell__number {
-  color: var(--label-2);
-  font-family: var(--font-num);
-  font-size: var(--num-row);
-  line-height: var(--num-row-leading);
-  letter-spacing: -0.01em;
-}
-
-/* The limit that binds: the one the ring shows. */
-.cell--binds .cell__number {
-  color: var(--label);
-  font-weight: var(--weight-bold);
-}
-
-.cell .cell__number.tone-warn { color: var(--warn); }
-.cell .cell__number.tone-bad { color: var(--bad); }
-
-.cell__when {
-  color: var(--label-2);
-  font-size: var(--text-small);
-  line-height: var(--leading-small);
-  white-space: nowrap;
-}
-
-.row__actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-}
-
-/* ---------- Detail: pressed into the list under its row, or a card under the blue one ---------- */
+/* ---------- Detail: pressed into the table under its row ---------- */
 
 .detail {
   display: grid;
-  grid-column: 1 / -1;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 18px var(--space-8);
-  margin: 2px 0 14px;
-  padding: 18px 20px;
+  gap: 16px var(--space-8);
+  margin: 0 12px 12px;
+  padding: 16px 18px;
   border-radius: var(--radius-inner);
   background: var(--well);
 }
 
-.detail--card {
-  grid-template-columns: minmax(0, 1fr);
-  margin: 0;
-  background: var(--surface);
-  border-radius: var(--radius-app);
-}
+.detail__limits { display: grid; align-content: start; gap: 10px; }
+.detail__bars { display: grid; gap: 12px; }
 
-.detail__limits { display: grid; align-content: start; gap: 14px; }
-.detail .meter { height: 6px; margin-top: 6px; }
-.detail .limit__line > span { color: var(--label-2); }
+@container accounts (max-width: 640px) {
+  .detail { grid-template-columns: minmax(0, 1fr); }
+}
 
 .facts {
   display: grid;
@@ -977,7 +291,6 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   box-shadow: var(--shadow-card);
 }
 
-.detail--card .reset-item,
 .reset-item--sheet { background: var(--well); box-shadow: none; }
 .reset-item > .icon { align-self: start; margin-top: 1px; color: var(--label-2); }
 .reset-item__name { font-weight: var(--weight-bold); }
@@ -988,66 +301,6 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-
-/* ---------- The Main Mac looking at a Linked Mac ---------- */
-
-.app--still { cursor: default; }
-
-.about { padding: 5px 16px 5px 22px; }
-
-.about__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-5);
-  min-height: 50px;
-  padding: var(--space-2) 0;
-}
-
-.about__row > :last-child { flex: none; }
-.about__row > p:last-child { padding-right: 6px; }
-.about__row + .about__row { border-top: 0.5px solid var(--line); }
-
-/* ---------- Narrow windows (down to 720): the card across, the other apps in a row, then the list ---------- */
-
-@container content (max-width: 900px) {
-  .stage { display: block; }
-  .stage > .needs { margin-bottom: var(--space-3); }
-  .stage > .deck { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: var(--space-3); }
-
-  .hero,
-  .detail--card { grid-column: 1 / -1; }
-
-  .hero {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .hero__top,
-  .hero__foot,
-  .hero__none { grid-column: 1 / -1; }
-
-  .hero__main { padding: 2px 22px 12px; }
-  .hero__limits { align-content: end; padding: 0 22px 20px 0; }
-  .detail--card { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-
-  .hero__foot--tall { padding-block: var(--space-2); }
-  .app { grid-template-columns: 36px minmax(0, 1fr); align-items: start; column-gap: 10px; padding: 11px 12px 10px 11px; }
-  .app .gauge > .ring { width: 36px; height: 36px; }
-  .app .gauge > .icon { width: 15px; height: 15px; }
-  .app__name { font-size: var(--text-body); line-height: 17px; }
-  .app__left { display: block; grid-column: 2; margin-top: 1px; font-size: var(--text-small); line-height: var(--leading-small); }
-  .app__number,
-  .app__out { font-family: var(--font); font-size: var(--text-small); line-height: var(--leading-small); letter-spacing: 0; }
-  .app__percent { margin: 0; color: inherit; font-size: inherit; }
-  .app__limit::before { content: " "; }
-  .app--still { grid-column: 1 / -1; align-items: center; }
-}
-
-@container list (max-width: 690px) {
-  .rows { grid-template-columns: 30px minmax(0, 1fr) 88px 88px max-content; column-gap: 14px; }
-  .list--wide .rows { grid-template-columns: 30px minmax(0, 1fr) 116px 116px max-content; column-gap: 12px; }
-  .detail { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- Menu (a popover the page opens) ---------- */
@@ -1102,7 +355,7 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 
 /* ---------- Toast: the result of what you just did, when nothing on the page shows it ---------- */
 
-/* Bottom left, under the cards, where it covers nothing. */
+/* Bottom left, where it covers the least. */
 .toasts {
   position: fixed;
   z-index: 20;
@@ -1111,7 +364,7 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   display: grid;
   justify-items: start;
   gap: var(--space-2);
-  width: var(--deck-width);
+  width: min(360px, calc(100vw - 2 * var(--space-6)));
   pointer-events: none;
 }
 
@@ -1214,28 +467,28 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 /* The safe default, where nothing invites you to act: Return presses it. */
 .btn[data-default]:not(.btn--primary) { background: var(--fill-pressed); font-weight: var(--weight-bold); }
 
-/* From the account in use to the one you picked: each side is a small card of the deck, ring, name, what is left. */
+/* From the account in use to the one you picked: each side has its name, what is left, and the bar of its tightest limit. */
 .swap {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr);
-  align-items: center;
+  align-items: stretch;
   gap: 10px;
 }
 
 .swap__side {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 11px;
+  gap: 8px 11px;
   min-height: 66px;
-  padding: 10px 16px 10px 13px;
-  border-radius: 16px;
+  padding: 10px 14px 12px;
+  border-radius: 14px;
   background: var(--well);
 }
 
-.swap__side .ring { width: 36px; height: 36px; }
 .swap__side--none { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
 .swap__who { display: grid; min-width: 0; }
+.swap__bar { grid-column: 1 / -1; }
 
 .swap__label,
 .swap__limit {
@@ -1259,13 +512,13 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 
 .swap__number {
   font-family: var(--font-num);
-  font-size: 22px;
+  font-size: var(--text-name);
   font-weight: var(--weight-bold);
-  line-height: 24px;
-  letter-spacing: -0.02em;
+  line-height: var(--leading-name);
+  white-space: nowrap;
 }
 
-.swap__arrow { color: var(--label-2); }
+.swap__arrow { align-self: center; color: var(--label-2); }
 
 /* More about it, for whoever wants to know: closed until asked. */
 .more > summary {
@@ -1638,17 +891,17 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 
 .field::placeholder { color: var(--label-2); opacity: 1; }
 
-/* The filter in a long list: across the panel, under its header. */
+/* The filter of a long table, beside its other tools. */
 .search {
   position: relative;
-  grid-column: 1 / -1;
-  margin: 0 0 12px;
+  display: block;
+  width: 220px;
 }
 
 .search > .icon {
   position: absolute;
   top: 50%;
-  left: 13px;
+  left: 12px;
   margin-top: -6px;
   color: var(--label-2);
   pointer-events: none;
@@ -1763,8 +1016,7 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   padding-left: var(--space-1);
 }
 
-.about-app .mark { width: 60px; height: 60px; margin: 0; border-radius: 17px; }
-.about-app .mark .ring { width: 33px; height: 33px; }
+.about-app .mark { width: 56px; height: 56px; margin: 0; }
 .about-app__name { font-size: var(--text-title); font-weight: var(--weight-bold); line-height: var(--leading-title); }
 
 /* ---------- First run ---------- */
@@ -1779,19 +1031,10 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
 }
 
 .mark {
-  display: grid;
-  place-items: center;
-  width: 88px;
-  height: 88px;
+  width: 76px;
+  height: 76px;
   margin-bottom: var(--space-2);
-  border-radius: 24px;
-  background: var(--hero);
-  box-shadow: var(--hero-shadow);
 }
-
-.mark .ring { width: 48px; height: 48px; }
-.mark .ring__track { stroke: var(--on-hero-track); }
-.mark .ring__arc { stroke: var(--on-hero); }
 
 .welcome__icon {
   display: grid;
@@ -1837,54 +1080,29 @@ button.app:hover { background: color-mix(in srgb, var(--surface) 96%, var(--labe
   .callout,
   .sessions,
   .choice,
-  .detail:not(.detail--card),
+  .detail,
   .swap__side { box-shadow: inset 0 0 0 1px var(--line-strong); }
-  .meter { box-shadow: 0 0 0 1px var(--line-strong); }
-  .hero .meter { box-shadow: 0 0 0 1px var(--on-hero); }
 }
 
 @media (forced-colors: active) {
-  .hero,
-  .panel,
-  .app,
   .btn,
-  .meter,
   .toast,
+  .detail,
   .swap__side { border: 1px solid CanvasText; }
-  .hero { border-width: 2px; }
-  .hero__foot { border-top: 1px solid CanvasText; }
-  .meter__fill { background: CanvasText; forced-color-adjust: none; }
 }
 
 /* ---------- E2: the view ---------- */
 
-/* Needs you above the first-run page is as wide as the page, and set as everywhere else. */
-.welcome > .needs { width: 100%; margin-bottom: var(--space-5); text-align: left; }
+/* What needs you above the first-run page is as wide as the page, and set as everywhere else. */
+.welcome > .banners { width: 100%; margin-bottom: var(--space-5); text-align: left; }
 
 /* A button that is a link (Status Page) is still a button. */
 a.btn:hover { text-decoration: none; }
-
-/* The focus ring of a name stays clear of the line under it. */
-.row__name { margin-inline: -5px; padding-inline: 5px; }
-.row__name:focus-visible { outline-offset: -2px; }
-
-/* Very long names: the card keeps its width and the arrow its place, and a sentence may break inside a word. */
-.hero > * { min-width: 0; }
-.hero__none { grid-template-columns: minmax(0, 1fr); }
-.hero__foot--link { flex-wrap: nowrap; }
-.hero__next,
-.hero__lead,
-.list__note,
-.need__title,
-.need__detail { min-width: 0; overflow-wrap: anywhere; }
-.need__there { color: var(--label-2); font-size: var(--text-small); }      /* where its buttons work (review M6) */
 
 /* A sheet used with the pointer: no ring on what a click or the opening focuses (a button, a tab, the title, a radio) until
    a key is pressed: the ring follows the keyboard, not the mouse (sheet.js; review P1, REVIEW-DESIGN-2 F6). */
 .sheet[data-pointer] :is(.btn, .settings__tab, [tabindex="-1"], input[type="radio"]):focus-visible { outline: none; }
 .sheet[data-pointer] .segmented input:focus-visible + span { outline: none; }
-.list__head:not(.list__head--plain) > .list__about { padding-block: 10px; }
-.hero__none .btn { max-width: 100%; height: auto; min-height: 34px; padding-block: 6px; line-height: 1.3; overflow-wrap: anywhere; white-space: normal; }
 
 /* ---------- E3: sheets and Settings ---------- */
 
@@ -1934,24 +1152,8 @@ a.btn:hover { text-decoration: none; }
 
 /* ---------- E4: linked Macs ---------- */
 
-/* Long names of Macs ("Alexander's MacBook Pro"): the heading keeps its place and the toolbar its height, and the names in
-   the picker and in a menu end in an ellipsis. */
-.toolbar { grid-template-columns: minmax(200px, 1fr) minmax(0, auto) auto; }
-.picker,
-.picker__macs,
-.picker__mac,
-.menu__label { min-width: 0; }
-.picker__popup { max-width: 100%; }
-.menu__label { overflow: hidden; text-overflow: ellipsis; }
-
-/* No word in the picker is ever cut, and no name in a segment: nothing in a segment shrinks, and where what it holds
-   doesn't fit the picker is the pop-up (macs.js fit; DESIGN §0 point 25). A name that shrank by a hundredth of a pixel
-   would end in an ellipsis. In the pop-up the name is the last thing cut, and the only one. */
-.picker__mac > *,
-.picker__popup > * { flex-shrink: 0; }
-.picker__popup > .name { flex-shrink: 1; min-width: 0; line-height: normal; }   /* a button's line-height of 1 would clip g, y, p */
-.picker--narrow .picker__macs { display: none; }
-.picker--narrow .picker__popup { display: inline-flex; }
+/* Long names of Macs ("Alexander's MacBook Pro") end in an ellipsis in a menu. */
+.menu__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* The pop-up's menu: every name and its word stand whole. A long name wraps, even one without a space, and its word
    follows it, whole (DESIGN §0 point 26). */
