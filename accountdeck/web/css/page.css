@@ -564,7 +564,7 @@ kbd {
 .ov-reset[data-tier="soon"] .figure { color: var(--accent-text); }
 .ov-reset[data-kind="refilled"] .ov-title--icon .icon { color: var(--good); }
 
-/* Auto-switch: the pick, then the queue with each account's reason to wait. */
+/* Auto-switch: the pick, what takes over after it (numbered), then the accounts passed over, each with its reason. */
 .ov-next { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ov-next .who__name { font-size: var(--text-name); }
 .queue { display: grid; counter-reset: q; }
@@ -588,6 +588,7 @@ kbd {
   text-align: center;
 }
 
+.queue--plain .queue__row::before { content: '–'; color: var(--label-3); }
 .queue__row .name-link { font-weight: var(--weight-medium); }
 
 .queue__why {
