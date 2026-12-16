@@ -92,7 +92,8 @@ check hangs.
 4. `usage.py` normalises the answer (unknown stays `None`, never 0); the store keeps the reading.
 5. `snapshot()` builds the state from the store, the adapters and that one look at the machine,
    enriches it (`intel.py`), validates it (`contract.validate_state`) and caches it until something
-   changes. The dashboard polls it; the menu bar re-reads it every 5 s.
+   changes. One that contradicts itself, because an account moved meanwhile, is built again first. The
+   dashboard polls it; the menu bar re-reads it every 5 s.
 6. `AlertEngine` compares the previous and the new state and raises each alert once per episode;
    `Notifier` delivers it to the page and to macOS notifications.
 7. On the same tick, with the `auto_reset` setting on, `reset_auto` looks whether every terminal account is

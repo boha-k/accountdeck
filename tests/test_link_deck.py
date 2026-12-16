@@ -2569,6 +2569,34 @@ class EngineAskTests(RigTestCase):
         self.assertEqual(main.link.giving(), set())
         self.assertIn(key, [target.id for target in main.engine.targets()])
 
+    def test_a_state_holds_together_while_an_account_comes_into_use(self):
+        """A state looks at who is signed in for its accounts, and the link's part of it looks again. A borrow or a switch
+        that ends between the two gave one that contradicts itself (once in CI, on December 15, 2026): it is put together
+        again. A fault that stays stops safe mode, as before."""
+        rig = self.rig(moves=SmallMoves)
+        main, laptop = rig.mac("Main"), rig.mac("Laptop")
+        rig.link(main, laptop)
+        work = main.add("claude_cli", self.WORK)
+        rig.lend(work, laptop)
+        rig.run()
+        engine, key, looks = laptop.engine, laptop.account(work)["id"], []
+        links = engine.link.state
+
+        def ends_meanwhile(now):
+            looks.append(now)
+            engine.active_identity["claude_cli"] = work.identity
+            return links(now)
+
+        with mock.patch.dict(engine.active_identity, {"claude_cli": None}), (
+                mock.patch.object(engine.link, "state", ends_meanwhile)):
+            engine.bump()
+            row = next(one for one in engine.snapshot()["accounts"] if one["id"] == key)
+            self.assertEqual((row["active"], row["in_use_on"], len(looks)), (True, "Laptop", 2))
+        with mock.patch.object(engine.link, "state", lambda now: {**links(now), "role": "nobody"}):
+            engine.bump()
+            with self.assertRaisesRegex(AssertionError, "Invalid engine snapshot"):
+                engine.snapshot()
+
     def test_the_update_window_has_a_public_name(self):
         rig = self.rig(moves=SmallMoves)
         mac = rig.mac("Main")

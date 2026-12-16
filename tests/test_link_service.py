@@ -280,6 +280,7 @@ class BroughtTests(DemoCase):
         self.assertEqual([event["message"] for event in made_up["events"]][:3], [
             "MacBook Pro added lambda@example.test.", "MacBook Pro added an account.", "MacBook Pro removed Mu."])
         engine = self.demo("link-added")
+        engine.update_settings({"quiet_hours": None})       # in some time zones the demo's moment is in them, and they wait
         self.assertEqual([alert["window"] for alert in self.valid(engine)["alerts"]], ["removed_afar"])
         for _ in range(3):                                  # past the alert engine's quiet start (alerts.HOLD)
             state = self.later(engine, alerts.HOLD)

@@ -1012,20 +1012,23 @@ class Engine:
                 return None
             if main in self._cache:
                 return copy.deepcopy(self._cache[main])
-        own = self.snapshot() if main else None       # before the lock below: it may have to be built, too
-        with self._build_lock:
-            with self.lock:
-                if main in self._cache:
-                    return copy.deepcopy(self._cache[main])
-                built_rev = self.rev
-            if main:
-                state, built_rev = self._checked(self.link.main_view(own)), own["rev"]
-            else:
-                state = self._build(built_rev)
-            with self.lock:
-                if self.rev == built_rev:
-                    self._cache[main] = state
-            return copy.deepcopy(state)
+        for last in (False, False, True):
+            own = self.snapshot() if main else None       # before the lock below: it may have to be built, too
+            with self._build_lock:
+                with self.lock:
+                    if main in self._cache:
+                        return copy.deepcopy(self._cache[main])
+                    built_rev = self.rev
+                if main:
+                    state, built_rev = self.link.main_view(own), own["rev"]
+                else:
+                    state = self._build(built_rev)
+                if not self._holds_together(state, last):
+                    continue
+                with self.lock:
+                    if self.rev == built_rev:
+                        self._cache[main] = state
+                return copy.deepcopy(state)
 
     def _build(self, rev):
         now = self.clock()
@@ -1095,18 +1098,22 @@ class Engine:
         state["needs"] = needs.build(state, now=now)    # last: it reads all of the above
         self.link.count_needs(state, now)
         self.raw = deck and {**deck, "now": now, "needs": copy.deepcopy(state["needs"])}   # its times count from `now`
-        return self._checked(state)
-
-    def _checked(self, state):
-        """`state`, held against the contract: a violation stops the demo and safe mode, and is logged once otherwise."""
-        errors = contract.validate_state(state)
-        if errors:
-            if safe_mode() or self.mode == "demo":
-                raise AssertionError("Invalid engine snapshot: " + "; ".join(errors[:8]))
-            if not self._invalid_logged:
-                self._invalid_logged = True
-                diagnostics.log("state.invalid", lvl="error", count=len(errors), first=errors[0][:200])
         return state
+
+    def _holds_together(self, state, last):
+        """Whether `state` is as the contract says. It comes from several looks at the accounts (the link has its own),
+        and a switch or a move that ends between two of them makes it contradict itself: False, and it is put together
+        again, with the change in it. What is wrong in the `last` one too is a fault: it stops the demo and safe mode,
+        and otherwise is logged once and shown as it is. From then on nothing is put together twice."""
+        errors = contract.validate_state(state)
+        if errors and not last and not self._invalid_logged:
+            return False
+        if errors and (safe_mode() or self.mode == "demo"):
+            raise AssertionError("Invalid engine snapshot: " + "; ".join(errors[:8]))
+        if errors and not self._invalid_logged:
+            self._invalid_logged = True
+            diagnostics.log("state.invalid", lvl="error", count=len(errors), first=errors[0][:200])
+        return True
 
     def _notification_state(self):
         """macOS notification permission as the running menu bar item reports it, else "unavailable"."""
