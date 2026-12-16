@@ -259,6 +259,13 @@
     return el('li', { class: 'queue__row', key: row.id }, nameLink(row.label, row.id), el('span', { class: 'queue__why', title: why }, why));
   }
 
+  // One list of the queue. What takes over next is numbered; what auto-switch passes over is not.
+  function queueList(key, heading, rows, numbered) {
+    const id = `ov-queue-${key}`;
+    return el('div', { key }, el('p', { class: 'queue__head', id }, heading),
+      el(numbered ? 'ol' : 'ul', { class: ['queue', !numbered && 'queue--plain'], 'aria-labelledby': id }, rows.map(queueRow)));
+  }
+
   function autoCard(ctx) {
     const [O, P] = [AD.copy.overview, AD.parts];
     const auto = provider(ctx).autoswitch;
@@ -274,10 +281,14 @@
           isNumber(best.headroom) ? ` · ${t(O.left, { n: Math.round(best.headroom) })}` : null));
       }
     } else {
-      // The account in use is never a target, so the queue leaves it out.
+      // The account in use is never a target, so the queue leaves it out. The server's order is the order of use
+      // (the soonest weekly reset first, unless set otherwise), so accounts it passes over can stand before the pick.
+      // What takes over after the pick is listed first; the accounts passed over follow, each with its reason.
       const queue = (auto.next_up || []).filter((row) => !active || row.id !== active.id);
-      const pick = queue.find((row) => !row.skip) || null;
-      const rest = queue.filter((row) => row !== pick).slice(0, QUEUE_SHOWN);
+      const ready = queue.filter((row) => !row.skip);
+      const pick = ready[0] || null;
+      const then = ready.slice(1, 1 + QUEUE_SHOWN);
+      const waits = queue.filter((row) => row.skip).slice(0, QUEUE_SHOWN);
       const at = ctx.display === 'used' ? auto.threshold : 100 - auto.threshold;
       const unit = AD.accounts.unitOf(ctx);
       if (pick) {
@@ -285,13 +296,11 @@
           isNumber(pick.room) ? badge('accent', t(O.room, { n: Math.round(pick.room) }), { title: t(O.roomTip, { n: Math.round(pick.room), t: auto.threshold }) }) : null));
         parts.push(el('p', 'ov-line', active ? t(O.takesOver, { label: mask(active.label), at, unit }) : t(O.takesOverPlain, { at, unit })));
       } else {
-        parts.push(el('div', 'figure-block', el('p', 'ov-title', O.noNext), el('p', 'ov-line', rest.length ? O.noNextLine : O.noNextAlone)));
+        parts.push(el('div', 'figure-block', el('p', 'ov-title', O.noNext), el('p', 'ov-line', waits.length ? O.noNextLine : O.noNextAlone)));
       }
       parts.push(hold(auto, ctx));
-      if (rest.length) {
-        parts.push(el('div', null, el('p', { class: 'queue__head', id: 'ov-queue-head' }, pick ? O.then : O.waitingList),
-          el('ol', { class: 'queue', 'aria-labelledby': 'ov-queue-head' }, rest.map(queueRow))));
-      }
+      if (then.length) parts.push(queueList('then', O.then, then, true));
+      if (waits.length) parts.push(queueList('waits', O.waitingList, waits, false));
       parts.push(reaction(ctx));
     }
     parts.push(undo(auto, ctx));

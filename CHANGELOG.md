@@ -55,14 +55,15 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
 ### Changed
 
 - **The dashboard** keeps its page, the overview on the left and a table for each app with every limit as a long
-  bar, and shows one Mac at a time, chosen with the picker at the top right. What needs you stands above the
-  tables, the same in the window, the menu and the picker. **Sign-ins due** renews several logins in one go
-  (**Renew N…**). The account in use stands first in its table, every table can be sorted, a table of more than 12
-  accounts can be filtered, and a wide window names the limits in a header row. An app you have no account of yet
-  is one button under the tables, where it was an empty card. **Activity** and **Diagnostics** are in the **More**
-  menu and at the foot of the page. A switch shows both accounts' bars before you confirm. Settings have a pane
-  for each topic and are about the Mac you sit at, and every clock time follows this Mac's 12- or 24-hour setting.
-  The menu bar menu shows one section per Mac, the Main Mac first.
+  bar, and shows one Mac at a time, chosen with the picker at the top right. What needs you stands above the tables,
+  the same in the window, the menu and the picker. **Sign-ins due** renews several logins in one go (**Renew N…**).
+  The account in use stands first in its table, every table can be sorted, a table of more than 12 accounts can be
+  filtered, and a wide window names the limits in a header row. An app you have no account of yet is one button
+  under the tables, where it was an empty card. The **Auto-switch** card lists under **Then** only the accounts that
+  can take over, and under **Waiting** the ones it passes over, each with the reason. **Activity** and
+  **Diagnostics** are in the **More** menu and at the foot of the page. A switch shows both accounts' bars before
+  you confirm. Settings have a pane for each topic and are about the Mac you sit at, and every clock time follows
+  this Mac's 12- or 24-hour setting. The menu bar menu shows one section per Mac, the Main Mac first.
 - Usage now shows what is **left** where you never chose; it showed what is used. The setting is **Show usage as** in
   Settings → General; a choice you made before stays.
 - **A saved login is renewed once before you are asked to sign in again.** When Claude Code has lost its login while

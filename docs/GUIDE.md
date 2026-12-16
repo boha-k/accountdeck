@@ -58,9 +58,10 @@ is the app. Opening it again while it runs reaches the running copy and shows it
 The dashboard is one page. On the left is the overview of your Claude Code accounts. The blue card, **Claude usage
 left**, adds up the room across the accounts auto-switch may use, with a bar each for the 5-hour, the weekly and the
 Fable 5.1 weekly limit, and says how long that room lasts at your pace. Under it stand **Sign-ins due** (the logins
-that have ended or end within the week, each with **Sign In Again…**), **In use by your terminals**, **Auto-switch**
-with the account that takes over next ("Takes over when Alpha reaches 5% left"), **Next reset** and **Fable 5.1
-weekly room**.
+that have ended or end within the week, each with **Sign In Again…**), **In use by your terminals**, **Auto-switch**,
+**Next reset** and **Fable 5.1 weekly room**. **Auto-switch** names the account that takes over next ("Takes over
+when Alpha reaches 5% left"), the ones that follow it under **Then**, and under **Waiting** the accounts it passes
+over, each with the reason.
 
 On the right, each app you have an account for has a table of its accounts; ⌘1 to ⌘4 go to Claude Code, Codex,
 Claude Desktop and Antigravity. A row shows the account's limits as bars, each with what is left and when it resets:
