@@ -149,6 +149,54 @@ class RuleOneTests(MergeTestCase):
                 self.assertIsNone(self.plan(laptop))
                 rig.nothing_lost()
 
+    def test_the_last_automatic_reset_goes_from_the_state_with_its_account(self):
+        """Found in the first live run: the Laptop had used a limit reset by itself before it was linked. Its state went on
+        naming that account once its own copy was put away, against the contract (which safe mode holds it to)."""
+        rig, _main, laptop, _theirs, mine = self.linked(WORK)
+        laptop.engine.resets.set_auto(last={"account": laptop.account(mine[WORK])["id"], "at": rig.clock()})
+        laptop.engine.bump()
+
+        def last():
+            return laptop.engine.snapshot()["providers"]["claude_cli"]["auto_reset"]["last"]
+        self.assertEqual(last()["label"], "work")
+        self.over(rig, laptop)
+        self.assertIsNone(last())
+
+    def test_the_main_macs_view_has_its_own_ids_while_codex_here_stays_open(self):
+        """Found in the first live run: the Laptop's own sign-in of Work waits for an open Codex, and Work is what the Main
+        Mac would lend it. The view of the Main Mac named it by the Laptop's id, against the contract (which safe mode
+        holds it to)."""
+        rig, main, laptop, theirs, mine = self.linked(HOME, WORK, provider="codex", live=HOME)
+        laptop.session("codex")
+        self.confirm(laptop)
+        rig.live(SETTLE)
+        self.assertEqual((self.plan(laptop)["state"], len(self.plan(laptop)["rows"])), ("running", 2))
+        self.assertEqual([laptop.engine.snapshot(main=view)["link"]["lend"]["codex"]["pick"] for view in (False, True)],
+                         [laptop.account(mine[WORK])["id"], main.account(theirs[WORK])["id"]])
+
+    def test_what_waits_here_or_was_put_away_takes_one_round_trip_a_minute(self):
+        """Found in the first live run (§6.11): a sign-in that waits for an open Codex, and T5 and T6 at every pass, ask
+        whether the deck is the current one, and a minute after each yes it's no again. Each no made both Macs talk for
+        WATCH_HOLD as if somebody looked, so they always did; and while the Main Mac slept a note went at every pass. The
+        Main Mac is still heard once a minute: Give Back and the automatic returns go by it."""
+        rig, main, laptop, _theirs, _mine = self.linked(HOME, WORK, provider="codex", live=HOME)
+        codex = laptop.session("codex")
+        self.confirm(laptop)
+
+        def notes(seconds):
+            before = len(rig.notes)
+            rig.live(seconds, step=2)           # the service's own pace
+            return sum(note.mac == "Laptop" for note in rig.notes[before:])
+        for state in ("running", "done"):
+            rig.live(SETTLE + 60)
+            self.assertEqual(self.plan(laptop)["state"], state)
+            self.assertLessEqual(notes(600), 600 / protocol.RECENT + 1, state)
+            self.assertTrue(laptop.link.reachable())
+            if state == "running":
+                codex.end()
+        main.sleep()
+        self.assertLessEqual(notes(600), 600 / protocol.PRESENCE_EVERY + 1)
+
     def test_a_silent_holder_doesn_t_count(self):
         """§0A A8: the Main Mac names the Air as the holder of Work, and the Air is silent since before the Laptop was
         added. Until the Main Mac has listened for OFFLINE_AFTER the row waits (`sure` null): nothing is put away. Then
@@ -272,6 +320,25 @@ class RuleTwoTests(MergeTestCase):
                 self.assertEqual(main.link.waiting(provider), {mine[SOLO].identity})
                 self.assertEqual(self.plan(laptop)["state"], "done")
                 rig.nothing_lost()
+
+    def test_a_sign_in_that_comes_for_the_account_codex_is_on_is_there_once(self):
+        """Codex on the Main Mac is signed in to Solo by hand, which isn't saved there, when the Laptop's sign-in of Solo
+        comes. Until the Main Mac's next look its state had Solo twice, saved and not, and both in use."""
+        rig, main, laptop, _theirs, mine = self.linked(SOLO, provider="codex")
+        main.type_login("codex", SOLO)
+        main.tick()
+
+        def in_use():
+            return [one["saved"] for one in main.engine.snapshot()["accounts"]
+                    if one["provider"] == "codex" and one["active"]]
+        self.assertEqual(in_use(), [False])
+        self.confirm(laptop)
+        until = rig.clock() + SETTLE + 30
+        while main.account(mine[SOLO]) is None and rig.clock() < until:
+            rig.pass_time(1)
+            laptop.tick()           # only the Laptop's: the Main Mac hasn't looked again when the sign-in comes
+            rig.run()
+        self.assertEqual(in_use(), [True])
 
     def test_a_declined_one_is_back_here_and_waits_before_it_goes_again(self):
         """§6.2, §0A A24 point 2: the Main Mac declines Solo `capacity` (BROUGHT_MAX of this Mac's wait there). It is

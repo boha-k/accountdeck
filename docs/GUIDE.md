@@ -754,11 +754,11 @@ when the quiet hours end. Then choose in Settings → Macs:
 ### What the relay costs
 
 On Cloudflare's free plan (its numbers as of December 2026), one Main Mac and one Linked Mac make about 4,000 to 12,000
-requests a day, against 100,000 a day for Workers and 100,000 for Durable Objects; each further Linked Mac in use adds
-about 2,500. Each Mac counts its own requests, and above 20,000 in a day (UTC) it asks slowly: "Updates from Mac Studio
-are slower until … The relay is near its daily limit. Actions still go through." The free plan's daily limits belong
-to the whole Cloudflare account, so put the relay on an account that runs nothing else that matters, or on a paid
-plan.
+requests a day, and up to 20,000 when the Linked Mac never sleeps, against 100,000 a day for Workers and 100,000 for
+Durable Objects; each further Linked Mac adds some 500 to 800 for every hour it is awake. Each Mac counts its own
+requests, and above 20,000 in a day (UTC) it asks slowly: "Updates from Mac Studio are slower until … The relay is near
+its daily limit. Actions still go through." The free plan's daily limits belong to the whole Cloudflare account, so put
+the relay on an account that runs nothing else that matters, or on a paid plan.
 
 ### Known limits
 

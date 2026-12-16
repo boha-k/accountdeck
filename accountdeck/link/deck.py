@@ -220,7 +220,7 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
             me, "held", 0, False, None)
     else:
         holder, status, epoch = known["holder"], known["status"], known["epoch"]
-        keep, recall = bool(known["keep"]), known["recall"]
+        keep, recall = keeps(link, holder, provider, identity), known["recall"]
         status = status if status in protocol.DECK_STATUSES else "held" if holder else "signin"
     move, to_mac = link.store.open_move(provider, identity), None
     if move is not None and move["kind"] != "retire":
@@ -234,6 +234,13 @@ def _account_link(link, row, account, *, me, to, mac, now, held, brought, claime
             "recall": recall, "returns_at": returns_at(link, provider, identity, holder, me, keep, recall),
             "lend_block": block, "brought": brought, "claimed": claimed.get(ref),
             "refused": link.refused(ref) or holder not in (None, me) and link.speaker((provider, identity)) != holder}
+
+
+def keeps(link, mac, provider, identity):
+    """Whether Linked Mac `mac` keeps this account, by its newest holdings. Keep It Here is pressed there and only that
+    Mac acts on it (§6.4): the Main Mac's own link row never has it."""
+    return any(one.get("keep") for one in link.said.get(mac, ())
+               if (one["provider"], one["identity"]) == (provider, identity))
 
 
 def returns_at(link, provider, identity, holder, me, keep, recall):

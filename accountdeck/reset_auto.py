@@ -412,11 +412,12 @@ def rearm(engine):
     engine.resets.set_auto(stopped=None, failed=None)
 
 
-def state(engine):
+def state(engine, rows):
     """The state's `providers.claude_cli.auto_reset` block: whether it is on, why it stopped (words, or None), and
-    the last automatic reset ({"account", "label", "at"}, or None)."""
+    the last automatic reset ({"account", "label", "at"}, or None). `rows`: the accounts the state is made from, which
+    on a Linked Mac are without those it put away."""
     auto = engine.resets.auto()
     last = auto.get("last") or {}
-    row = engine.store.account(last["account"]) if last.get("account") and not last.get("unsure") else None
+    row = None if last.get("unsure") else next((row for row in rows if row["id"] == last.get("account")), None)
     return {"enabled": bool(engine.prefs.get("auto_reset")), "stopped": STOPPED if auto.get("stopped") else None,
             "last": {"account": row["id"], "label": _label(row), "at": last["at"]} if row is not None else None}

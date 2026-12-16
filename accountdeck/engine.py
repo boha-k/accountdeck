@@ -1047,7 +1047,10 @@ class Engine:
         marks = self.link.brought()          # accounts another Mac brought (§0A A18 point 1)
         accounts = [self._raw_account(row, now, status, refills.get(row["id"], {}), identities, marks.get(row["id"]))
                     for row in rows]
-        accounts += self._unsaved_rows(now, status)
+        # The last look called a login unsaved that was saved since, as when another Mac's sign-in of the account came: it
+        # is the saved one now. The next look says so too.
+        accounts += [unsaved for unsaved in self._unsaved_rows(now, status) if not any(
+            one["active"] and one["provider"] == unsaved["provider"] for one in accounts)]
         runner = self.runner.snapshot()
         pending, report = runner["pending"], runner["report"]
         if report is not None:
@@ -1069,7 +1072,7 @@ class Engine:
                                         enrollment=copy.deepcopy(self.cli.phase),
                                         readonly_reason=self.cli.adapter.readonly_reason,
                                         usage_shape=shape_change(self.store.setting("usage_shapes"), "claude_cli", now))
-        providers["claude_cli"]["auto_reset"] = reset_auto.state(self)
+        providers["claude_cli"]["auto_reset"] = reset_auto.state(self, rows)
         providers["claude_cli"]["runway"] = self._runway
         providers["claude_cli"]["watch"] = self.watch.state(now)
         providers["claude_cli"]["signin_due"] = alerts.signin_due(accounts, now, alerts.link_parts(self)[0])

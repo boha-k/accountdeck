@@ -170,6 +170,43 @@ class S1Tests(ScenarioTestCase):
                 self.assertEqual(rig.where(work)["on"], ["Main"])
                 rig.nothing_lost()
 
+    def test_s1_an_account_that_is_kept_says_so_on_both_macs(self):
+        """§6.4, found in the first live run: Keep It Here is pressed on the Laptop and only its own link row has it. The
+        Main Mac, and the Laptop's view of it, said "Goes back 30 min after the last session there" of an account that
+        stays where it is."""
+        rig, main, laptop, work = self.two_macs("claude_cli")
+        borrow(laptop, work)
+        settle(rig)
+        theirs, mine = main.account(work)["id"], laptop.account(work)["id"]
+
+        def says(keep):
+            """On the Main Mac, and in the Laptop's view of it."""
+            ask(laptop, "link-keep", {"account": mine, "keep": keep})
+            rig.live(60)
+            return [next((one["kept"], one["returns_at"] is None, one["returns_text"]) for one in state["accounts"]
+                         if one["id"] == theirs) for state in (main.engine.snapshot(), laptop.engine.snapshot(main=True))]
+        self.assertEqual(says(True), [(True, True, "Kept on Laptop")] * 2)
+        rig.live(2 * IDLE)
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        self.assertEqual([kept for kept, _open, _text in says(False)], [False] * 2)
+        settle(rig)
+        self.assertEqual(rig.where(work)["on"], ["Main"])           # not used for longer than that: it goes back at once
+        rig.nothing_lost()
+
+    def test_s1_a_borrowed_sign_in_that_ended_is_nobodys_in_the_main_macs_view(self):
+        """§5.2: the provider ends Work's sign-in while the Laptop's terminals are on it. The Main Mac then says "Sign in
+        again": nobody has it. The Laptop's view of the Main Mac went on saying that the Laptop uses it, against the
+        contract (which safe mode holds it to)."""
+        rig, main, laptop, work = self.two_macs("claude_cli")
+        borrow(laptop, work)
+        settle(rig)
+        work.ended = "the provider ended it"
+        rig.live(900)                                       # its next readings are refused
+        state = laptop.engine.snapshot(main=True)
+        row = next(one for one in state["accounts"] if one["id"] == main.account(work)["id"])
+        self.assertEqual((row["place"], row["in_use_on"], [mac["holds"] for mac in state["link"]["macs"]]),
+                         ("nowhere", None, [[], []]))
+
     def test_s1_what_the_lists_say_on_the_way(self):
         """§5.2, §0A A52: a deck from the middle of a lend says "moving", and every Linked Mac read that as "Coming back
         to Main…". On the Laptop, which had the account by then, the Main Mac's view also contradicted the Laptop's own

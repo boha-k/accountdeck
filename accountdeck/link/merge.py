@@ -50,12 +50,12 @@ MAIN = "the Main Mac"                           # the Main Mac's name while the 
 class _Ticks:
     """What one LinkService's merge knows since its start: the awake seconds since a session last used each sign-in
     here (`idle`, §7.4 OWN_SETTLE, counted as `idle_s` is in §6.10), which of them a session used (`used`), the
-    accounts whose step had to wait, and until when (`paused`), those whose alert `by_hand` went (`told`), and whether a
-    job of the merge is queued."""
+    accounts whose step had to wait, and until when (`paused`), those whose alert `by_hand` went (`told`), the step of
+    each that the log had last (`logged`), and whether a job of the merge is queued."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.idle, self.used, self.paused, self.told = {}, set(), {}, set()
+        self.idle, self.used, self.paused, self.told, self.logged = {}, set(), {}, set(), {}
         self.ticked, self.queued = None, False
 
 
@@ -586,8 +586,12 @@ def _go(service, row, outcome, ticks):
     if "waiting" in answer or "refused" in answer:
         with ticks.lock:
             ticks.paused[(provider, identity)] = service.engine.real_monotonic() + RETRY
-    diagnostics.log("link.merge_step", provider=provider, acct=diagnostics.account_ref(row["id"]), outcome=outcome,
-                    answer=next(iter(answer), None))
+    step = outcome, next(iter(answer), None)
+    with ticks.lock:
+        again, ticks.logged[provider, identity] = ticks.logged.get((provider, identity)) == step, step
+    if not again:       # one that waits for an app says the same each RETRY, for days
+        diagnostics.log("link.merge_step", provider=provider, acct=diagnostics.account_ref(row["id"]), outcome=step[0],
+                        answer=step[1])
 
 
 def _keep(service, row):

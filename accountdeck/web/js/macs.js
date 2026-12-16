@@ -142,8 +142,8 @@
     const H = AD.copy.hero;
     const main = { main: ctx.main };
     if (/^(moving|unknown)$/.test(one.place)) return mask(one.place_text);
+    if (one.recalled) return t(H.recalled, main);       // it goes, kept or not
     if (one.kept) return H.kept;
-    if (one.recalled) return t(H.recalled, main);
     if (!one.returns_text && !(one.link_actions || []).includes('give_back')) return null;       // this Mac's own: it doesn't go back
     if (ctx.linkDown && ctx.behind) return t(H.goesBackUpdate, { mac: ctx.behind.name });        // waiting won't bring it back
     if (ctx.linkDown) return t(H.goesBackLater, main);
