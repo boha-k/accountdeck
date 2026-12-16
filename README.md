@@ -146,25 +146,25 @@ brings it back.
   Settings › General › Login Items, where you can also switch it off.
 
 **Claude Code in terminals.** Sign in to Claude Code once as usual. AccountDeck saves that login by itself
-and says "Saved Claude Code's current sign-in as …". To add another account, choose + (**Add an Account…**,
-⌘N), then **Claude Code** and **Open Sign-In Page**: sign in with the other account in the Terminal window
+and says "Saved Claude Code's current sign-in as …". To add another account, choose **Add Account…** above the
+Claude Code table, then **Open Sign-In Page**: sign in with the other account in the Terminal window
 that opens, and close that window to finish. If the browser signs in with the wrong account, use a private
 window. Add as many accounts as you use; auto-switch needs at least two.
 
 **Codex.** Sign in to Codex once. AccountDeck shows the account Codex uses as **Not saved**, and **Save**
-saves it. **Add an Account…**, then **Codex**, starts Codex's own sign-in in a separate folder: choose
+saves it. **Add Account…** above the Codex table starts Codex's own sign-in in a separate folder: choose
 **Open Sign-In Page**, sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in
 stays in place. Codex must keep its sign-in in `~/.codex/auth.json`, which is its default
 ([details](docs/TROUBLESHOOTING.md#codex-codex-keeps-its-sign-in-in-the-macos-keychain)).
 
 **Claude Desktop.** Sign in to Claude Desktop once. The account Claude is signed in to shows **Not
-saved**, and **Save** saves it. **Add an Account…**, then **Claude Desktop**, saves that one too and reopens
+saved**, and **Save** saves it. **Add Account…** above the Claude Desktop table saves that one too and reopens
 Claude on its sign-in screen: sign in there with the other account, then choose **Save Account**. Each of
 these closes and reopens Claude, so AccountDeck first shows what will happen and waits for your go-ahead;
 finish Chat and Cowork work first.
 
 **Antigravity.** Sign in to `agy` once. The account `agy` uses shows **Not saved**, and **Save** saves it.
-**Add an Account…**, then **Antigravity**, opens `agy` in a Terminal window, where you sign in with
+**Add Account…** above the Antigravity table opens `agy` in a Terminal window, where you sign in with
 another Google account; close every `agy` session first, since a running one would be signed out. Before
 the first of these, AccountDeck shows a note about Google's terms for Antigravity once
 ([what it says](docs/GUIDE.md#googles-terms)).

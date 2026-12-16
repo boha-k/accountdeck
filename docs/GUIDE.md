@@ -55,17 +55,26 @@ every saved sign-in in an encrypted vault whose key lives in your login keychain
 Open **AccountDeck 2** from your Applications folder or with Spotlight. It has no Dock icon: the menu bar item
 is the app. Opening it again while it runs reaches the running copy and shows its dashboard.
 
-The dashboard shows one app at a time. The blue card is the app you picked and the account it uses: what is left
-of its tightest limit, its limits with their resets and, for Claude Code, what auto-switch does next ("Switches
-to Beta at 5% left"). Under it, each other app you have an account for has a small card; click it, or press ⌘1
-to ⌘4, to pick that app. **Needs you** lists what wants your attention, each item with its button. Under it the
-app's other accounts stand one per row, each with **Switch** (or **Sign In Again…**) and a ⋯ menu: **Show
-Details**, **Switch**, **Leave Out of Auto-Switch**, **Use a Limit Reset…**, **Sign In Again…**, **Rename…**,
-**Copy Email Address** and **Remove…**. Click an account's name for its details. Above the rows, **Sort** orders
-them, + adds an account (⌘N) and ⌘F filters a long list. At the top right are **Refresh Now** (⌘R),
-**Settings** (⌘,) and **More**: **Activity**, **Explain Last Switch**, **Diagnostics**, **Import from PC…**,
-**Keyboard Shortcuts** and **Quit AccountDeck 2…**. **Update to X…** stands beside them while a newer release is
-offered.
+The dashboard is one page. On the left is the overview of your Claude Code accounts. The blue card, **Claude usage
+left**, adds up the room across the accounts auto-switch may use, with a bar each for the 5-hour, the weekly and the
+Fable 5.1 weekly limit, and says how long that room lasts at your pace. Under it stand **Sign-ins due** (the logins
+that have ended or end within the week, each with **Sign In Again…**), **In use by your terminals**, **Auto-switch**
+with the account that takes over next ("Takes over when Alpha reaches 5% left"), **Next reset** and **Fable 5.1
+weekly room**.
+
+On the right, each app you have an account for has a table of its accounts; ⌘1 to ⌘4 go to Claude Code, Codex,
+Claude Desktop and Antigravity. A row shows the account's limits as bars, each with what is left and when it resets:
+5-hour (where the account has one), weekly and, for Claude Code, Fable 5.1 weekly, also while Claude reports none
+for it. Claude Desktop's table shows the Fable limit once Claude reports it for one of its accounts. The notch on a
+Claude Code bar marks where auto-switch moves on. Each row has **Switch** (or **Sign In Again…**) and a ⋯ menu:
+**Show Details**, **Switch**, **Leave Out of Auto-Switch**, **Use a Limit Reset…**, **Sign In Again…**,
+**Rename…**, **Copy Email Address** and **Remove…**. Click an account's name for its details. Above a table,
+**Sort by** orders its rows, **Add Account…** adds an account of that app and ⌘F filters a table of more than 12.
+An app you have no account of yet has its button under the tables ("Add an account of another app"), and ⌘N asks
+which app. What needs you stands above the tables, each item with its button, and the line under the window's
+title counts it ("2 things need you"). At the top right are **Refresh Now** (⌘R), **Settings** (⌘,) and **More**:
+**Activity**, **Explain Last Switch**, **Diagnostics**, **Import from PC…**, **Keyboard Shortcuts** and **Quit
+AccountDeck 2…**. **Update to X…** stands beside them while a newer release is offered.
 
 ![The dashboard in light mode (demo mode, synthetic accounts)](images/dashboard-light.png)
 
@@ -92,7 +101,7 @@ it in System Settings › General › Login Items, where it can also be switched
 ### Adding and switching accounts
 
 AccountDeck saves your current terminal login by itself and mirrors later token rotations into the vault.
-**Add an Account…** (+ above the list, or ⌘N), then **Claude Code** and **Open Sign-In Page**, opens a separate
+**Add Account…** above the Claude Code table (or ⌘N, then **Claude Code**), then **Open Sign-In Page**, opens a separate
 Terminal window for the sign-in; the login is saved only after that window closes (use a private browser window if
 the sign-in picks the wrong account). Switches and auto-switch go on while that window is open: its sign-in has its
 own folder and Keychain item. **Sign In Again…** repairs an expired saved login the same way. For the account your
@@ -184,8 +193,8 @@ minutes after a failed read, and one alert says when it has been unreadable for 
 AccountDeck tracks when each terminal login ends (Claude Code logins end about 30 days after you sign
 in): it alerts 3 days before, on the last day and when the login has ended (not for accounts left out or
 on hold; never during quiet hours, it waits for them to end), and a week ahead when three or more logins
-end within 72 hours with at most two other accounts left. **Needs you** lists the logins that end within
-the week. It never switches to a login ending within 12 hours (except one with over 2 hours left when the
+end within 72 hours with at most two other accounts left. **Sign-ins due** lists the logins that have ended or
+end within the week. It never switches to a login ending within 12 hours (except one with over 2 hours left when the
 terminals' account is out or needs sign-in and nothing else can take over), and moves terminals off a login
 in its last hour. If Claude refuses the terminals' own login twice in a row, at least 3 minutes apart,
 AccountDeck gives them a sign-in saved since, if any; otherwise it asks you to sign in again and moves them
@@ -202,7 +211,7 @@ refused at its next renewal.
 ### Things AccountDeck never does
 
 Never use `/login` or `/logout` in Claude Code to change accounts; use AccountDeck (the exceptions:
-when **Needs you** asks for it about an interrupted switch, because the login can't be confirmed
+when AccountDeck asks for it about an interrupted switch, because the login can't be confirmed
 or belongs to another account, and on a Mac set up from another one, as [Known limits](#known-limits)
 says). A custom `CLAUDE_CONFIG_DIR` or `CLAUDE_SECURESTORAGE_CONFIG_DIR` makes terminal management
 read-only. AccountDeck never renews a token an app is using; inactive tokens are
@@ -216,9 +225,9 @@ records Claude's reason (for example "Refresh token expired"), never the token.
 
 ### Claude Desktop
 
-Pick **Claude Desktop** (its card, or ⌘3) for the accounts saved for Claude Desktop, with their usage. An
-account Claude is signed in to that isn't saved shows **Not saved** and **Save**, which saves it. **Add an
-Account…**, then **Claude Desktop** and **Continue**, saves the current account first if it isn't saved, then
+The **Claude Desktop accounts** table (⌘3) has the accounts saved for Claude Desktop, with their usage. An
+account Claude is signed in to that isn't saved shows **Not saved** and **Save**, which saves it. **Add
+Account…** above the table, then **Continue**, saves the current account first if it isn't saved, then
 reopens Claude on its sign-in screen: sign in there with the other account, then choose **Save Account**
 (**Stop…** puts the previous sign-in back). A saved account whose sign-in is incomplete, or that Claude no longer
 accepts, offers **Sign In Again…**, which goes through the same steps. Rename and remove an account from its ⋯
@@ -235,8 +244,8 @@ save that work yourself.
 
 ### Codex
 
-Pick **Codex** (⌘2) for your ChatGPT sign-ins for Codex. An account Codex is signed in to that isn't saved
-shows **Save**, which saves it. **Add an Account…**, then **Codex**, signs in through an isolated Codex folder,
+The **Codex accounts** table (⌘2) has your ChatGPT sign-ins for Codex. An account Codex is signed in to that isn't
+saved shows **Save**, which saves it. **Add Account…** above the table signs in through an isolated Codex folder,
 so the current account stays signed in (use a private browser window if the browser picks another account,
 then choose **Save Sign-In**). Adding an account does not switch to it.
 
@@ -260,7 +269,7 @@ overwriting anything an app changed afterwards; for terminals it puts back the a
 login, never one already renewed. AccountDeck settles an interrupted terminal switch by itself (at start,
 as a job ends, then every 30 s up to 15 minutes): it is put back, or, if Claude Code changed its login
 since, closed with that login kept for good. An interrupted update of the terminals' own login keeps what
-it gave them. Only an unconfirmed login or an unreadable record waits for you, and **Needs you** says what
+it gave them. Only an unconfirmed login or an unreadable record waits for you, and the dashboard says what
 to do; Recover sets an unreadable record aside, kept encrypted. Claude Desktop and Codex keep the manual
 Recover. Only an unsettled terminal switch, or a record that can't be read, holds terminal switches and
 auto-switch. **Explain Last Switch** shows the secret-free manifest.
@@ -269,7 +278,7 @@ Never use an app's own **Log out** to change accounts: it can invalidate a saved
 
 ## Antigravity
 
-![Antigravity picked in the dashboard (demo mode, synthetic accounts)](images/antigravity.png)
+![Antigravity's accounts in the dashboard (demo mode, synthetic accounts)](images/antigravity.png)
 
 ### What AccountDeck manages
 
@@ -291,7 +300,7 @@ only checks that the folder exists; it reads nothing in it.
 
 AccountDeck reads Antigravity's usage with Antigravity's own usage command
 (`agy -p "/usage" --output-format json`), for the account `agy` is signed in to, and only when you ask:
-**Refresh Usage** on Antigravity's card (once a minute at most; until then it says "Again in …"), and opening the
+**Refresh Usage** above Antigravity's table (once a minute at most; until then it says "Again in …"), and opening the
 menu bar menu or the dashboard while that account's last reading and last try are over 15 minutes old.
 **Read Antigravity usage when I open AccountDeck** in **Settings → Advanced** turns the second off. It never
 reads in the background or on a timer, the menu bar's **Refresh Now** does not read it, and paused usage
@@ -301,10 +310,9 @@ that run to `logs/agy-usage.log` in AccountDeck's data folder, readable only by 
 only when `agy` says no turn ran and was signed in to the same account before and after the run.
 
 Each account shows what is left of each model group (Gemini, and Claude and GPT) with when it resets, and
-how old the reading is ("Read 3 h ago"); its details add the plan and every limit. A saved account that is not
-signed in can't be read: it shows its last reading with its age, and a limit whose reset has passed since then
-shows no number but "refill expected" (one that is not available stays so). A failed read keeps the last reading
-and says why.
+how old the reading is ("Usage read 3 h ago"). A saved account that is not signed in can't be read: it shows
+its last reading with its age, and a limit whose reset has passed since then reads "100% left" with "Reset since
+this reading" (one that is not available stays so). A failed read keeps the last reading and says why.
 Antigravity's limits raise no alerts, have no forecast and are not counted in the totals or the menu bar
 ring.
 
@@ -316,7 +324,7 @@ copy follows a new sign-in or a new plan, not `agy`'s hourly renewals. **Rename�
 an account's ⋯ menu. Remove forgets the saved copy: your Google account is not affected, and
 `agy` stays signed in as it is.
 
-**Add an Account…**, then **Antigravity** and **Open Sign-In Page**, saves the current sign-in first, then
+**Add Account…** above the Antigravity table, then **Open Sign-In Page**, saves the current sign-in first, then
 takes `agy`'s sign-in out of the
 keychain (on this Mac only; nothing is revoked at Google) and opens `agy` in a Terminal window, where it
 shows its sign-in screen: sign in with Google in the browser (use a private window if the browser picks the
@@ -324,7 +332,7 @@ wrong account). When the new sign-in appears, AccountDeck saves it, and that acc
 
 **Stop…** while you sign in, closing `agy`'s sign-in window, or 15 minutes without a sign-in ends the wait
 for a sign-in. Closing the window ends that wait at once. If there was an earlier sign-in, the Add waits
-until no `agy` runs and the keychain answers before putting it back. **Needs you** shows the Add as ending,
+until no `agy` runs and the keychain answers before putting it back. The dashboard shows the Add as ending,
 with a message saying what it waits for; other Antigravity actions wait too. A Google sign-in that finishes
 meanwhile is saved and kept, even after Stop. Writing `agy`'s sign-in while its window is open could
 overwrite a sign-in that had just finished. With no earlier sign-in to put back, the Add ends without
@@ -420,15 +428,17 @@ the terminals go on with paid credits because no account can take over; and, wit
 swap that can't be made, once more when the borrowed account starts on paid credits. An alert about a sign-in that
 ends or is gone, the run-out, limits that can't be read, a new kind of limit, an account that is out, or a Mac that
 was copied from another one waits for the end of quiet hours and is told then if it still holds. The rest is not
-sent later; what needs you stands under Needs you. Turning alerts or notifications off still silences them all.
+sent later; what needs you stands at the top of the dashboard and in the menu bar menu. Turning alerts or
+notifications off still silences them all.
 
-Above the Claude Code rows, **5-hour left** and **Weekly left** give the room across the accounts auto-switch may
-use: weekly over all of them, 5-hour only over those that have that limit ("–" when none has). Accounts left out
-of auto-switch, signed out, on hold or without a reading don't count.
+The blue card, **Claude usage left**, gives the room across the Claude Code accounts auto-switch may use, 100 %
+for each account: weekly over all of them, 5-hour only over those that have that limit (no 5-hour bar when none
+has) and never more than an account's weekly room, Fable 5.1 weekly over those that report it. Accounts left out of
+auto-switch, signed out, on hold or without a reading don't count; the card names them.
 
 AccountDeck forecasts when the terminal accounts run dry at the pace of the last 6 hours, simulated up to
-7 days ahead to 99 %, each account's room returning at its weekly reset. The list says it under its title ("With
-Alpha, they last past the next weekly reset", or "they run out about Wed 7:00 PM"). A confident forecast under 24
+7 days ahead to 99 %, each account's room returning at its weekly reset. The blue card says it in its last line
+("At this pace: lasts past the next refill", or "runs out around Wed 7:00 PM"). A confident forecast under 24
 hours, with over an hour's wait for a refill, raises one warning, "Terminals may run out before a weekly reset",
 and once more under 3 hours; both wait for the end of quiet hours. Usage credits are real money: when the amount
 spent rises, AccountDeck alerts at once (at most
@@ -599,7 +609,7 @@ You start on the Mac that is to keep the sign-ins, then go to the other Mac. To 
 5. **On the Main Mac**, the sheet asks "Link MacBook Pro?" and says what that Mac may do (below). Type the code there
    and choose **Link MacBook Pro**.
 6. **On the other Mac**, review what linking does there (below) and choose **Link to Mac Studio**. Until you do,
-   nothing changes on either Mac, and Needs you on both says "Review linking".
+   nothing changes on either Mac, and both say "Review linking" at the top of the dashboard.
 
 A slip of the finger costs one of five tries and changes nothing; after five wrong codes the invite is burned, and you
 make a new one (if you typed the code as it was shown, the invite was changed on its way). If the invite was swapped on
@@ -655,10 +665,10 @@ notification says which. Codex is never borrowed by itself.
 
 ### An account added on a Linked Mac
 
-**Add an Account…** on a Linked Mac signs in there and sends the new sign-in to the Main Mac, which keeps it. A new
+**Add Account…** on a Linked Mac signs in there and sends the new sign-in to the Main Mac, which keeps it. A new
 sign-in for an account that the Main Mac already has (**Sign In Again**) needs nothing more: the provider's answer shows
 whose sign-in it is. A new account waits at the Main Mac until you accept it there. Until then the Main Mac never
-switches to it, and lends it only to the Mac that added it. Needs you on the Main Mac lists each such account by its
+switches to it, and lends it only to the Mac that added it. The Main Mac's dashboard lists each such account by its
 e-mail ("MacBook Pro added work@example.com") with **Use It Here**; `run.py --link-accept` on the Main Mac asks about
 each in the same way. With the Main Mac's own setting **Ask me here before this Mac uses an account that another Mac
 added** off (Settings → Macs there; it is on by default), such an account is used at once: turn it off only if nobody
@@ -770,7 +780,7 @@ the relay on an account that runs nothing else that matters, or on a paid plan.
   that Codex made since, as in 2.3. The account looks fine while Codex is on it. AccountDeck notices only after Codex is
   on another account, at its own next renewal of that sign-in, or at the next sign-in; that can take up to eight days.
   If another Mac has a working copy put away, the account then mends itself. A whole Mac put back from a backup can show
-  it too (below). Sign in to Codex accounts through AccountDeck (**Add an Account…**, **Sign In Again**), and if Codex
+  it too (below). Sign in to Codex accounts through AccountDeck (**Add Account…**, **Sign In Again**), and if Codex
   says an account's sign-in no longer works, choose **Sign In Again** for it: that always works.
 - **A sign-in that Claude or OpenAI ends after AccountDeck renewed it**: a put-away copy of it that would still have
   worked may already be gone on another Mac (put-away copies go after 7 days). The account then asks for a new
@@ -786,7 +796,7 @@ the relay on an account that runs nothing else that matters, or on a paid plan.
   one Claude Code or Codex is signed in to there), and AccountDeck's notice about the restore names them. No other Mac
   has their sign-in, so sign in to each again.
 - **AccountDeck stopping at one exact moment while it puts a data folder right**: the notice about the restore then
-  doesn't name the accounts that need a new sign-in. They still ask for one in the list.
+  doesn't name the accounts that need a new sign-in. They still ask for one in their rows.
 - **A whole Mac put back from a backup** (Time Machine, Migration Assistant) can bring back a newer Codex sign-in of a
   borrowed account than the one that Mac gave back, if somebody typed another sign-in over Codex's before AccountDeck
   saved its renewal. AccountDeck then takes that copy out of use, and the account asks for a new sign-in, as it did
@@ -863,7 +873,7 @@ installed, its sign-in by the Keychain item's attributes only, the saved account
 and the last hour's log warnings. It only reads, and exits 0 when healthy, 1 when not. The dashboard gets
 the report every 5 minutes, using the remembered Antigravity sign-in state and `agy` version. A Claude
 Code update is a log line; only a format that no longer matches raises one alert, which at night only stands
-under Needs you.
+in the dashboard.
 [TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-health-report) has the full command line.
 
 ## Updates

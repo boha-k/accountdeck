@@ -54,10 +54,15 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
 
 ### Changed
 
-- **A new dashboard.** It shows one Mac at a time, chosen with the picker at the top right: the account in use as
-  one blue card and every other account in a list below. **Needs you** says what needs you, the same in the
-  window, the menu and the picker. Settings have a pane for each topic and are about the Mac you sit at, and
-  every clock time follows this Mac's 12- or 24-hour setting. The menu bar menu shows one section per Mac, the Main Mac first.
+- **The dashboard** keeps its page, the overview on the left and a table for each app with every limit as a long
+  bar, and shows one Mac at a time, chosen with the picker at the top right. What needs you stands above the
+  tables, the same in the window, the menu and the picker. **Sign-ins due** renews several logins in one go
+  (**Renew N…**). The account in use stands first in its table, every table can be sorted, a table of more than 12
+  accounts can be filtered, and a wide window names the limits in a header row. An app you have no account of yet
+  is one button under the tables, where it was an empty card. **Activity** and **Diagnostics** are in the **More**
+  menu and at the foot of the page. A switch shows both accounts' bars before you confirm. Settings have a pane
+  for each topic and are about the Mac you sit at, and every clock time follows this Mac's 12- or 24-hour setting.
+  The menu bar menu shows one section per Mac, the Main Mac first.
 - Usage now shows what is **left** where you never chose; it showed what is used. The setting is **Show usage as** in
   Settings → General; a choice you made before stays.
 - **A saved login is renewed once before you are asked to sign in again.** When Claude Code has lost its login while
@@ -70,7 +75,8 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   credits are being spent, from half the monthly limit on; the terminals go on with paid credits because no
   account can take over; and, with linked Macs, a swap that can't be made. An alert about a sign-in that ends or
   is gone, the run-out forecast, limits that can't be read, a new kind of limit, an account that is out, or a
-  copied Mac waits for the end of quiet hours. The rest is not sent later; what needs you stands under Needs you.
+  copied Mac waits for the end of quiet hours. The rest is not sent later; what needs you stands at the top of
+  the dashboard.
 - Alerts say what is left rather than what is used. The automatic limit reset waits, as before, until every
   terminal account has 3 % or less left, and says so in those words.
 - When AccountDeck saves the sign-in Claude Code uses, it says "Saved Claude Code's current sign-in as …".
