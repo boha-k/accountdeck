@@ -371,22 +371,23 @@ class Conformance:
     def test_21_a_token_without_its_shape_goes_no_further(self):
         """Step 2 of the order of checks (§0A A18): a token that isn't 32 bytes in base64url without padding is refused
         before a link's object is reached and before a body is read. So a request that announces a note and never
-        sends it is answered at once, also for a link nobody made."""
+        sends it is answered at once, also for a link nobody made. Cloudflare itself holds the answer until the note
+        has come, and hangs up after 15 seconds without it (seen on December 15, 2026): there the note is sent."""
         token, refused, made_up = self.pro.token, (401, {"error": "auth"}), f"/v1/g/{os.urandom(16).hex()}"
         routes = (("PUT", self.at("slots", self.main.id, "ctl")), ("PUT", self.at("members", new_mac().id)),
                   ("PUT", f"{made_up}/slots/{self.main.id}/ctl"), ("GET", self.at("inbox")),
                   ("GET", f"{made_up}/inbox"), ("DELETE", self.at("members", self.pro.id)))
         for shapeless in (b64url(token[:31]), b64url(token + b"!"), b64url(token) + "=", "AAAA"):
             for method, path in routes:
-                answer = self.call(method, path, self.pro, token=shapeless, line=self.connect(timeout=5),
-                                   announced=NOTE_MAX if method == "PUT" else None)
+                note = {} if method != "PUT" else {"announced": NOTE_MAX} if self.early else {"body": bytes(NOTE_MAX)}
+                answer = self.call(method, path, self.pro, token=shapeless, line=self.connect(timeout=5), **note)
                 self.assertEqual(answer, refused, (shapeless, method, path))
         self.assertEqual(self.notes(self.main), [])
         self.assertEqual(self.notes(self.pro), [])
 
 
 class FakeRelayTests(Conformance, unittest.TestCase):
-    patient = False
+    patient, early = False, True
     setup_token = SETUP
 
     def begin(self):
@@ -439,6 +440,7 @@ if WORKER:
         item 10 (a version is at least the time, so the mark shows only when the clock steps back), and a fault inside,
         for the 500 of item 20."""
         patient = True
+        early = WORKER.startswith("http://")    # under `wrangler dev`: Cloudflare's edge waits for the body (item 21)
         setup_token = os.environ.get("ACCOUNTDECK_RELAY_SETUP_TOKEN", "")
         url = WORKER
 

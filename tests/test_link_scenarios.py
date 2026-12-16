@@ -1594,10 +1594,13 @@ class S27Tests(ScenarioTestCase):
         return stranger
 
     def told(self, rig, receiver, giver, stranger):
-        """Lives until `receiver` tells `wrong_account`, which waits out the quiet hours, and two hours more: told once,
-        and the stranger's sign-in never on `receiver`. Last, the words: they name `giver` and Work (§6.3)."""
-        for _ in range(12 * 3):
-            if self.alerts(receiver):
+        """Lives until `receiver` tells `wrong_account`, but six hours at least, and one hour more: told once, and the
+        stranger's sign-in never on `receiver`. Last, the words: they name `giver` and Work (§6.3). A Codex sign-in goes
+        (again) after five hours here: it has to idle for 30 minutes, of which a long step of `Rig.live` counts one. The
+        alert waits out the quiet hours, ten at most: whether it falls into them is up to this Mac's time zone."""
+        begun = rig.clock()
+        for _ in range(18 * 3):
+            if self.alerts(receiver) and rig.clock() - begun >= 6 * 3600:
                 break
             rig.live(1200, step=600)
         rig.live(3600, step=600)
