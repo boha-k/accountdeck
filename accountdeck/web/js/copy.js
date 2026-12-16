@@ -57,7 +57,7 @@
       quit: 'Quit AccountDeck 2…'
     },
 
-    // The blue card: the account in use for the app you picked, on the Mac you look at.
+    // The account in use and what the link says about it: words the overview, the rows, the switch sheet and the menus share.
     hero: {
       left: 'left', used: 'used',
       resets: 'resets {when}',
@@ -67,24 +67,11 @@
       refilled: 'refilled at {clock}',
       refillExpected: 'refill expected',
       noReading: 'no reading yet',
-      other: '{window} {value}%',
-      auto: 'Switches to {next} at {at}% {unit}',
-      autoAlone: 'Switches at {at}% {unit}',
-      autoNone: 'No account left to switch to',
-      autoOff: 'Auto-switch is off',
-      autoHold: 'On hold: {reason}',
-      autoWaits: 'Waits for the {app} switch',
-      autoWaitsAction: 'Waits for the current action',
       switched: 'Switched from {label} at {clock}',
       undo: 'Undo',
-      read: 'Read {age}',
       refreshUsage: 'Refresh Usage',
       againIn: 'Again in {countdown}',
       agyHow: 'Runs agy’s own usage command once. AccountDeck never does that by itself.',
-      none: 'No account in use',
-      noneThere: 'No saved account in use',      // another Mac's: one that isn't saved there is not told here
-      noneHere: 'No account in use here',
-      noneLead: 'Switch to one to use it.',
       noneLeadHere: 'Switch to one for {app} here. It goes back to {main} 30 minutes after the last session.',
       noneToMove: 'No account can move here now. {why}',
       signedOut: 'Signed out',
@@ -108,25 +95,117 @@
       locked: 'locked by Claude'
     },
 
-    // The other apps, as small cards under the blue one.
+    // An account's state in a few words: the switch sheet, the rows and the sign-in steps use them.
     card: {
-      region: 'Apps',
       notInUse: 'No account in use',
-      notInUseThere: 'No saved account in use',
-      notInUseHere: 'No account in use here',
-      notHeld: 'No account from {main}',
       out: 'Out',
-      back: 'back {when}',
       signedOut: '{label} · signed out',
-      switching: 'Switching to {label}…',
-      onHold: '{label} · on hold'
+      switching: 'Switching to {label}…'
     },
 
 
     windows: {
       gauge: '{window} limit',
       five: '5-hour', week: 'Weekly', model: 'Fable 5.1 weekly',
-      gemini: 'Gemini', other: 'Claude and GPT'
+      gemini: 'Gemini', other: 'Claude and GPT',
+      // One limit as a bar: its value, and the line about its reset.
+      value: '{n}% {unit}',
+      resetsIn: 'Resets in {countdown}', backIn: 'Back in {countdown}', resetsAt: 'Resets at {clock}',
+      resetting: 'Resetting…', resettingTip: 'It should have reset at {clock}. AccountDeck is confirming it.',
+      expected: 'Refill expected · unconfirmed',
+      notStarted: 'Not started', startsNext: 'Starts with your next message',
+      refilled: 'Refilled at {clock}',
+      // Antigravity is read only on request: a limit whose reset has passed since then is full again.
+      resetSince: 'Reset since this reading', resetSinceTip: 'It reset at {clock}, after this reading. Refresh Usage reads it again.',
+      notReported: 'Not reported', notAvailable: 'Not available', amountLeft: '{amount} left',
+      noSession: 'No 5-hour limit',
+      temporary: 'Temporary until verified',
+      temporaryTip: 'Claude gives a new account this 5-hour limit until it verifies the account. Verification is automatic; the limit then goes away.',
+      elsewhere: 'Terminals unaffected',
+      elsewhereTip: 'Claude locked this limit, but your terminals don’t depend on it, so auto-switch keeps using this account.'
+    },
+
+    // The page around the accounts: the line under the app's name, the strip of a demo, the footer.
+    page: {
+      updatedAgo: 'Updated {age} ago', updatedNow: 'Updated just now',
+      demo: 'Demo mode', safe: 'Safe mode', demoClock: 'Demo Clock…',
+      version: 'AccountDeck {version}',
+      build: '{commit} · installed {date}', buildChanged: '{commit} with uncommitted changes · installed {date}',
+      shortcuts: 'for keyboard shortcuts',
+      tools: 'Window'
+    },
+
+    // The overview: the answers that matter at a glance, for the Claude Code accounts of the Mac you look at.
+    overview: {
+      region: 'Overview',
+      total: 'Claude usage left', totalWho: 'All accounts', accounts: '{n} accounts', accountsOne: '1 account',
+      totalOut: '{n} out of room', totalSignin: '{n} need sign-in', totalSigninOne: '1 needs sign-in',
+      totalHeld: '{n} on hold', totalLeftOut: '{n} left out', totalUnread: '{n} not read yet',
+      totalCaption: '{window} limit · of {n}%', totalValue: '{left}% left of {total}%', totalRefill: 'Next refill in {countdown}',
+      left: '{n}% left', resets: '{n} limit resets', resetsOne: '1 limit reset',
+      // The forecast of the accounts auto-switch may use, one line in the total.
+      runwayLasts: 'At this pace: lasts past the next refill', runwayWeek: 'At this pace: lasts all week',
+      runwayOut: 'At this pace: runs out around {when} · next refill {clock} ({label})',
+      runwayOutBare: 'At this pace: runs out around {when} · next refill {clock}',
+      runwayOutNoRefill: 'At this pace: runs out around {when} · no refill known after that',
+      runwayLow: 'Not enough recent use to forecast',
+      runwayTip: 'Your terminals used about {pace}% of a weekly limit an hour over the last {span}; {room}% is left across {accounts}.',
+      due: 'Sign-ins due', dueMore: '{n} more in the list below',
+      dueNeeds: 'Needs sign-in', dueEnded: 'Login ended', dueEnds: 'Login ends {clock}',
+      dueOut: '{n} are signed out', dueSoon: '{n} end this week',
+      signInSay: 'Sign in to {label} again',
+      inUse: 'In use by your terminals', inUseOn: 'In use by {mac}’s terminals',
+      nobody: 'No account in use', nobodyThere: 'No saved account in use', nobodyHere: 'No account in use here',
+      nobodyLine: 'Switch to an account below and every terminal follows it.',
+      limitCaption: '{window} limit', waiting: 'Waiting for the first reading',
+      resetsIn: 'resets in {countdown}', backIn: 'back in {countdown}',
+      creditsOn: 'Credits on', creditsSpent: '{amount} spent this month',
+      creditsTip: 'Usage credits are on: past a limit, Claude keeps working at API prices and charges this account.',
+      auto: 'Auto-switch', autoToggle: 'Switch accounts automatically', autoSettings: 'Auto-Switch Settings…',
+      autoOff: 'Auto-switch is off', autoOffLine: 'Terminals stay on {label} until you switch.',
+      autoOffNone: 'Pick an account below when you need one.',
+      takesOver: 'Takes over when {label} reaches {at}% {unit} (the notch on each bar).',
+      takesOverPlain: 'Takes over when the account in use reaches {at}% {unit} (the notch on each bar).',
+      room: '{n}% room', roomTip: '{n} points below the {t}% switch point',
+      noNext: 'No account can take over', noNextLine: 'Every other account is in use, out of room or left out.',
+      noNextAlone: 'Add another Claude Code account so auto-switch has somewhere to go.',
+      then: 'Then', waitingList: 'Waiting', hold: 'On hold: {reason}', best: 'Most room right now:',
+      waitsSwitch: 'Waits for the {app} switch', waitsAction: 'Waits for the current action',
+      reaction: 'Moved {seconds} s after {label} hit its {limit} · {clock}', reactionSomeone: 'an account',
+      reactionTip: 'A session hit the limit and your terminals moved to another account {seconds} seconds later.',
+      reactionLimits: { session: '5-hour limit', weekly: 'weekly limit', model: 'model limit' },
+      nextReset: 'Next reset', refilled: 'Refilled', refilledLine: '{label}’s {window} limit is full again.',
+      allClear: 'All clear', allClearLine: 'Nothing with much used resets in the next 24 hours.',
+      unknownTitle: 'Waiting for readings', unknownLine: 'Usage appears after your next message in Claude Code.',
+      refillsAt: 'Refills at {clock}',
+      fableRoom: '{label} room', noFable: 'No readings yet', noFableLine: 'They appear after a Fable 5.1 message in Claude Code.',
+      leaderLine: '{n}% left · resets {clock}', tie: 'Tied for the most room', fableTag: 'Most Fable room',
+      notReported: 'not reported', show: 'Show {label} in the list'
+    },
+
+    // One table of accounts for each app.
+    section: {
+      title: { claude_cli: 'Claude Code accounts', codex: 'Codex accounts', claude: 'Claude Desktop accounts', antigravity: 'Antigravity accounts' },
+      sub: {
+        claude_cli: 'Every open terminal follows the account in use.',
+        codex: 'ChatGPT sign-ins for Codex. A running session keeps its account until it ends.',
+        claude: 'Claude closes and reopens to switch. Finish Chat and Cowork work first.',
+        antigravity: 'Google sign-ins for agy. Switch after agy sessions finish.'
+      },
+      count: '{n} accounts', countOne: '1 account',
+      // In a Linked Mac's own view of an app whose sign-ins the Main Mac keeps.
+      fromMain: 'Kept on {main}. Switch brings one here; it goes back 30 minutes after the last session.',
+      account: 'Account', sortBy: 'Sort by', add: 'Add Account…', addSay: 'Add a {app} account',
+      inUse: 'In use', next: 'Next up', best: 'Most room', fable: 'Most Fable room', leftOut: 'Left out', notSaved: 'Not saved',
+      credits: 'Credits on',
+      signInNeeded: 'Sign-in needed', usageSignedOut: 'Usage is unavailable until you sign in again.',
+      loginEnds: 'Login ends {clock}',
+      loginTip: 'Claude Code logins end about 30 days after you sign in. Sign in again before then to keep using this account.',
+      moreApps: 'Add an account of another app:',
+      agyRead: 'Usage read {age} ago',
+      agyNone: 'No usage reading yet. Choose Refresh Usage to read it.',
+      agyNoneOther: 'No usage reading yet. Switch to this account, then choose Refresh Usage.',
+      agyHow: 'Usage is read only when you choose Refresh Usage: it runs agy’s own usage command once.'
     },
 
     needs: {
@@ -312,19 +391,6 @@
     },
 
     list: {
-      more: '{n} more accounts',
-      moreOne: '1 more account',
-      many: '{n} accounts',
-      one: '1 account',
-      noMore: 'No other accounts',
-      noMoreLead: 'Add one to switch to when {label} runs out.',
-      with: 'With {label}, they last past the next weekly reset',
-      withOut: 'With {label}, they run out about {when}',
-      withOnly: 'With {label}',
-      together: 'Together they last past the next weekly reset',
-      togetherOut: 'Together they run out about {when}',
-      togetherOnly: 'Together',
-      totalHelp: 'The totals count the {n} accounts auto-switch may use.',
       noSwitching: '{main} can’t be reached, so nothing can move here until it’s back.',
       noSwitchingOld: '{main} can’t be reached, so nothing can move here until it’s back. Its numbers are {age} old.',
       copiedOff: 'The sign-ins copied from {mac} are off here.',
@@ -333,18 +399,13 @@
       waitsAction: 'Switching waits for the current action to finish.',
       updateFirst: 'Update AccountDeck on {mac} first. Until then nothing can move here.',
       asOf: 'As of {clock}',
-      colLeft: '{window} left',
-      colUsed: '{window} used',
       sort: 'Sort',
       sorts: ['Most Room Left', 'Most Weekly Room', 'Most 5-Hour Room', 'Most Fable 5.1 Room', 'Soonest Weekly Reset', 'My Order'],
-      add: 'Add an Account…',
       filter: 'Filter {n} accounts',
       noMatch: 'No account matches “{text}”.'
     },
 
     row: {
-      next: 'Next up',
-      leftOut: 'Not in auto-switch',
       signedOut: 'Signed out',
       onHold: 'On hold',
       ends: 'Sign-in ends {when}',
@@ -357,7 +418,6 @@
       resets: '{n} limit reset',
       resetsMany: '{n} limit resets',
       stale: 'Reading {age} old',
-      read: 'Read {age}',
       notStarted: 'not started',
       resetting: 'resetting…',
       refilled: 'refilled {clock}',
@@ -373,7 +433,7 @@
       details: 'Details for {label}',
       moreFor: 'More for {label}',
       soon: 'in {countdown}', today: 'today',
-      locked: 'locked', lockedBy: 'Locked by Claude', off: 'not available', amount: 'left',
+      locked: 'locked', lockedBy: 'Locked by Claude', off: 'not available',
       noLimitHelpCodex: 'OpenAI gives this account no 5-hour limit. Only its weekly limit applies.',
       importing: 'Open Claude Desktop once on this Mac to finish importing this account.',
       incomplete: 'Its sign-in is incomplete', missing: 'Its saved sign-in is missing',
@@ -431,7 +491,10 @@
     device: {
       version: 'AccountDeck on {mac}',
       limits: 'You can’t change anything else on {mac} from here.',
-      remove: 'Remove {mac}…'
+      remove: 'Remove {mac}…',
+      title: 'From this deck on {mac}',
+      sub: 'What {mac} has of {main}’s accounts right now, and how much of it is left.',
+      about: 'About {mac}'
     },
 
     sheet: {

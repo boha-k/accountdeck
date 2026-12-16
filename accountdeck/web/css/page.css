@@ -1,0 +1,1213 @@
+/* The page: the toolbar, the overview column (usage left, sign-ins due, in use, auto-switch, next reset, Fable 5.1 room)
+   and one table of accounts per app, each limit a long horizontal bar. Values come from tokens.css only.
+   Severity always has words and an icon too; colour only reinforces it. */
+
+.window { --toolbar-height: 52px; }
+
+/* ---------- Toolbar: the app's name and how fresh the page is, the Mac picker, glass button groups ---------- */
+
+.toolbar {
+  position: relative;
+  z-index: 2;
+  height: var(--toolbar-height);
+  background: var(--bg);
+  transition: box-shadow var(--duration) var(--ease);
+}
+
+/* The scroll-edge effect: a hairline once content slides under the toolbar. */
+.is-scrolled .toolbar { box-shadow: 0 0.5px 0 var(--line-strong); }
+
+.toolbar__inner {
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) minmax(0, auto) auto;
+  align-items: center;
+  column-gap: 14px;
+  height: 100%;
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+.app-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.app-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.app-title__text {
+  display: grid;
+  min-width: 0;
+}
+
+.app-name {
+  font: var(--weight-bold) var(--text-name)/1.15 var(--font-display);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.app-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 15px;
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.app-subtitle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-subtitle .icon,
+.app-subtitle .spinner { width: 11px; height: 11px; }
+.app-subtitle .spinner { border-width: 1.5px; }
+.app-subtitle.tone-warn { color: var(--warn); font-weight: var(--weight-medium); }
+.app-subtitle.tone-bad { color: var(--bad); font-weight: var(--weight-medium); }
+.app-subtitle__more { color: var(--label-2); font-weight: var(--weight-regular); }
+
+.toolbar__tools {
+  grid-column: 3;          /* the right edge, also when there is no picker */
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Toolbar buttons sit in a glass capsule. */
+.glass-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-round);
+  background: var(--material);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--glass-rim);
+}
+
+.glass-group .btn--icon {
+  width: 30px;
+  height: 30px;
+  color: var(--label);
+}
+
+.glass-group .btn--icon .icon { width: 17px; height: 17px; }
+
+/* ---------- The Mac picker: a capsule segmented control ---------- */
+
+.picker,
+.picker__macs,
+.picker__mac { min-width: 0; }
+
+.picker__macs {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-round);
+  background: var(--fill);
+}
+
+.picker__mac {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 13px 0 10px;
+  border: 0;
+  border-radius: var(--radius-round);
+  background: transparent;
+  color: var(--label-2);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
+}
+
+.picker__mac:hover { color: var(--label); }
+.picker__mac:hover:not([aria-checked="true"]) { background: var(--hover); }
+
+.picker__mac[aria-checked="true"] {
+  background: var(--picked);
+  box-shadow: var(--shadow-picked);
+  color: var(--on-picked);
+  font-weight: var(--weight-bold);
+}
+
+.picker__mac .icon { width: 15px; height: 15px; }
+
+.picker__word {
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-regular);
+}
+
+.picker__mac[aria-checked="true"] .picker__word { color: #6e6e73; }
+.picker__word.tone-warn,
+.picker__mac[aria-checked="true"] .picker__word.tone-warn { color: var(--warn); }
+:root[data-theme="dark"] .picker__mac[aria-checked="true"] .picker__word.tone-warn { color: #a85300; }
+
+.picker__popup {
+  position: relative;
+  max-width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  font-weight: var(--weight-bold);
+}
+
+.picker__popup > .icon:first-child { width: var(--icon-size); height: var(--icon-size); }
+
+/* On the corner, like a badge: something on another Mac, not on the one named here. */
+.picker__popup .count {
+  position: absolute;
+  top: -6px;
+  right: -3px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.picker--three .picker__popup { display: none; }
+
+@media (max-width: 940px) {
+  .picker--three .picker__macs { display: none; }
+  .picker--three .picker__popup { display: inline-flex; }
+}
+
+/* No word in the picker is ever cut, and no name in a segment: nothing in a segment shrinks, and where what it holds
+   doesn't fit the picker is the pop-up (macs.js fit). In the pop-up the name is the last thing cut, and the only one. */
+.picker__mac > *,
+.picker__popup > * { flex-shrink: 0; }
+.picker__popup > .name { flex-shrink: 1; min-width: 0; line-height: normal; }   /* a button's line-height of 1 would clip g, y, p */
+.picker--narrow .picker__macs { display: none; }
+.picker--narrow .picker__popup { display: inline-flex; }
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .picker__macs { box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .picker__mac[aria-checked="true"] { outline: 2px solid var(--label); outline-offset: -2px; }
+}
+
+/* ---------- The page ---------- */
+
+.page {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 8px var(--gutter) 28px;
+}
+
+.page > * { min-width: 0; }
+
+/* A page that is one thing alone (first run, a view that can't be shown): in the middle, the footer at the bottom. */
+.page--alone {
+  grid-template-rows: auto 1fr auto;
+  min-height: 100%;
+}
+
+.page--alone > .welcome { align-self: center; margin-block: 12px 28px; }
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.stack:empty { display: none; }
+.main { gap: 20px; }
+
+/* Two panes in a wide window: the overview (it stays while the accounts scroll) beside the accounts. */
+.layout {
+  --overview-width: 368px;
+  display: grid;
+  gap: 20px;
+  align-items: start;
+}
+
+.layout > * { min-width: 0; }
+
+@container content (min-width: 1120px) {
+  .layout { grid-template-columns: var(--overview-width) minmax(0, 1fr); }
+  .layout.is-single { grid-template-columns: minmax(0, 1fr); }
+
+  .overview {
+    position: sticky;
+    top: 8px;
+    max-height: calc(100vh - var(--toolbar-height) - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    border-radius: var(--radius-card);
+  }
+}
+
+@container content (min-width: 1500px) {
+  .layout { --overview-width: 392px; }
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 0 2px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+}
+
+.footer .btn--plain { color: var(--label-2); font-size: var(--text-small); font-weight: var(--weight-regular); }
+.footer .btn--plain:hover { color: var(--label); }
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--fill);
+  box-shadow: inset 0 -1px 0 var(--line);
+  color: var(--label);
+  font: var(--weight-medium) var(--text-xs)/1 var(--font);
+}
+
+.loading-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: 56px 24px;
+  color: var(--label-2);
+}
+
+/* ---------- Demo and safe mode: one slim strip ---------- */
+
+.dev-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 36px;
+  padding: 4px 6px 4px 10px;
+  border-radius: 12px;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+  color: var(--label-2-on-fill);
+  font-size: var(--text-small);
+}
+
+.dev-strip__text {
+  display: flex;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.dev-strip .badge { height: 18px; }
+.dev-strip .btn { height: 24px; padding: 0 11px; font-size: var(--text-small); }
+
+/* ---------- Banners: what needs you. An icon, a title, a line about it, its buttons on the right ---------- */
+
+.banner {
+  --tone: var(--accent-text);
+  --tint: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 11px 12px 11px 14px;
+  border-radius: 14px;
+  background: var(--tint);
+  box-shadow: var(--shadow-card);
+}
+
+.banner[data-level="good"] { --tone: var(--good); }
+.banner[data-level="wait"] { --tone: var(--label-2); }
+.banner[data-level="warn"] { --tone: var(--warn); --tint: color-mix(in srgb, var(--orange) 10%, var(--surface)); }
+.banner[data-level="bad"] { --tone: var(--bad); --tint: color-mix(in srgb, var(--red) 10%, var(--surface)); }
+
+.banner__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  color: var(--tone);
+}
+
+.banner__text { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.banner__title { font-size: var(--text-body); font-weight: var(--weight-bold); line-height: 1.35; }
+.banner__message { margin-top: 1px; color: var(--label-2); line-height: 1.45; }
+.banner__there { margin-top: 1px; color: var(--label-2); font-size: var(--text-small); }
+
+.banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.banner__actions:empty { display: none; }
+
+/* One line that says what happened: no circle, no second line. */
+.banner--compact { min-height: 40px; padding: 6px 8px 6px 14px; border-radius: 12px; }
+.banner--compact .banner__icon { width: auto; height: auto; background: none; }
+.banner--compact .banner__title { font-weight: var(--weight-regular); }
+.banner--compact .btn:not(.btn--icon) { height: 24px; padding: 0 11px; font-size: var(--text-small); }
+
+/* ---------- Cards (grouped boxes) ---------- */
+
+.card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px 16px;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 22px;
+}
+
+.card__heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-bold);
+  line-height: 1.3;
+}
+
+.card__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card__tools .btn--icon { width: 26px; height: 26px; }
+
+.card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding-top: 10px;
+  border-top: 0.5px solid var(--line);
+}
+
+.card__foot > span { min-width: 0; color: var(--label-2); font-size: var(--text-small); overflow-wrap: anywhere; }
+.card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- The overview column ---------- */
+
+.overview {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.overview:empty { display: none; }
+
+@container content (min-width: 760px) and (max-width: 1119.98px) {
+  .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
+}
+
+/* The usage left across all accounts: white on blue, deep enough that white text keeps its contrast. */
+.ov-total {
+  --track: var(--on-hero-track);
+  --ink: var(--on-hero);
+  background: var(--hero);
+  box-shadow: var(--hero-shadow);
+  color: var(--on-hero);
+}
+
+.ov-total .card__heading,
+.ov-total .who__meta,
+.ov-total .figure__unit,
+.ov-total .figure-caption,
+.ov-total .limit__label,
+.ov-total .limit__note { color: var(--on-hero-2); }
+
+.ov-total .limit--compact .limit__note::before { color: rgba(255, 255, 255, 0.6); }
+.ov-total .avatar { background: rgba(255, 255, 255, 0.22); }
+/* The notes under "All accounts" name who is left out or held; they wrap rather than lose the names. */
+.ov-total .who__meta { white-space: normal; }
+
+/* The runway: white text while it is calm; a white chip in fixed dark orange or red once it is not (the card's blue
+   never changes, so the chip's colours do not follow the theme). */
+.ov-runway {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--on-hero-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.ov-runway .icon { width: 13px; height: 13px; margin-top: 2px; }
+
+.ov-runway[data-tone="warn"],
+.ov-runway[data-tone="bad"] {
+  justify-self: start;
+  padding: 4px 10px 4px 8px;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #a35000;
+  font-weight: var(--weight-bold);
+}
+
+.ov-runway[data-tone="bad"] { color: #c4001a; }
+
+/* Who: an avatar beside a name and its detail line. */
+.who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.who__text { display: grid; gap: 1px; min-width: 0; }
+
+.who__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: var(--weight-bold) var(--text-title)/1.25 var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+.who__meta {
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.who__money {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+}
+
+.who__money[data-tone="high"] { color: var(--warn); font-weight: var(--weight-medium); }
+.who__chip { margin-top: 3px; justify-self: start; }
+
+/* An account's name in a card: a click shows its row. */
+.name-link {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name-link:hover { color: var(--accent-text); }
+
+/* The big figure: how much is left (or used) in the limit that binds. */
+.figure-block { display: grid; gap: 2px; }
+.figure-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.figure-line { display: flex; align-items: baseline; gap: 6px; }
+
+.figure {
+  font: var(--weight-bold) var(--text-figure)/1 var(--font-display);
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.figure__unit { color: var(--label-2); font-size: var(--text-name); font-weight: var(--weight-medium); }
+.figure-caption { color: var(--label-2); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
+.figure[data-tone="warn"] { color: var(--warn); }
+.figure[data-tone="bad"] { color: var(--bad); }
+
+.ov-line { color: var(--label-2); line-height: 1.45; overflow-wrap: anywhere; }
+.ov-line strong { color: var(--label); font-weight: var(--weight-bold); }
+.ov-title { font: var(--weight-bold) var(--text-title)/1.3 var(--font-display); letter-spacing: -0.01em; }
+.ov-title--icon { display: inline-flex; align-items: center; gap: 8px; }
+.ov-title--icon .icon { width: 18px; height: 18px; }
+
+/* Next reset: the countdown takes the accent once it is under an hour away. */
+.ov-reset .figure { font-size: 30px; }
+.ov-reset[data-tier="soon"] .figure { color: var(--accent-text); }
+.ov-reset[data-kind="refilled"] .ov-title--icon .icon { color: var(--good); }
+
+/* Auto-switch: the pick, then the queue with each account's reason to wait. */
+.ov-next { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ov-next .who__name { font-size: var(--text-name); }
+.queue { display: grid; counter-reset: q; }
+
+.queue__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 0;
+  border-top: 0.5px solid var(--line);
+  counter-increment: q;
+}
+
+.queue__row::before {
+  content: counter(q);
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.queue__row .name-link { font-weight: var(--weight-medium); }
+
+.queue__why {
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue__head { padding: 2px 0 4px; color: var(--label-2); font-size: var(--text-xs); font-weight: var(--weight-bold); }
+
+.ov-hold {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--warn);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+}
+
+.ov-hold .icon { width: 14px; height: 14px; margin-top: 1px; }
+
+/* How fast the last move came, and the way back from it: quiet lines, not news. */
+.ov-reaction {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-reaction .icon { width: 12px; height: 12px; }
+
+/* Sign-ins due: each Claude Code sign-in that has ended or ends within a week, most urgent first, with its button. */
+.ov-due { align-content: start; }
+.due { display: grid; }
+
+.due__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 0;
+  border-top: 0.5px solid var(--line);
+}
+
+.due__row:first-child { border-top: 0; padding-top: 0; }
+.due__row:last-child { padding-bottom: 0; }
+.due__text { display: grid; gap: 1px; min-width: 0; }
+.due__name { min-width: 0; font-weight: var(--weight-medium); }
+.due__name .name-link { max-width: 100%; }
+.due__when { color: var(--label-2); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
+.due__email { overflow: hidden; color: var(--label-2); font-size: var(--text-small); text-overflow: ellipsis; white-space: nowrap; }
+.due__row[data-urgent] .due__when { color: var(--warn); font-weight: var(--weight-medium); }
+
+/* Fable 5.1 room: a small leaderboard; the leader is marked in Fable's hue. */
+.board { display: grid; }
+
+.board__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(48px, 30%) 64px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 0;
+  border-top: 0.5px solid var(--line);
+}
+
+.board__rank {
+  display: grid;
+  place-items: center;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.board__rank .icon { width: 14px; height: 14px; color: var(--purple-text); }
+.board__name { min-width: 0; font-weight: var(--weight-medium); }
+.board__name .name-link { max-width: 100%; }
+.board__value { font-weight: var(--weight-bold); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.board__row[data-leader] .board__value { color: var(--purple-text); }
+
+.fable-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--purple);
+}
+
+/* ---------- Limits and meters ---------- */
+
+.limits { display: grid; gap: 11px; }
+.limit { display: grid; gap: 5px; min-width: 0; }
+
+.limit__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.limit__lead {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.limit__lead .limit__label { flex: none; }
+
+.limit__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.limit__value {
+  font-size: var(--text-body);
+  font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.limit[data-tone="warn"] .limit__value { color: var(--warn); }
+.limit[data-tone="bad"] .limit__value { color: var(--bad); }
+.limit[data-tone="unknown"] .limit__value { color: var(--label-2); font-weight: var(--weight-medium); }
+
+.limit__note {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.limit__note .icon { width: 12px; height: 12px; }
+.limit__note[data-tone="good"] { color: var(--good); }
+.limit__note[data-tone="bad"] { color: var(--bad); }
+.limit__note[data-tone="soon"] { color: var(--accent-text); font-weight: var(--weight-medium); }
+
+/* Compact (the overview): the note stands beside the label, one line of text, then the bar. */
+.limit--compact { gap: 6px; }
+.limit--compact .limit__note::before { content: "·"; margin-right: 2px; color: var(--label-3); font-weight: var(--weight-regular); }
+.limit--placeholder .limit__head { justify-content: flex-start; gap: 8px; }
+.limit--placeholder .limit__note::before { content: none; }
+
+/* Under a bar: why this limit reads differently (held by Claude elsewhere, temporary until verified). */
+.limit__aside {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--label-2);
+  font-size: var(--text-xs);
+}
+
+.limit__aside .icon { width: 11px; height: 11px; }
+
+/* A bar is one limit. role="meter"; the fill comes from --value, set through the CSSOM. */
+.meter {
+  position: relative;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--track);
+}
+
+.meter--large { height: 8px; border-radius: 4px; }
+
+.meter__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--value, 0%);
+  border-radius: inherit;
+  background: var(--ink);
+  transition: width var(--duration-slow) var(--ease);
+}
+
+.meter--warn .meter__fill { background: var(--warn-ui); }
+.meter--bad .meter__fill { background: var(--bad-ui); }
+.meter--unknown .meter__fill { display: none; }
+
+/* Out: hatched, so that it is not read as a bar that is merely full. */
+.meter--out .meter__fill {
+  background: repeating-linear-gradient(135deg, var(--bad-ui) 0 4px, color-mix(in srgb, var(--bad-ui) 55%, transparent) 4px 8px);
+}
+
+/* The auto-switch point: a hairline notch where the terminals move on. */
+.meter__mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--at);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--surface);
+  opacity: 0.9;
+}
+
+.ov-total .meter__mark { display: none; }
+
+.meter--resetting::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 45%, transparent), transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .meter--resetting::after { animation: ad-band 1.6s linear infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meter--resetting::after { display: none; }
+}
+
+.is-stale .meter__fill { opacity: 0.55; }
+
+/* ---------- Badges ---------- */
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-round);
+  background: var(--fill);
+  color: var(--label-2-on-fill);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.badge .icon { width: 11px; height: 11px; }
+.badge--dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge--good { background: color-mix(in srgb, var(--green) 14%, var(--surface)); color: var(--good); }
+.badge--warn { background: color-mix(in srgb, var(--orange) 14%, var(--surface)); color: var(--warn); }
+.badge--bad { background: color-mix(in srgb, var(--red) 14%, var(--surface)); color: var(--bad); }
+.badge--accent { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--accent-text); }
+.badge--fable { background: color-mix(in srgb, var(--purple) 14%, var(--surface)); color: var(--purple-text); }
+
+/* ---------- Avatars (monograms, like Contacts) ---------- */
+
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #a5a5ab, #85858b);
+  color: #ffffff;
+  font: var(--weight-bold) 14px/1 var(--font-display);
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+.avatar--large { width: 40px; height: 40px; font-size: 17px; }
+.avatar--small { width: 22px; height: 22px; font-size: 10px; }
+.avatar--active { background: linear-gradient(180deg, #3d9bff, #0066d6); }
+.avatar--muted { opacity: 0.55; }
+.avatar .icon { width: 16px; height: 16px; }
+
+/* ---------- An app's accounts ---------- */
+
+.accounts {
+  display: grid;
+  gap: 12px;
+  container: accounts / inline-size;
+}
+
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 0 2px;
+}
+
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: var(--weight-heavy) var(--text-large)/1.2 var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.section-title:focus-visible { border-radius: 4px; outline-offset: 4px; }
+.section-sub { margin-top: 2px; color: var(--label-2); font-size: var(--text-small); text-wrap: pretty; }
+.section-head > :first-child { flex: 1 1 240px; min-width: 0; }
+
+.section-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.section-actions__label { margin-right: -2px; color: var(--label-2); font-size: var(--text-small); }
+.section-actions .field--search { height: var(--control-height); }
+.group-notes { display: grid; gap: 8px; }
+.group-notes:empty { display: none; }
+
+.table {
+  overflow: clip;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.table__head,
+.row {
+  display: grid;
+  grid-template-columns: minmax(170px, 1.15fr) minmax(0, 3fr) 128px;
+  align-items: center;
+  column-gap: 20px;
+  padding: 0 16px;
+}
+
+.table__head {
+  min-height: 32px;
+  border-bottom: 0.5px solid var(--line);
+  background: var(--surface-2);
+  color: var(--label-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+}
+
+/* The limits of a row side by side: 5-hour, weekly and Fable 5.1 for Claude Code (two while no account reports a 5-hour
+   limit), two for the other apps. */
+.table__limits,
+.row__limits {
+  display: grid;
+  grid-template-columns: repeat(var(--limit-columns, 3), minmax(0, 1fr));
+  align-items: start;
+  gap: 10px 20px;
+  min-width: 0;
+}
+
+.table__limits { align-items: center; }
+
+.table__limits > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rows { display: grid; }
+
+.row {
+  position: relative;
+  min-height: 72px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+  row-gap: 10px;
+  scroll-margin-top: 24px;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.row + .row::before,
+.detail + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 60px;
+  right: 0;
+  border-top: 0.5px solid var(--line);
+}
+
+.row:hover { background: var(--hover); }
+.row--current { background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.row--current:hover { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .row.is-spotlit { animation: ad-spotlight 1.4s var(--ease); }
+}
+
+.row__id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.row__text { display: grid; gap: 2px; min-width: 0; }
+
+.row__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+/* The account's name: a click opens its details under the row. */
+.row__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 20px;
+  margin-inline: -5px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-weight: var(--weight-bold);
+  line-height: 1.3;
+  text-align: left;
+}
+
+.row__name > .name { min-width: 0; overflow-wrap: anywhere; }
+.row__name:focus-visible { outline-offset: -1px; }
+
+.name__chevron {
+  color: var(--label-3);
+  opacity: 0;
+  transition: transform var(--duration-fast) var(--ease), opacity var(--duration-fast) var(--ease);
+}
+
+.row__name:hover .name__chevron,
+.row__name:focus-visible .name__chevron,
+.row__name[aria-expanded="true"] .name__chevron { opacity: 1; }
+.row__name[aria-expanded="true"] .name__chevron { transform: rotate(90deg); }
+
+.row__sub {
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row__status {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.row__status .icon { width: 13px; height: 13px; margin-top: 2px; }
+.row__status[data-tone="warn"] { color: var(--warn); }
+.row__status[data-tone="bad"] { color: var(--bad); }
+.row__status[data-tone="accent"] { color: var(--accent-text); }
+.row__status[data-tone="quiet"] { font-weight: var(--weight-regular); }
+
+.row__limits--message {
+  display: block;
+  color: var(--label-2);
+  font-size: var(--text-small);
+}
+
+/* The limit labels stand in the column header of a wide table (kept for VoiceOver) and inside each cell otherwise. */
+.accounts--columns .row__limits > .limit:not(.limit--extra) .limit__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.row__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.row__actions .btn:not(.btn--icon) { min-width: 76px; }
+.row__actions .btn--icon .icon { width: 18px; height: 18px; }
+
+/* Rows you can't use right now (out, signed out, on hold) step back. */
+.row--blocked .row__name { color: var(--label-2); }
+
+/* Antigravity: a reading is a few model groups, each a line of its own: the group's name, then its 5-hour and weekly
+   limits side by side; any other limit of a group wraps under them. */
+.agy { display: grid; grid-column: 1 / -1; gap: 10px; min-width: 0; }
+
+.agy__group {
+  display: grid;
+  grid-template-columns: minmax(84px, 9.5rem) minmax(0, 1fr);
+  align-items: start;
+  column-gap: 16px;
+  min-width: 0;
+}
+
+.agy__group + .agy__group { padding-top: 10px; border-top: 0.5px solid var(--line); }
+.agy__name { padding-top: 1px; font-size: var(--text-small); font-weight: var(--weight-bold); line-height: 1.3; overflow-wrap: anywhere; }
+.agy__limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; min-width: 0; }
+.agy__blank { display: block; height: 6px; }
+
+/* Quiet lines under a table: how its usage is read. */
+.foot-notes { display: grid; gap: 3px; padding: 0 2px; }
+
+.foot-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 90ch;
+  color: var(--label-2);
+  font-size: var(--text-small);
+  line-height: 1.45;
+}
+
+.foot-note .icon { width: 12px; height: 12px; margin-top: 3px; }
+
+/* A narrow table (the usual window): no column header; each row's limits stand under its name, labelled in their cells. */
+@container accounts (max-width: 860px) {
+  .table__head { display: none; }
+  .row { grid-template-columns: minmax(0, 1fr) auto; }
+  .row__limits { grid-column: 1 / -1; grid-row: 2; padding-left: 44px; }
+  .row__actions { grid-column: 2; grid-row: 1; }
+  .row__limits--quiet { display: none; }          /* the line under the name says it already */
+
+  .accounts--columns .row__limits > .limit:not(.limit--extra) .limit__label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+}
+
+@container accounts (max-width: 520px) {
+  .row__limits { grid-template-columns: minmax(0, 1fr); padding-left: 0; }
+  .row + .row::before,
+  .detail + .row::before { left: 16px; }
+  .agy__group { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
+  .agy__limits { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* The apps with no account yet: one quiet card, a button each. */
+.apps-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px 10px 16px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.apps-more > p { flex: 1 1 200px; color: var(--label-2); }
+.apps-more__apps { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* One line where a table would be empty. */
+.empty-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  color: var(--label-2);
+}
+
+/* ---------- A Linked Mac seen from the Main Mac: what it has from this deck, and the Mac itself ---------- */
+
+.about { gap: 0; padding: 2px 16px; }
+
+.about__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-5);
+  min-height: 50px;
+  padding: var(--space-2) 0;
+}
+
+.about__row > :last-child { flex: none; }
+.about__row + .about__row { border-top: 0.5px solid var(--line); }
+
+/* ---------- Increased contrast and forced colours ---------- */
+
+@media (prefers-contrast: more) {
+  .meter { box-shadow: 0 0 0 1px var(--line-strong); }
+  .ov-total .meter { box-shadow: 0 0 0 1px var(--on-hero); }
+  .badge { box-shadow: inset 0 0 0 1px var(--line-strong); }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .table,
+  .banner,
+  .apps-more,
+  .glass-group,
+  .badge,
+  .meter { border: 1px solid CanvasText; }
+  .meter__fill { background: Highlight; forced-color-adjust: none; }
+  .meter__mark { background: Canvas; }
+  .ov-runway[data-tone="warn"],
+  .ov-runway[data-tone="bad"] { border: 1px solid CanvasText; }
+}

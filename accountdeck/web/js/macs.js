@@ -135,7 +135,7 @@
   // The deck's sentences about a Claude Code session, said of Codex.
   const about = (text, provider) => text.replace('Claude Code', AD.copy.app[provider]);
 
-  // ---- The card's last line, in a Linked Mac's own view -----------------------------------------------
+  // ---- The In use card's last line, in a Linked Mac's own view ----------------------------------------
 
   /** When the account goes back, or why it doesn't. */
   function goesBack(one, ctx) {
@@ -152,44 +152,43 @@
     return left > 0 ? t(H.goesBackIn, { ...main, countdown: AD.countdown(left) }) : t(AD.copy.row.movingBack, { mac: ctx.main });
   }
 
-  /** What the big card says and offers about the link, for the account in use: nodes; null where the link has no say. With
-   * `one` null it is the empty card of a Linked Mac's own view. */
+  /** What the In use card says and offers about the link, for the account in use: its last line, or null where the link
+   * has no say. */
   function foot(one, ctx) {
-    if (!ctx.own) return null;
-    if (!one) return nothingHere(ctx);
-    if (!AD.model.SHARED.has(one.provider)) return null;
+    if (!ctx.own || !one || !AD.model.SHARED.has(one.provider)) return null;
     const H = AD.copy.hero;
     const can = new Set(one.link_actions);
     const text = goesBack(one, ctx);
     const actions = [
-      can.has('give_back') ? button(H.giveBack, () => giveBack(one), { kind: 'hero', key: 'give-back', disabled: ctx.off }) : null,
+      can.has('give_back') ? button(H.giveBack, () => giveBack(one), { kind: 'small', key: 'give-back', disabled: ctx.off }) : null,
       can.has('keep_here') || can.has('stop_keeping')
-        ? button(H.keep, () => keep(one, ctx), { kind: 'hero', key: 'keep', icon: one.kept ? 'check' : null, disabled: ctx.off, attrs: { 'aria-pressed': String(!!one.kept) } }) : null,
+        ? button(H.keep, () => keep(one, ctx), { kind: 'small', key: 'keep', icon: one.kept ? 'check' : null, disabled: ctx.off, attrs: { 'aria-pressed': String(!!one.kept) } }) : null,
     ].filter(Boolean);
-    if (!text && !actions.length) return [];
-    return el('div', { class: ['hero__foot', actions.length && 'hero__foot--tall'] }, el('span', 'hero__next', text), actions.length ? el('span', 'hero__actions', actions) : null);
+    if (!text && !actions.length) return null;
+    return el('div', { class: 'card__foot', key: 'link' }, el('span', null, text), actions.length ? el('span', 'card__actions', actions) : null);
   }
 
-  // Nothing in use here: the server's pick of an account that can come, or its reason that none can.
-  function nothingHere(ctx) {
+  /** Nothing of an app is in use here, in a Linked Mac's own view: the server's pick of an account that can come, with its
+   * button, or its reason that none can. Nodes, or null when there is nothing to add. */
+  function nothing(app, ctx) {
     const H = AD.copy.hero;
     const { link } = ctx.mine;
-    const coming = (link.moves || []).find((move) => move.kind === 'lend' && move.provider === ctx.app && move.state === 'moving');
+    const coming = (link.moves || []).find((move) => move.kind === 'lend' && move.provider === app && move.state === 'moving');
     if (coming) return waiting(t(AD.copy.card.switching, { label: coming.label }));
     // Two versions that can't talk: the deck's reason would be that the Main Mac can't be reached (review M4). While the
     // list shown has the item about it, the item says it, with its button: the card only says that none is in use here
     // (one reason, in one place: DESIGN §0 point 26).
     if (ctx.behind) {
-      return ctx.needs.items.some((item) => item.kind === 'link_version') ? null : el('p', 'hero__lead', t(AD.copy.list.updateFirst, { mac: ctx.behind.name }));
+      return ctx.needs.items.some((item) => item.kind === 'link_version') ? null : el('p', 'ov-line', t(AD.copy.list.updateFirst, { mac: ctx.behind.name }));
     }
-    const given = (link.lend || {})[ctx.app];
+    const given = (link.lend || {})[app];
     if (!given) return null;
-    const best = given.pick && account(ctx.app, given.pick, ctx.state);
-    if (!best) return el('p', 'hero__lead', mask(t(H.noneToMove, { why: given.why || '' }).trim()));
-    const app = ctx.app === 'claude_cli' ? `the ${AD.copy.row.terminals}` : AD.copy.app[ctx.app];
+    const best = given.pick && account(app, given.pick, ctx.state);
+    if (!best) return el('p', 'ov-line', mask(t(H.noneToMove, { why: given.why || '' }).trim()));
+    const what = app === 'claude_cli' ? `the ${AD.copy.row.terminals}` : AD.copy.app[app];
     return [
-      el('p', 'hero__lead', after(t(H.noneLeadHere, { app, main: ctx.main }), ctx)),
-      button(t(H.switchTo, { label: mask(best.label) }), () => AD.app.run('borrow', { provider: ctx.app, id: best.id }), { kind: 'primary', large: true, disabled: ctx.off || ctx.linkDown }),
+      el('p', 'ov-line', after(t(H.noneLeadHere, { app: what, main: ctx.main }), ctx)),
+      el('p', null, button(t(H.switchTo, { label: mask(best.label) }), () => AD.app.run('borrow', { provider: app, id: best.id }), { kind: 'primary', disabled: ctx.off || ctx.linkDown })),
     ];
   }
 
@@ -342,5 +341,5 @@
   });
   AD.app.watch('opened from the menu bar', opened);
 
-  AD.macs = { ...AD.macs, foot, entries, after, about, asks };
+  AD.macs = { ...AD.macs, foot, nothing, goesBack, entries, after, about, asks };
 })();

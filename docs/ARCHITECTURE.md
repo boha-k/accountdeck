@@ -76,7 +76,7 @@ check hangs.
 | Platform | `platform/appkit.py`, `menubar.py`, `statusbar_mac.py`, `dashboard_window.py`, `notify_mac.py`, `autostart_mac.py`, `keychain.py`, `credstore.py`, `facts_mac.py`, `locks.py`, `idle.py`, `hwid.py` | the ctypes Objective-C bridge, the menu bar, the WKWebView window, notifications, the LaunchAgent, the Keychain through `/usr/bin/security`, Claude Code's login store, Mac facts; the time since the last input (which Mac is in use) and a hash of the hardware id (which tells a copied Mac) |
 | Linked Macs | `link/`, `relay/worker.js` | one deck on several Macs ([below](#linked-macs)): the protocol, sealed notes, the carriers, the link's keychain items and tables, moves, pairing, the deck, the service and its words; the relay the owner deploys |
 | PC import | `move_bundle.py`, `move_import.py`, `web/js/move.js` | reading an `.adeck` bundle from the retired Windows build |
-| Dashboard | `web/index.html`, `web/css/`, `web/js/` | `app.js` follows the state of the Mac you sit at and of the one the picker shows, and draws each part; `copy.js` holds the words, `format.js` the times, `model.js` the rules; `needs.js` words the server's Needs-you list |
+| Dashboard | `web/index.html`, `web/css/`, `web/js/` | `app.js` follows the state of the Mac you sit at and of the one the picker shows, and draws each part; `copy.js` holds the words, `format.js` the times, `model.js` the rules; `overview.js` draws the overview's cards and `rows.js` the tables; `needs.js` words the server's Needs-you list |
 
 ## How a usage read flows
 

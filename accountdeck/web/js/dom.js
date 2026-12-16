@@ -1,6 +1,6 @@
 /* AccountDeck 2 — building the page and keeping it current.
- * The parts: el, icon, button, ring, meter, mark. Everything is text nodes and the CSSOM: account names are not to be
- * trusted as markup, and the content-security policy refuses inline styles.
+ * The parts: el, icon, button, meter, avatar, badge, mark. Everything is text nodes and the CSSOM: account names are not
+ * to be trusted as markup, and the content-security policy refuses inline styles.
  * Keeping it current: a module draws its whole part again from the state, as if for the first time; `fill` and `patch`
  * then change only what differs on the page. What is on screen stays the same nodes, so the focus, the scroll position,
  * text being typed or selected, an opened <details> and an open menu all survive. */
@@ -82,6 +82,10 @@
     bell: ['M3.2 11.6h9.6c-.9-.9-1.2-2-1.2-3.4V7a3.6 3.6 0 0 0-7.2 0v1.2c0 1.4-.3 2.5-1.2 3.4z', 'M6.8 13.9h2.4', 'M8 3.4V2.2'],
     sliders: ['M2.5 5h4.3', 'M10.4 5h3.1', 'C8.6 5 1.8', 'M2.5 11h1.6', 'M7.7 11h5.8', 'C5.9 11 1.8'],
     search: ['C7 7 4.25', 'M10.2 10.2l3.3 3.3'],
+    bolt: ['M9.3 1.8L3.6 9h3.8l-.8 5.2L12.4 7H8.6z'],
+    crown: ['M2.8 10.2L2 4.8l3.4 2.6L8 3.2l2.6 4.2L14 4.8l-.8 5.4z', 'M2.9 12.6h10.2'],
+    card: ['M1.8 3.8h12.4v8.4H1.8z', 'M1.8 6.6h12.4', 'M4.2 9.8h2.6'],
+    spark: ['M8 2.2l1.5 4.3L13.8 8 9.5 9.5 8 13.8 6.5 9.5 2.2 8l4.3-1.5z'],
   };
 
   function shape(tag, attributes) {
@@ -131,41 +135,37 @@
     return node;
   }
 
-  /** A ring: one account at a glance, its tightest limit. `value` is what is left, in percent. Options: size (30), width
-   * (5), tone ('', warn, bad; unknown draws the thin dashed outline of "nothing to show"), icon (the app's sign inside).
-   * Hidden from VoiceOver: the number always stands beside it. The round ends add to the drawn length, so they are taken
-   * off again: 90% leaves exactly a tenth open. */
-  function ring(value, { size = 30, width = 5, tone = '', icon: sign } = {}) {
-    const none = tone === 'unknown';
-    const stroke = none ? 1.5 : width;
-    const r = (size - stroke) / 2;
-    const round = 2 * Math.PI * r;
-    const ends = (stroke / round) * 100;
-    const circle = (name, more) => shape('circle', { cx: size / 2, cy: size / 2, r, fill: 'none', 'stroke-width': stroke, class: name, ...more });
-    const svg = shape('svg', { viewBox: `0 0 ${size} ${size}`, class: tone ? `ring ring--${tone}` : 'ring', 'aria-hidden': 'true' });
-    svg.append(circle('ring__track', none ? { pathLength: Math.round(round / 6.4) * 2, 'stroke-dasharray': '1.15 0.85' } : null));
-    if (!none && value > 0.5) {
-      svg.append(circle('ring__arc', value >= 99.5 ? null : {
-        pathLength: 100, 'stroke-dasharray': `${Math.max(value - ends, 0.01).toFixed(2)} 100`,
-        transform: `rotate(${(ends * 1.8 - 90).toFixed(2)} ${size / 2} ${size / 2})`,
-      }));
-    }
-    return sign ? el('span', 'gauge', svg, icon(sign)) : svg;
-  }
-
   /** A bar for one limit. `value` is the percentage shown (left or used, as the setting says). Options: tone ('', warn,
-   * bad, unknown), label ("5-hour limit"), text (the whole sentence VoiceOver reads), className. */
-  function meter(value, { tone, label, text, className } = {}) {
+   * bad, unknown: no fill), label ("5-hour limit"), text (the whole sentence VoiceOver reads), className, large, out (it
+   * is used up: hatched, so that it isn't read as merely full), resetting (a band runs over it), mark (the percentage
+   * where auto-switch moves the terminals on: a notch), max (what a full bar stands for, 100 unless it is a total). */
+  function meter(value, { tone, label, text, className, large, out, resetting, mark: at, max = 100 } = {}) {
     const shown = Math.max(0, Math.min(100, value || 0));
+    const none = tone === 'unknown';
     return el('div', {
-      class: ['meter', tone && `meter--${tone}`, className], role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100',
-      'aria-valuenow': tone === 'unknown' ? null : String(Math.round(shown)), 'aria-valuetext': text, 'aria-label': label,
-    }, el('div', { class: 'meter__fill', style: { '--value': `${shown}%` } }));
+      class: ['meter', tone && `meter--${tone}`, large && 'meter--large', out && 'meter--out', resetting && 'meter--resetting', className],
+      role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': String(max),
+      'aria-valuenow': none ? null : String(Math.round((shown * max) / 100)), 'aria-valuetext': text, 'aria-label': label,
+    }, el('div', { class: 'meter__fill', style: { '--value': `${shown}%` } }),
+    typeof at === 'number' && !none ? el('span', { class: 'meter__mark', 'aria-hidden': 'true', style: { '--at': `${Math.max(0, Math.min(100, at))}%` } }) : null);
   }
 
-  /** The app's mark: its ring on the blue of the account in use (first run, Settings › About). */
+  /** An account's monogram, like the ones in Contacts. Options: size ('small', 'large'), active (the account in use: blue),
+   * muted (one that can't be used now). Decoration: the name always stands beside it. */
+  function avatar(label, { size, active, muted } = {}) {
+    const letter = (String(label || '').trim().match(/[\p{L}\p{N}]/u) || ['?'])[0];
+    return el('span', { class: ['avatar', size && `avatar--${size}`, active && 'avatar--active', muted && 'avatar--muted'], 'aria-hidden': 'true' }, letter);
+  }
+
+  /** A small capsule with a few words: never colour alone. kind: good, warn, bad, accent, fable or '' (grey). Options:
+   * icon, dot (a round mark before the words), title. */
+  function badge(kind, text, { icon: sign, dot, title } = {}) {
+    return el('span', { class: ['badge', kind && `badge--${kind}`, dot && 'badge--dot'], title }, sign ? icon(sign) : null, text);
+  }
+
+  /** The app's icon, large (first run). */
   function mark() {
-    return el('span', { class: 'mark', 'aria-hidden': 'true' }, ring(75, { size: 44, width: 7 }));
+    return el('img', { class: 'mark', src: '/icon.svg', alt: '', width: '64', height: '64' });
   }
 
   // ---- Listeners, and waiting for what they start ---------------------------------------------------
@@ -466,7 +466,7 @@
   window.addEventListener('storage', (event) => { if (event.key === HIDE) changeHiding(storedHiding()); });      // another tab
 
   AD.dom = {
-    el, icon, button, ring, meter, mark, spinner, fill, patch, bookmark, busy, announce,
+    el, icon, button, meter, avatar, badge, mark, spinner, fill, patch, bookmark, busy, announce,
     maskEmail, setHideEmails, hideEmails: () => hiding,
   };
 })();

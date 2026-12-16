@@ -55,8 +55,8 @@ you can afford to sign in to again.
 - **Keychain:** note the access-dialog wording for `AccountDeck2 vault`, `Claude Safe Storage`,
   `Claude Code-credentials` and `gemini` (`agy`'s item) (metadata only; never copy values).
 - **Claude Desktop:** switch while idle and with disposable work: SIGTERM quit, relaunch, two-way account
-  verification, shared settings/MCP definitions intact. Cancel while waiting. In the dashboard, with Claude
-  Desktop picked: **Save** keeps the account it is signed in to; **Add an Account…** through to the end (Claude
+  verification, shared settings/MCP definitions intact. Cancel while waiting. In the dashboard's Claude
+  Desktop table: **Save** keeps the account it is signed in to; **Add Account…** through to the end (Claude
   reopens on its sign-in screen, sign in with another account, **Save Account**) and once with **Stop…** (the
   previous sign-in comes back); switch both ways between two saved accounts with **Switch**; **Sign In Again…**
   on an account whose sign-in Claude no longer accepts.
@@ -70,7 +70,7 @@ you can afford to sign in to again.
 - **Antigravity** (personal Google accounts you can sign in to again):
   `security find-generic-password -s gemini -a antigravity` (never with `-w` or `-g`) shows the item
   without asking, and its modification date moves about hourly while `agy` runs. Read the note about
-  Google's terms, then **Save**; **Add an Account…** through to the end (the Terminal window shows `agy`'s
+  Google's terms, then **Save**; **Add Account…** through to the end (the Terminal window shows `agy`'s
   Google sign-in) and once with **Stop…** while the sign-in window is open:
   the earlier sign-in comes back only after the window is closed and no `agy` runs. **Switch** both ways. Most
   important: after a switch, `agy` starts as the target account with no Keychain prompt, so the item
@@ -120,7 +120,8 @@ you can afford to sign in to again.
 - **Limit errors:** with a disposable account near its limit, let a terminal session hit it: the terminals
   move within seconds, the switch alert says how fast, and the stopped session is listed until you type
   "continue" in it.
-- **Sign-ins that end:** a login ending within a week is in **Needs you** with **Renew…**; signing in on the
+- **Sign-ins that end:** a login ending within a week is in **Sign-ins due** with **Sign In Again…** (and **Renew N…**
+  for several at once); signing in on the
   account the terminals use reaches them within seconds (check `/status` after the next message).
 
 ## Live checks with two Macs

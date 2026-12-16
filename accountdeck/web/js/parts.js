@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
-  const { el, icon, button, ring, spinner, maskEmail: mask } = AD.dom;
+  const { el, icon, button, meter, spinner, maskEmail: mask } = AD.dom;
 
   // ---- In a sheet -----------------------------------------------------------------------------------
 
@@ -53,16 +53,17 @@
         row.state ? el('span', { class: ['session__state', row.busy && 'tone-warn'] }, row.state) : null, row.action)))) : null;
   }
 
-  /** From the account in use to the one you picked: each as its ring, its name and the limit that binds it. */
+  /** From the account in use to the one you picked: each with its name, the limit that binds it, and that limit's bar. */
   function swap(ctx, app, before, after) {
     const S = AD.copy.sheet;
     const side = (label, account, name) => {
       const limit = account ? AD.model.limits({ ...account, provider: app }, ctx).binding : null;
       const value = limit && AD.model.shown(limit.left, ctx);
+      const unit = ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left;
       return el('div', { class: ['swap__side', name, !account && 'swap__side--none'], key: label },
-        ring(value || 0, { size: 36, width: 5, tone: AD.model.tone(limit && limit.left) }),
         el('div', 'swap__who', el('span', 'swap__label', label), el('span', 'swap__name', account ? mask(account.label) : AD.copy.card.notInUse)),
-        limit ? el('div', 'swap__left num', el('span', 'swap__number', `${value}%`), el('span', 'swap__limit', limit.label)) : null);
+        limit ? el('div', 'swap__left num', el('span', 'swap__number', `${value}% ${unit}`), el('span', 'swap__limit', limit.label)) : null,
+        account ? meter(value || 0, { tone: limit ? AD.model.tone(limit.left) : 'unknown', className: 'swap__bar', label: limit ? AD.t(AD.copy.windows.gauge, { window: limit.name }) : null }) : null);
     };
     return el('div', 'swap', side(S.now, before), icon('arrow', { className: 'swap__arrow' }), side(S.after, after, 'swap__side--after'));
   }

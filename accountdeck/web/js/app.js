@@ -183,8 +183,6 @@
     return { count, items: kind ? [{ key: kind, kind, level: 'bad', provider: null, account: null, args: {}, actions: [] }, ...items] : items };
   }
 
-  let picks = kept('ad2.apps') || {};          // the last app picked, for each Mac looked at
-
   /* What every view, watcher and sheet is given:
    *   state       the Mac you look at, as the server says it; null until it is here. For the Main Mac's summary of a Linked
    *               Mac it is the Main Mac's own.
@@ -199,16 +197,16 @@
    *   linkDown    a Linked Mac that can't ask its Main Mac for anything
    *   gap         … and you look at that Main Mac, because the two run versions that can't talk: one sentence is the page
    *   behind      in such a gap, the Mac that must update (an entry of macs); else null
-   *   old         what you see is not live: the card is drained
+   *   old         what you see is not live
    *   readOnly    another AccountDeck holds the sign-ins
    *   off         old or readOnly: every button that changes something on that Mac is off
    *   running     the job that runs on the Mac you look at, or null: nothing switches there meanwhile (AD.model.running)
    *   loading     the first readings aren't in: placeholders where the numbers will stand
    *   refreshing  a check of the usage is running
    *   heard       when what you see was last heard, in Unix seconds, or null
-   *   apps, app   the apps with an account, in their order, and the one that is open; null when there is none
+   *   apps        the apps with an account, in their order: each has its table on the page
    *   display     'left' or 'used': what the numbers say
-   *   needs       {count, items} of Needs you; the page puts its own item first when it has lost the app. count null: not known
+   *   needs       {count, items} of what needs you; the page puts its own item first when it has lost the app. count null: not known
    *   now         the page's clock, in ms
    *   until(at)   the seconds to a point in time (Unix seconds); the page is drawn again in time to count it down
    *   action(name, body, options), read(path, query, options)   ask the Mac this was drawn for (AD.api) */
@@ -242,7 +240,6 @@
       loading: !state || !state.ready,
       refreshing: !!refresh || (!!state && (state.accounts || []).some((account) => account.refreshing)),
       heard: heard || null,
-      app: apps.includes(picks[target || '']) ? picks[target || ''] : apps[0] || null,
       display: mine && mine.settings && mine.settings.usage_display === 'left' ? 'left' : 'used',
       needs: needsOf(state, device),
       until: (at) => {
@@ -255,14 +252,13 @@
     };
   }
 
-  /** Open an app's card and list ('claude_cli', 'codex', 'claude', 'antigravity'); remembered for each Mac. */
+  /** Go to an app's table ('claude_cli', 'codex', 'claude', 'antigravity'): it comes into view, and its title has the
+   * focus. False when the Mac you look at has no account of that app. */
   function pick(app) {
-    if (!context || !context.apps.includes(app)) return false;
-    picks = { ...picks, [context.away ? context.mac.ref : '']: app };
-    keep('ad2.apps', picks);
-    draw();
-    const card = document.getElementById('open-app');
-    if (card) card.focus();
+    const title = context && context.apps.includes(app) ? document.getElementById(`title-${app}`) : null;
+    if (!title) return false;
+    title.scrollIntoView({ block: 'start' });
+    title.focus({ preventScroll: true });
     return true;
   }
 
@@ -271,8 +267,8 @@
   const views = {};                            // region → what was registered for it, in order
   const watchers = [];
 
-  /** Draw a part of the page. region: 'needs', 'deck', 'list' (the three places of the page), 'page' (all of it, in place
-   * of those three), 'picker', 'line' (the words under the Mac's name) or 'title' (the window's).
+  /** Draw a part of the page. region: 'overview', 'needs', 'accounts' (the three places of the page), 'page' (all of it, in
+   * place of those three), 'picker', 'line' (the words under the app's name) or 'title' (the window's).
    * `draw(ctx)` answers new nodes every time (for 'line' {text, tone, icon}, for 'title' a text), or null for nothing. It
    * is called after every change and at every tick of the clock, never without a state (only the picker and the title are
    * drawn while the Mac you look at hasn't answered yet). `when(ctx)` limits it to some views: the last one registered

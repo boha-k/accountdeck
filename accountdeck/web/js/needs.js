@@ -1,7 +1,8 @@
-/* AccountDeck 2 — Needs you: the server's list (accountdeck/needs.py), in words.
- * The server gathers, merges, orders and counts; nothing is added, dropped, sorted or counted here. This file knows what
- * each kind says, what its buttons are called and what they do. A value that isn't known takes its sentence with it, and
- * a kind this page doesn't know speaks in the server's own words. */
+/* AccountDeck 2 — what needs you: the server's list (accountdeck/needs.py), in words, as banners over the accounts.
+ * The server gathers, merges, orders and counts; nothing is added, sorted or counted here. This file knows what each kind
+ * says, what its buttons are called and what they do. A value that isn't known takes its sentence with it, and a kind
+ * this page doesn't know speaks in the server's own words. Two things stand elsewhere on the page, never twice: a demo
+ * and safe mode in the strip over it (frame.js), the Claude Code sign-ins that are due in their card (overview.js). */
 (function () {
   'use strict';
   const AD = window.AD = window.AD || {};
@@ -299,16 +300,24 @@
 
   // A sign-in that is open in its own sheet is said there.
   const inSheet = (item) => item.kind === 'adding' && AD.sheet.view === `add ${item.provider}`;
+  // Said elsewhere on the page: in the strip over it, or by the Sign-ins due card.
+  const elsewhere = (item, ctx) => AD.frame.inStrip(item) || (!!AD.overview && AD.overview.takes(item, ctx));
+
+  /** The buttons of an item, as its banner has them. */
+  function buttons(item, ctx) {
+    const said = words(item, ctx) || {};
+    return (item.actions || []).map((action) => act(action, item, ctx, said.where));
+  }
 
   function draw(ctx) {
-    const lines = ctx.needs.items.filter((item) => !inSheet(item)).map((item) => {
+    const lines = ctx.needs.items.filter((item) => !inSheet(item) && !elsewhere(item, ctx)).map((item) => {
       const said = words(item, ctx);
       if (!said) return null;
       // A button that works only on the other Mac says so in a line of its own, never only as a tooltip (review M6).
       const there = said.where ? null : (item.actions || []).map((action) => off(action, ctx)).find((why) => typeof why === 'string') || null;
       return AD.frame.need({ key: item.key, level: item.level, ...said, there, actions: (item.actions || []).map((action) => act(action, item, ctx, said.where)) });
     }).filter(Boolean);
-    return lines.length ? el('section', { class: 'panel needs', 'aria-label': N.region }, lines) : null;
+    return lines.length ? el('section', { class: 'stack banners', 'aria-label': N.region }, lines) : null;
   }
 
   AD.app.view('needs', { name: 'Needs you', draw });
@@ -335,5 +344,5 @@
     heard = { mac: ctx.mac.ref, known: new Set(now.keys()) };
   });
 
-  AD.needs = { draw, words, around, press: pressNow };
+  AD.needs = { draw, words, buttons, around, press: pressNow };
 })();

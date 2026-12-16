@@ -154,7 +154,7 @@ terminals you want it to manage).
 
 ## Antigravity
 
-With Antigravity picked, AccountDeck says what is wrong under **Needs you**, on an account, or as the reason
+For Antigravity, AccountDeck says what is wrong at the top of the dashboard, on an account, or as the reason
 a button can't be used (hold the pointer over it). Each row below gives the words and what to do.
 In the messages, `{email}` is the earlier account's address (or "the earlier sign-in"), `{label}` is its
 saved name, and `{message}` is the explanation the Add shows while it waits.
@@ -172,16 +172,16 @@ saved name, and `{message}` is the explanation the Add shows while it waits.
 | agy started again. Nothing was changed. | An `agy` started just before the switch would have changed its sign-in. Quit it and choose **Switch** again. |
 | agy's sign-in changed. Review the switch again. | `agy` was signed in to another account after you confirmed. Nothing was changed; choose **Switch** again. |
 | agy's sign-in did not read back as the selected account. The earlier sign-in is back. | The keychain item did not hold the selected account after the switch wrote it, so AccountDeck put the earlier sign-in back. Try again; if it keeps happening, [report it](#reporting-a-problem). |
-| Quit agy first: adding an account signs agy out, and AccountDeck never stops it. | Add takes `agy`'s sign-in out while you sign in, so a running session would be signed out. Quit every `agy`, then choose **Add an Account…** and **Antigravity** again. |
+| Quit agy first: adding an account signs agy out, and AccountDeck never stops it. | Add takes `agy`'s sign-in out while you sign in, so a running session would be signed out. Quit every `agy`, then choose **Add Account…** above the Antigravity table again. |
 | Close every agy session first: while you add an account agy has no sign-in on this Mac, so a running session would be signed out. / Close every agy session first: a running session would move to the account put back. | An `agy` session is running: it was there when you chose the action, or it started just before AccountDeck would have written. Nothing was changed. Quit every `agy` yourself, then choose the action again. |
 | agy's sign-in changed just now, so AccountDeck changed nothing. Try again. | `agy`'s sign-in changed in the moment between AccountDeck's look at it and its write for a Switch, an Add or a Recover. Nothing was changed; choose the action again. |
-| Antigravity's usage is being checked. Try again in a moment. | Let AccountDeck's usage read finish, then choose **Add an Account…** and **Antigravity** again. |
+| Antigravity's usage is being checked. Try again in a moment. | Let AccountDeck's usage read finish, then choose **Add Account…** above the Antigravity table again. |
 | Close agy's sign-in window. AccountDeck puts {email} back as soon as agy has closed. | The Add is ending. Close its Terminal sign-in window; the earlier sign-in comes back only once no `agy` runs. A Google sign-in that finishes meanwhile is saved and kept, even after **Stop Signing In**. |
 | Close every agy session. AccountDeck puts {email} back as soon as none runs. | The sign-in window has closed, but another `agy` still runs. End those sessions to let the Add finish putting the earlier sign-in back. |
 | The keychain is locked or did not answer, so AccountDeck cannot put {email} back yet. Unlock it, or choose Allow when macOS asks: AccountDeck tries again in a moment. | The Add stays open while AccountDeck waits for the keychain. Unlock it, or choose **Allow** when asked; AccountDeck tries again by itself. |
 | AccountDeck could not put {email} back yet. It tries again in a moment. | The earlier sign-in could not be written or did not read back as expected. AccountDeck keeps the Add open and tries again. |
 | Wait until the Add has ended. {message} | Another Antigravity action must wait. Follow the explanation after the first sentence; cancelling the Add does not end this wait while `agy` still runs. |
-| Nobody signed in within 15 minutes, so the Add ended. The earlier sign-in is back. | Nothing is lost. Choose **Add an Account…** and **Antigravity** again and finish the Google sign-in in the Terminal window within 15 minutes. |
+| Nobody signed in within 15 minutes, so the Add ended. The earlier sign-in is back. | Nothing is lost. Choose **Add Account…** above the Antigravity table again and finish the Google sign-in in the Terminal window within 15 minutes. |
 | agy's sign-in window closed before anyone signed in, so the Add ended. The earlier sign-in is back. | Closing the window ends the Add without waiting for 15 minutes. The earlier sign-in has been restored after every `agy` closed. |
 | Cancelled. The earlier sign-in is back. | The Add has ended after **Stop Signing In**, and `agy` has its earlier sign-in again. |
 | The sign-in had finished, so it stays and the earlier one was not put back. | This follows the saved sign-in's message when a Google sign-in finishes before the cancelled Add ends. The new sign-in is saved and kept; the earlier one stays saved too. |
@@ -254,7 +254,7 @@ lsof -nP -iTCP:53157 -sTCP:LISTEN
 
 An account shows **Signed out** and **Sign In Again…** when its saved login can no longer be used:
 
-- a Claude Code login ended (they end about 30 days after you sign in; **Needs you** lists the ones that
+- a Claude Code login ended (they end about 30 days after you sign in; **Sign-ins due** lists the ones that
   end within the week);
 - Claude or OpenAI refused the saved login when AccountDeck tried to renew it;
 - a renewal got no clear answer: AccountDeck never sends the same refresh token twice, so it asks you to
@@ -325,7 +325,7 @@ The sheet that **Update to X…** opens says why, under "This can't start yet.":
 - "Finish or cancel the current action first." or "Finish or cancel the sign-in first.": a switch, another
   action or a sign-in is in progress, and restarting AccountDeck now would cut it short. Let it finish or
   cancel it, and the button comes back. An Antigravity Add that is ending says "Wait until the Antigravity
-  Add has ended."; **Needs you** says what it waits for ([Antigravity](#antigravity)).
+  Add has ended."; the dashboard says what it waits for ([Antigravity](#antigravity)).
 - "An update is already running in a Terminal window.": an update you started from AccountDeck is still
   running. Follow it in that window and let it finish.
 - "This copy has no get.sh to update with. …": the installed app folder lacks the updater. Install the

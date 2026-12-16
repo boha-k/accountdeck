@@ -1,6 +1,6 @@
 /* AccountDeck 2 — the keyboard: ⌘ combinations, and ↑ ↓ between the accounts. No single keys: they would also fire while
  * someone dictates or VoiceOver types.
- * ⌘1–4 the apps · ⌥⌘1–9 the Macs · ⌘F filter · ⌘N add an account · ⌘R refresh · ⌘, settings · ⌘? the shortcuts ·
+ * ⌘1–4 the apps' tables · ⌥⌘1–9 the Macs · ⌘F filter · ⌘N add an account · ⌘R refresh · ⌘, settings · ⌘? the shortcuts ·
  * ⌘Return the button of the row the focus is in. Return and Esc belong to the sheet (sheet.js) and the menu (menu.js), ← →
  * to the picker. */
 (function () {

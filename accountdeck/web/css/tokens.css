@@ -1,27 +1,33 @@
 /* AccountDeck design tokens.
    Light is the base. theme.js sets data-theme="light" or "dark" on <html> before first paint (Auto follows the
    system and keeps listening), so dark needs one block. Increased contrast, reduced motion and forced colours
-   override on top. Every pair that carries meaning is checked for WCAG 2.2 AA; DESIGN.md §8 lists them with ratios.
+   override on top.
 
-   The colour rule: blue is the account in use (one card per view) and the button that acts. Amber is low, red is
-   out. Everything else, every other gauge included, is ink. */
+   The palette follows macOS system colours (label hierarchy, separators, fills, systemBlue, green, orange, red,
+   purple), tuned so every text pair meets WCAG AA on its surface in both appearances: text colours clear 4.5:1 on
+   --surface, --surface-2 and their tints; meter fills clear 3:1 against the meter track; white on --accent clears
+   4.5:1.
+
+   The colour rule: blue is usage and the button that acts. Orange is low, red is out, purple marks Fable 5.1.
+   Every colour that carries meaning comes with a word or an icon. */
 
 :root {
   color-scheme: light;
 
-  /* Type: the system font. Five sizes for words, three for numbers. Numbers use the system's rounded face, the one
-     macOS uses for batteries and timers, so they match the rings and bars beside them. */
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
-  --font-num: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* Type: SF Pro through the system font stack; SF Mono for codes, paths and logs. */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Helvetica Neue", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, "Helvetica Neue", sans-serif;
+  --font-num: var(--font-display);
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --text-xs: 11px;
   --text-small: 12px;  --leading-small: 16px;
   --text-body: 13px;   --leading-body: 18px;
   --text-name: 15px;   --leading-name: 20px;
   --text-title: 17px;  --leading-title: 22px;
   --text-large: 22px;  --leading-large: 26px;
+  --text-figure: 34px;
   --num-row: 17px;     --num-row-leading: 20px;
   --num-total: 24px;   --num-total-leading: 28px;
-  --num-hero: 84px;    --num-hero-leading: 84px;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-bold: 600;
@@ -36,205 +42,226 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Shape: large soft cards, smaller things inside them, round controls. */
-  --radius-card: 22px;
-  --radius-app: 18px;
-  --radius-inner: 14px;
-  --radius-field: 9px;
+  /* Shape: concentric radii (a control inside a card is the card's radius minus its padding), capsule controls. */
+  --radius-card: 16px;
+  --radius-app: 14px;
+  --radius-inner: 10px;
+  --radius-field: 8px;
   --radius-round: 999px;
 
   /* Sizes. Every control is at least 24 x 24 (WCAG 2.5.8). */
-  --control-height: 30px;
-  --control-height-large: 34px;
-  --row-height: 58px;
+  --control-height: 28px;
+  --control-height-large: 32px;
   --icon-size: 16px;
   --icon-size-small: 12px;
-  --deck-width: 364px;
-  --page-width: 1280px;
+  --overview-width: 368px;
+  --page-width: 1600px;
+  --gutter: 24px;
   --focus-width: 3px;
 
-  /* Motion: short and functional; reduced motion sets both to 0. */
+  /* Motion: short and functional; reduced motion sets them to 0. */
   --duration-fast: 120ms;
-  --duration: 200ms;
-  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --duration: 180ms;
+  --duration-slow: 260ms;
+  --ease: cubic-bezier(0.25, 0.8, 0.3, 1);
 
-  /* Surfaces: the window, what lies on it, what floats over it, and what is pressed into it. */
-  --bg: #edf0f5;
+  /* Surfaces: the window, the cards on it, what floats over it, and what is pressed into it. */
+  --bg: #f5f5f7;
   --surface: #ffffff;
+  --surface-2: #f7f7f9;
   --surface-raised: #ffffff;
-  --well: #f3f5f9;
-  --fill: rgba(24, 36, 66, 0.065);
-  --fill-hover: rgba(24, 36, 66, 0.11);
-  --fill-pressed: rgba(24, 36, 66, 0.16);
-  --hover: rgba(24, 36, 66, 0.035);
+  --well: #f2f2f5;
+  --fill: rgba(0, 0, 0, 0.06);
+  --fill-hover: rgba(0, 0, 0, 0.1);
+  --fill-pressed: rgba(0, 0, 0, 0.14);
+  --hover: rgba(0, 0, 0, 0.03);
   --picked: #ffffff;
-  --scrim: rgba(18, 26, 46, 0.32);
+  --on-picked: #1d1d1f;
+  --scrim: rgba(0, 0, 0, 0.24);
+  --control-bg: #ffffff;
+  --control-hover: #f8f8fa;
+  --knob: #ffffff;
 
   /* Lines */
-  --line: rgba(24, 36, 66, 0.1);
-  --line-strong: rgba(24, 36, 66, 0.2);
-  --line-field: #7f8696;
+  --line: rgba(0, 0, 0, 0.1);
+  --line-strong: rgba(0, 0, 0, 0.18);
+  --line-field: #86868b;
 
   /* Text. label-3 is for disabled controls, chevrons and placeholders only, never for information. */
-  --label: #16181d;
-  --label-2: #596070;
-  --label-3: #8a90a0;
+  --label: #1d1d1f;
+  --label-2: #6e6e73;
+  --label-3: #8e8e93;
+  --label-2-on-fill: #545458;
 
-  /* Gauges that are not the account in use. */
-  --ink: #303744;
-  --track: #e2e6ed;
+  /* Usage: the bars. */
+  --ink: #0071e3;
+  --track: rgba(0, 0, 0, 0.09);
 
   /* The accent: the button that acts, links, the switch that is on. */
-  --accent: #1463d2;
-  --accent-hover: #0f55ba;
+  --accent: #0071e3;
+  --accent-hover: #0068d1;
   --on-accent: #ffffff;
-  --accent-text: #0f5fcc;
-  --focus: #1463d2;
+  --accent-text: #0066cc;
+  --accent-tint: rgba(0, 122, 255, 0.1);
+  --focus: rgba(0, 122, 255, 0.6);
 
-  /* The card of the account in use: azure light from the top right, royal blue, a touch of indigo at the foot.
-     White text needs 4.5:1, so the light stays in the corner where only the limit-reset chip sits (on its own dark
-     fill). The stops are eased by hand so no edge of the light shows. */
-  --hero:
-    radial-gradient(120% 100% at 100% 0%, rgba(96, 196, 255, 0.6) 0%, rgba(96, 196, 255, 0.45) 14%, rgba(96, 196, 255, 0.26) 30%, rgba(96, 196, 255, 0.11) 46%, rgba(96, 196, 255, 0.03) 60%, rgba(96, 196, 255, 0) 72%),
-    radial-gradient(110% 90% at 100% 104%, rgba(58, 44, 196, 0.42) 0%, rgba(58, 44, 196, 0.26) 26%, rgba(58, 44, 196, 0.09) 54%, rgba(58, 44, 196, 0) 78%),
-    linear-gradient(160deg, #1a72e0 0%, #1463d2 34%, #0f52bd 66%, #0c45a6 100%);
-  --hero-shadow: 0 0 0 0.5px rgba(8, 50, 130, 0.3), 0 1px 2px rgba(10, 50, 130, 0.2), 0 12px 24px -8px rgba(16, 74, 176, 0.38);
-  /* The same card with the colour drained: the account is out, or what you see is not live. */
-  --hero-drained: linear-gradient(160deg, #626b7b 0%, #535b6a 40%, #414856 100%);
-  --hero-drained-shadow: 0 0 0 0.5px rgba(24, 36, 66, 0.3), 0 1px 2px rgba(24, 36, 66, 0.2), 0 12px 24px -8px rgba(24, 36, 66, 0.34);
+  /* The blue card: the usage left across all accounts. White text needs 4.5:1 on every part of it. */
+  --hero: linear-gradient(165deg, #2e95e6 0%, #1b7dd8 45%, #0f63c2 100%);
+  --hero-shadow: 0 0 0 0.5px rgba(8, 60, 140, 0.22), 0 1px 2px rgba(10, 60, 140, 0.14), 0 10px 22px -12px rgba(15, 99, 194, 0.55);
+  --hero-drained: linear-gradient(165deg, #8e939c 0%, #7b808a 45%, #686d77 100%);
+  --hero-drained-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 1px 2px rgba(0, 0, 0, 0.08);
   --on-hero: #ffffff;
-  --on-hero-track: rgba(5, 26, 80, 0.36);
-  --on-hero-fill: rgba(6, 30, 84, 0.4);
-  --on-hero-fill-hover: rgba(6, 30, 84, 0.56);
-  --on-hero-foot: rgba(5, 26, 80, 0.26);
+  --on-hero-2: rgba(255, 255, 255, 0.88);
+  --on-hero-track: rgba(255, 255, 255, 0.26);
+  --on-hero-fill: rgba(255, 255, 255, 0.2);
+  --on-hero-fill-hover: rgba(255, 255, 255, 0.3);
+  --on-hero-foot: rgba(4, 40, 100, 0.2);
 
   /* Status: always with a word or an icon, never colour alone. */
-  --good: #166f30;
-  --good-bg: #e2f3e7;
-  --warn: #8f5200;
-  --warn-ui: #b86a00;
-  --warn-bg: #fceed7;
-  --bad: #c4271f;
-  --bad-ui: #c4271f;
-  --bad-bg: #fde8e6;
-  --info-bg: #e3ecfb;
+  --green: #34c759;
+  --good: #187733;
+  --good-bg: #e3f4e8;
+  --orange: #ff9500;
+  --warn: #a85300;
+  --warn-ui: #c96400;
+  --warn-bg: #fdf0dc;
+  --red: #ff3b30;
+  --bad: #c4001a;
+  --bad-ui: #e5321f;
+  --bad-bg: #fde7e5;
+  --info-bg: #e4f0fe;
+  /* Fable 5.1's own hue: a marker beside its name, never a bar. */
+  --purple: #af52de;
+  --purple-text: #8b3dc4;
 
-  --switch-on: #1463d2;
-  --switch-off: #c9ced8;
+  --switch-on: #34c759;
+  --switch-off: rgba(0, 0, 0, 0.16);
 
   /* Depth: a hairline and a soft shadow. */
-  --shadow-card: 0 0 0 0.5px rgba(24, 36, 66, 0.08), 0 1px 1px rgba(24, 36, 66, 0.04), 0 5px 16px -2px rgba(24, 36, 66, 0.07);
-  --shadow-picked: 0 0 0 0.5px rgba(24, 36, 66, 0.1), 0 1px 3px rgba(24, 36, 66, 0.14);
-  --shadow-sheet: 0 0 0 0.5px rgba(24, 36, 66, 0.16), 0 30px 70px -10px rgba(18, 26, 46, 0.36);
-  --shadow-menu: 0 0 0 0.5px rgba(24, 36, 66, 0.16), 0 10px 30px -4px rgba(18, 26, 46, 0.24);
+  --shadow-card: 0 0 0 0.5px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -6px rgba(0, 0, 0, 0.07);
+  --shadow-control: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 1.5px rgba(0, 0, 0, 0.08);
+  --shadow-picked: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.14);
+  --shadow-sheet: 0 0 0 0.5px rgba(0, 0, 0, 0.18), 0 24px 70px rgba(0, 0, 0, 0.22), 0 6px 16px rgba(0, 0, 0, 0.08);
+  --shadow-menu: 0 0 0 0.5px rgba(0, 0, 0, 0.14), 0 10px 30px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
+  /* The toolbar's glass capsules. */
+  --material: rgba(255, 255, 255, 0.72);
+  --glass-rim: inset 0 0 0 0.5px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --blur: saturate(180%) blur(24px);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #14161a;
-  --surface: #212329;
-  --surface-raised: #26292f;
-  --well: #1a1c21;
+  --bg: #1e1e1e;
+  --surface: #2a2a2c;
+  --surface-2: #303032;
+  --surface-raised: #2c2c2e;
+  --well: #232325;
   --fill: rgba(255, 255, 255, 0.08);
   --fill-hover: rgba(255, 255, 255, 0.13);
   --fill-pressed: rgba(255, 255, 255, 0.18);
-  --hover: rgba(255, 255, 255, 0.035);
-  --picked: #3a3d46;
-  --scrim: rgba(4, 5, 8, 0.58);
+  --hover: rgba(255, 255, 255, 0.04);
+  --picked: #e9e9eb;
+  --on-picked: #1d1d1f;
+  --scrim: rgba(0, 0, 0, 0.48);
+  --control-bg: rgba(255, 255, 255, 0.1);
+  --control-hover: rgba(255, 255, 255, 0.14);
+  --knob: #e9e9eb;
 
-  --line: rgba(255, 255, 255, 0.09);
-  --line-strong: rgba(255, 255, 255, 0.2);
-  --line-field: #7d8391;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.18);
+  --line-field: #8e8e93;
 
-  --label: #f4f5f7;
-  --label-2: #a5aab5;
-  --label-3: #757b88;
+  --label: #f5f5f7;
+  --label-2: #aeaeb2;
+  --label-3: #6e6e73;
+  --label-2-on-fill: #c7c7cc;
 
-  --ink: #e2e5ea;
-  --track: #3b3e46;
+  --ink: #2a93ff;
+  --track: rgba(255, 255, 255, 0.1);
 
-  --accent: #1a68d6;
-  --accent-hover: #1f70e0;
-  --accent-text: #6fb3ff;
-  --focus: #6fb3ff;
+  --accent: #0a6fd8;
+  --accent-hover: #1a7be6;
+  --accent-text: #5aabff;
+  --accent-tint: rgba(10, 132, 255, 0.16);
+  --focus: rgba(10, 132, 255, 0.75);
 
-  --hero:
-    radial-gradient(120% 100% at 100% 0%, rgba(96, 196, 255, 0.52) 0%, rgba(96, 196, 255, 0.39) 14%, rgba(96, 196, 255, 0.22) 30%, rgba(96, 196, 255, 0.09) 46%, rgba(96, 196, 255, 0.02) 60%, rgba(96, 196, 255, 0) 72%),
-    radial-gradient(110% 90% at 100% 104%, rgba(58, 44, 196, 0.42) 0%, rgba(58, 44, 196, 0.26) 26%, rgba(58, 44, 196, 0.09) 54%, rgba(58, 44, 196, 0) 78%),
-    linear-gradient(160deg, #1a72e0 0%, #1463d2 34%, #0f52bd 66%, #0c45a6 100%);
-  --hero-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.45), 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 30px -12px rgba(0, 0, 0, 0.7);
-  --hero-drained: linear-gradient(160deg, #474c58 0%, #3b3f4a 45%, #30343d 100%);
-  --hero-drained-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.2), 0 1px 2px rgba(0, 0, 0, 0.4), 0 14px 30px -12px rgba(0, 0, 0, 0.7);
+  --hero-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.35), 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 26px -14px rgba(0, 0, 0, 0.7);
+  --hero-drained: linear-gradient(165deg, #5a5d66 0%, #4b4e57 45%, #3e4149 100%);
+  --hero-drained-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.4);
 
-  --good: #4ade80;
-  --good-bg: #1c3526;
-  --warn: #ffb340;
-  --warn-ui: #f5a524;
-  --warn-bg: #3a2d17;
-  --bad: #ff847c;
-  --bad-ui: #ff847c;
-  --bad-bg: #3f2324;
-  --info-bg: #1d304d;
+  --green: #30d158;
+  --good: #30d158;
+  --good-bg: #1e3526;
+  --orange: #ff9f0a;
+  --warn: #ff9f0a;
+  --warn-ui: #ff9f0a;
+  --warn-bg: #3b2d14;
+  --red: #ff453a;
+  --bad: #ff7a72;
+  --bad-ui: #ff5c52;
+  --bad-bg: #402322;
+  --info-bg: #1b2f4b;
+  --purple: #bf5af2;
+  --purple-text: #d08cff;
 
-  --switch-on: #2b7be6;
-  --switch-off: #4a4e58;
+  --switch-on: #30d158;
+  --switch-off: rgba(255, 255, 255, 0.16);
 
-  --shadow-card: inset 0 0.5px 0 rgba(255, 255, 255, 0.1), 0 0 0 0.5px rgba(255, 255, 255, 0.05), 0 6px 18px -4px rgba(0, 0, 0, 0.35);
-  --shadow-picked: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-sheet: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 30px 80px -10px rgba(0, 0, 0, 0.75);
-  --shadow-menu: inset 0 0.5px 0 rgba(255, 255, 255, 0.14), 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 12px 34px -4px rgba(0, 0, 0, 0.6);
+  --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 4px 14px -8px rgba(0, 0, 0, 0.5);
+  --shadow-control: inset 0 0.5px 0 rgba(255, 255, 255, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.4);
+  --shadow-picked: 0 0 0 0.5px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-sheet: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), 0 0 0 0.5px rgba(0, 0, 0, 0.7), 0 28px 80px rgba(0, 0, 0, 0.6);
+  --shadow-menu: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 12px 36px rgba(0, 0, 0, 0.5);
+  --material: rgba(54, 54, 58, 0.72);
+  --glass-rim: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* Increased contrast (System Settings > Accessibility > Display): opaque lines, darker secondary text, a border on
-   every card and control, a thicker focus ring, and a flat, darker blue in place of the gradient. */
+/* Increased contrast (System Settings > Accessibility > Display): stronger lines and secondary text, a border on
+   every card, a thicker focus ring, and a flat blue in place of the gradient. */
 @media (prefers-contrast: more) {
   :root {
-    --line: #9aa1b0;
-    --line-strong: #6d7484;
-    --line-field: #4d5463;
-    --label-2: #3d4351;
-    --label-3: #596070;
-    --accent: #0c4ba6;
-    --accent-hover: #0a3f8c;
-    --accent-text: #0b4796;
-    --warn: #6d3e00;
-    --warn-ui: #8f5200;
-    --good: #0e5422;
-    --bad: #9c1a13;
-    --bad-ui: #9c1a13;
-    --hover: rgba(24, 36, 66, 0.08);
-    --hero: linear-gradient(#0c45a6, #0c45a6);
-    --hero-drained: linear-gradient(#414856, #414856);
-    --on-hero-track: rgba(0, 0, 0, 0.35);
+    --line: rgba(0, 0, 0, 0.32);
+    --line-strong: rgba(0, 0, 0, 0.5);
+    --line-field: #4a4a4f;
+    --label-2: #4a4a4f;
+    --label-3: #6e6e73;
+    --track: rgba(0, 0, 0, 0.16);
+    --accent: #0058b8;
+    --accent-hover: #004c9e;
+    --accent-text: #004fa8;
+    --focus: #0058b8;
+    --hero: linear-gradient(#0f5ab0, #0f5ab0);
+    --hero-drained: linear-gradient(#5e636c, #5e636c);
     --focus-width: 4px;
-    --shadow-card: 0 0 0 1px #6d7484;
+    --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.4);
   }
   :root[data-theme="dark"] {
-    --line: #6d7484;
-    --line-strong: #9aa1b0;
-    --line-field: #b4bac6;
-    --label-2: #d3d7df;
-    --label-3: #b4bac6;
-    --accent: #1a5cb8;
-    --accent-hover: #1a68d6;
-    --accent-text: #a3cfff;
-    --warn: #ffcb7a;
-    --warn-ui: #ffb340;
-    --good: #86efac;
-    --bad: #ffa9a3;
-    --bad-ui: #ffa9a3;
-    --hover: rgba(255, 255, 255, 0.09);
-    --hero: linear-gradient(#0c45a6, #0c45a6);
-    --hero-drained: linear-gradient(#30343d, #30343d);
-    --shadow-card: 0 0 0 1px #8a91a0;
+    --line: rgba(255, 255, 255, 0.35);
+    --line-strong: rgba(255, 255, 255, 0.55);
+    --line-field: #c7c7cc;
+    --label-2: #d1d1d6;
+    --label-3: #aeaeb2;
+    --track: rgba(255, 255, 255, 0.18);
+    --accent: #0a6fd8;
+    --accent-hover: #1a7be6;
+    --accent-text: #9ccbff;
+    --focus: #9ccbff;
+    --hero: linear-gradient(#0f5ab0, #0f5ab0);
+    --hero-drained: linear-gradient(#3e4149, #3e4149);
+    --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.4);
   }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root { --material: var(--surface); --blur: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-fast: 0ms;
     --duration: 0ms;
+    --duration-slow: 0ms;
   }
 }
 
@@ -250,13 +277,26 @@
     --line: CanvasText;
     --line-strong: CanvasText;
     --track: GrayText;
-    --ink: CanvasText;
+    --ink: Highlight;
     --hero: Canvas;
     --hero-drained: Canvas;
     --on-hero: CanvasText;
-    --on-hero-track: Canvas;
+    --on-hero-2: CanvasText;
+    --on-hero-track: GrayText;
     --on-hero-fill: Canvas;
     --on-hero-fill-hover: Canvas;
     --on-hero-foot: Canvas;
   }
+}
+
+/* A soft band sliding along a bar: a limit whose reset has just passed, a reading under way. */
+@keyframes ad-band {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+
+/* A row brought into view from the overview: one wash of the accent, then nothing. */
+@keyframes ad-spotlight {
+  0% { background-color: color-mix(in srgb, var(--ink) 20%, transparent); }
+  100% { background-color: transparent; }
 }
