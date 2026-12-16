@@ -105,13 +105,14 @@ refused.
 
 ## What it costs
 
-Nothing, on the free plan, as long as only your Macs use it. Two Macs make about 4,000 to 12,000 requests a day; the
-plan allows 100,000 for all your Workers together. A Mac spends most of its time waiting for news, and the relay is
-built so that Cloudflare counts next to nothing for that. It also limits itself: a note is at most 256 KB, a link has
-at most 9 Macs and 2 open invites, a Mac gets at most 240 requests a minute, and a note nobody replaced for 30 days is
-deleted. Those limits keep one Mac from crowding a link; they don't keep a day's requests within the free plan, and
-the requests it refuses count too ([Which account](#which-account)). Past one of Cloudflare's daily limits it refuses
-requests until midnight UTC; the Macs then say that they can't reach it and catch up afterwards.
+Nothing, on the free plan, as long as only your Macs use it. Two Macs make about 4,000 to 12,000 requests a day, and up
+to 20,000 when neither ever sleeps; the plan allows 100,000 for all your Workers together. A Mac spends most of its
+time waiting for news, and the relay is built so that Cloudflare counts next to nothing for that. It also limits
+itself: a note is at most 256 KB, a link has at most 9 Macs and 2 open invites, a Mac gets at most 240 requests a
+minute, and a note nobody replaced for 30 days is deleted. Those limits keep one Mac from crowding a link; they don't
+keep a day's requests within the free plan, and the requests it refuses count too ([Which account](#which-account)).
+Past one of Cloudflare's daily limits it refuses requests until midnight UTC; the Macs then say that they can't reach
+it and catch up afterwards.
 
 ## For developers
 

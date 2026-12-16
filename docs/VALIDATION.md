@@ -125,23 +125,22 @@ you can afford to sign in to again.
 
 ## Live checks with two Macs
 
-Nobody has run these yet: each is **not run** until somebody has. They need two Macs, real accounts and, for the
-relay, a real Cloudflare account, so the owner runs them, or a maintainer with the owner's yes, before linked Macs are
-used for real. Each one that touches a sign-in is done on the least valuable account, and each live step is asked
-first.
+Each is **not run** until somebody has run it, and says since when and what was seen. They need two Macs, real accounts
+and, for the relay, a real Cloudflare account, so the owner runs them, or a maintainer with the owner's yes. Each one that
+touches a sign-in is done on the least valuable account, and each live step is asked first.
 
 | Sign-ins on a second Mac | Result |
 | --- | --- |
-| A Claude Code sign-in borrowed by the other Mac works there, also at its first renewal there. | not run |
+| A Claude Code sign-in borrowed by the other Mac works there, also at its first renewal there. | Dec 15, 2026: yes, with two accounts. The Mac that gets a sign-in renews it as it arrives, so the first renewal is part of the borrow, which took 2 to 3 seconds; a message sent there with each was answered. One of them went back within a second, and the other Mac went on with it. |
 | The same for Codex: one message on the other Mac after the first borrow, and its first renewal there. | not run |
 | An old session does no harm to a sign-in that moved on: a session on the Main Mac that used the account before runs into its renewal with the used-up login, and the account is then used on the Linked Mac again. Does Claude only refuse the old login, or end the whole sign-in? Afterwards Claude Code on the Main Mac is still signed in to the account it uses. Done with one account before any other is lent. It weighs more now: two ends of a link may try a used-up login once (a Claude Code sign-in that Remove This Mac brings back, and one kept for a move that was forgotten and offered again in a later link), and both are harmless only if trying it can't end the newer sign-in. | not run |
-| A session across a switch and across a move keeps answering with the access token it has, and goes on with the login it finds when that ends. | not run |
+| A session across a switch and across a move keeps answering with the access token it has, and goes on with the login it finds when that ends. | Dec 15, 2026, the first half: a session on the Linked Mac that was open while its own sign-in was put away, across two switches to borrowed accounts, went on answering. The end of its access token: not run. |
 | A sign-in that waits a week unused, to be sent or put away, still works. | not run |
 | What Claude and OpenAI do when a sign-in appears from a second Mac. | not run |
 | A running Claude Code without a login picks up one that is written, and how fast. This decides **Take an account when Claude Code starts here**. | not run |
 | Taking the login out of Claude Code: its keychain item keeps its other keys, the next `claude` asks to sign in, `/login` works, MCP servers stay signed in, and no old login comes back, also with a session that was open and quiet meanwhile. | not run |
 | The session check sees every Claude Code on both Macs: in a terminal, through the Agent SDK, in the VS Code extension. Claude Desktop's own Code tabs never count. | not run |
-| The Mac in use is read without a permission prompt on both Macs, `pmset` tells the laptop from the desktop, both link keychain items are made and read without a prompt, also after a restart with the keychain locked, and `gethostuuid` gives the same value before and after a restart and an update of macOS, and another value on the other Mac. | not run |
+| The Mac in use is read without a permission prompt on both Macs, `pmset` tells the laptop from the desktop, both link keychain items are made and read without a prompt, also after a restart with the keychain locked, and `gethostuuid` gives the same value before and after a restart and an update of macOS, and another value on the other Mac. | Dec 15, 2026: no prompt on either Mac; the laptop, the desktop and the one in use were each told rightly. After a restart, and after an update of macOS: not run. |
 | What a real Codex leaves in `auth.json` when its renewal is refused, and what AccountDeck shows then. | not run |
 | What `codex logout` does to the account's sign-ins on other Macs. | not run |
 | What Claude Code's `/logout` does at Claude: whether it ends only the copy on that Mac or the sign-in itself, also on another Mac with the same sign-in, as on a Mac set up from another one (the guide's [Known limits](GUIDE.md#known-limits) mention it there and promise nothing). | not run |
@@ -150,18 +149,18 @@ first.
 
 | The relay, on a real Cloudflare account | Result |
 | --- | --- |
-| Deployed as [relay/README.md](../relay/README.md) says: before its step 1 `wrangler` refuses to run, after it the address is `https://accountdeck-relay-<16 hex>.<subdomain>.workers.dev`. | not run |
-| `tests/test_link_relay.py` against the deployed Worker, its item 21 included: Cloudflare sends the early 401 at once although the announced body never comes. | not run |
-| A made-up token of the right shape, for a made-up link, leaves no stored object and no storage. | not run |
+| Deployed as [relay/README.md](../relay/README.md) says: before its step 1 `wrangler` refuses to run, after it the address is `https://accountdeck-relay-<16 hex>.<subdomain>.workers.dev`. | Dec 15, 2026: as it says. |
+| `tests/test_link_relay.py` against the deployed Worker, its item 21 included: Cloudflare sends the early 401 at once although the announced body never comes. | Dec 15, 2026: passed, but for item 21 as it was then. Cloudflare holds its answer until the whole announced note has come, and closes the connection after 15 seconds without it. Harmless, as the app always sends a note whole; the test sends it there now, and passes. |
+| A made-up token of the right shape, for a made-up link, leaves no stored object and no storage. | Dec 15, 2026: ten such requests, each answered 401; nothing more was stored. What stays for good is the name of each deleted link, so that nobody can make it again. |
 | The free plan's daily limits that day, that they are the whole account's, and what Cloudflare answers past one (status, Retry-After). | not run |
 | The Worker's name shows nowhere public, such as certificate transparency logs. | not run |
-| `Uint8Array.fromBase64` and `crypto.subtle.timingSafeEqual` work at the compatibility date in `wrangler.toml`. | not run |
+| `Uint8Array.fromBase64` and `crypto.subtle.timingSafeEqual` work at the compatibility date in `wrangler.toml`. | Dec 15, 2026: both work; every request's token goes through them. |
 | The limit of 240 requests a minute for one Mac holds after the Durable Object was evicted or woke from hibernation, under load from one Mac. | not run |
 | A fetch with a full inbox, 34 notes of 256 KiB, fits in one WebSocket message. | not run |
 | What Cloudflare keeps about the requests with `observability` off: request logs, analytics, Logpush, with IP addresses and paths, which carry the link's id and the Macs' ids. [SECURITY.md](../SECURITY.md) then says it. | not run |
 | A Linked Mac removed while it was off for more than 30 days: what the relay answers it then (401 or 410), and that its notice says "The relay doesn't know this link any more" with the advice to unlink it. | not run |
 | What `npx wrangler@4.173.1 delete` leaves of the relay: whether the links and notes its Durable Objects stored are deleted with the Worker. **Remove it** in [relay/README.md](../relay/README.md) then says it. | not run |
-| Cloudflare accepts the `exports` entry of `wrangler.toml` and lets AccountDeck's `User-Agent` through; CPU time stays under 10 ms; p50 and p95 of a round trip from both Macs; a waiting request survives hours on the owner's network; after an hour with both Macs waiting the namespace's duration (`durableObjectsPeriodicGroups.activeTime`) is close to none; a request with a token of the wrong shape reaches no Durable Object. | not run |
+| Cloudflare accepts the `exports` entry of `wrangler.toml` and lets AccountDeck's `User-Agent` through; CPU time stays under 10 ms; p50 and p95 of a round trip from both Macs; a waiting request survives hours on the owner's network; after an hour with both Macs waiting the namespace's duration (`durableObjectsPeriodicGroups.activeTime`) is close to none; a request with a token of the wrong shape reaches no Durable Object. | Dec 15, 2026: the entry and the `User-Agent` are accepted. CPU time: p50 1.1 ms, p99 3.6 ms. Round trips: p50 18 ms and p95 39 ms from one Mac, 29 ms and 94 ms from the other. Active time in the first hour, with both Macs waiting all along: 1 to 2 seconds in 15 minutes. Cloudflare counts each wait that a Mac ended itself as an error (`responseStreamDisconnected`), which it isn't. Hours on end, and a token of the wrong shape: not run. |
 
 | On a real screen | Result |
 | --- | --- |
@@ -170,13 +169,13 @@ first.
 
 | Linking two Macs, start to end | Result |
 | --- | --- |
-| Before the first install over a Mac with 2.3: what it has stored for quiet hours (the key `quiet_hours` in its database's `settings` table). A stored `null` is quiet hours turned off, which 2.3 turned back on at each start and 2.4 keeps off: ask the owner whether that is still wanted. | not run |
-| Both Macs on this version, each updated by itself, after `tools/upgrade_test.sh` passed. | not run |
-| The relay on a Cloudflare account that runs nothing else that matters, or on a paid plan; linking set up on the Main Mac; **Ask me here before this Mac uses an account that another Mac added** decided there. | not run |
-| The invite joined on the other Mac (in the window, or `run.py --link-join` over SSH), the code typed on the Main Mac. | not run |
-| The review read and confirmed on the other Mac; no terminal session is interrupted on either Mac. | not run |
-| The first two checks of the first table, then the old session's, with the same Claude Code account, before any other one is lent. | not run |
-| An account goes back by itself after 30 minutes; the Main Mac's terminals switched from the Linked Mac; a limit-reset plan opened and cancelled there; a sign-in added on the Linked Mac waits on the Main Mac, named by its e-mail, until it is accepted, and its alert comes on the Main Mac, also while the Linked Mac is in use. | not run |
-| After a day: the health report's link checks are clean on both Macs, the relay stays under 12,000 requests a day, and its duration is close to none. | not run |
+| Before the first install over a Mac with 2.3: what it has stored for quiet hours (the key `quiet_hours` in its database's `settings` table). A stored `null` is quiet hours turned off, which 2.3 turned back on at each start and 2.4 keeps off: ask the owner whether that is still wanted. | Dec 15, 2026: nothing on either Mac, before or after, so the usual hours apply. |
+| Both Macs on this version, each updated by itself, after `tools/upgrade_test.sh` passed. | Dec 15, 2026: yes, 2.3.0 to 2.4.0 on both; every account, setting and open session as before. |
+| The relay on a Cloudflare account that runs nothing else that matters, or on a paid plan; linking set up on the Main Mac; **Ask me here before this Mac uses an account that another Mac added** decided there. | Dec 15, 2026: set up on an account whose other Workers need a small part of the day's requests; the owner decided to have the setting off. |
+| The invite joined on the other Mac (in the window, or `run.py --link-join` over SSH), the code typed on the Main Mac. | Dec 15, 2026: yes, with `--link-join` and `--link-confirm`. |
+| The review read and confirmed on the other Mac; no terminal session is interrupted on either Mac. | Dec 15, 2026: yes, with `--link-merge`. The sign-ins that no longer worked were dropped, those no session used were put away within a minute, and the one in use two minutes after a switch had replaced it. Codex's wait while Codex is open. No session was interrupted. |
+| The first two checks of the first table, then the old session's, with the same Claude Code account, before any other one is lent. | Dec 15, 2026: the first one. Codex's and the old session's: not run. |
+| An account goes back by itself after 30 minutes; the Main Mac's terminals switched from the Linked Mac; a limit-reset plan opened and cancelled there; a sign-in added on the Linked Mac waits on the Main Mac, named by its e-mail, until it is accepted, and its alert comes on the Main Mac, also while the Linked Mac is in use. | Dec 15, 2026: the plan of a switch and of a limit reset on the Main Mac opened on the Linked Mac, each in a quarter of a second, and neither was confirmed; a reading asked for there came within half a minute. The rest: not run. |
+| After a day: the health report's link checks are clean on both Macs, the relay stays under 20,000 requests a day, and its duration is close to none. | not run |
 | The way back: **Unlink…** on the Linked Mac (what no session uses goes back, as its sheet says), then **Stop Linking…** on the Main Mac; or `install.sh`'s rollback on either Mac. | not run |
 | Over a shared folder, the end of a link: what Stop Linking leaves in the folder (the folder `AccountDeck2 Link …` and its files). | not run |

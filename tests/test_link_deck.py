@@ -1882,8 +1882,8 @@ class SleepTests(RigTestCase):
 
     def test_what_is_recent_and_the_current_deck_go_by_the_clock_that_goes_on_in_sleep(self):
         """A ctl is recent when it echoes one sent within RECENT by that clock, so a sleep of the Linked Mac or of the
-        Main Mac ends it; a Linked Mac that asks in vain whether its deck is the current one watches, and the next
-        round trip makes it so."""
+        Main Mac ends it; a Linked Mac that asks in vain whether its deck is the current one says so, not that its Main
+        Mac can't be reached, and the next round trip makes it so."""
         rig, main, laptop = self.linked()
         with self.nobody_looks():
             self.exchange(laptop, main)
@@ -1892,9 +1892,11 @@ class SleepTests(RigTestCase):
             self.asleep(rig, laptop, protocol.RECENT + 1)
             link = laptop.link
             self.assertEqual((link.recent(main.id), link.deck_is_current()), (False, False))
-            self.assertTrue(link._watching(link._uptime()))      # it asked in vain: its next ctl says it watches
+            self.assertTrue(link._ctl(link.store.peer(main.id))["presence"]["watching"])
+            self.assertEqual(link._connection("linked", laptop.engine.clock())[0], "ok")
             self.exchange(laptop, main)
             self.assertEqual((link.recent(main.id), link.deck_is_current()), (True, True))
+            self.assertFalse(link._ctl(link.store.peer(main.id))["presence"]["watching"])
             self.asleep(rig, main, protocol.RECENT + 1)
             self.assertFalse(main.link.recent(laptop.id))
             self.exchange(main, laptop)

@@ -1214,7 +1214,8 @@ def seat_of(world, me, account):
 
 def _stop(world, app):
     """Why the MacBook Pro gets nothing of this app now, whatever the account: a key of words.lend_block, or None."""
-    return ("review" if world["merge"] else "update" if world["connection"] == "update_needed" else
+    return ("review" if world["merge"] and world["merge_state"] == "ready" else
+            "update" if world["connection"] == "update_needed" else
             "unreachable" if not reachable(world) else "unusable" if app in world["macs"][PRO]["unusable"] else None)
 
 

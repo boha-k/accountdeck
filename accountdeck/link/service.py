@@ -205,6 +205,7 @@ class LinkService:
         self._deck_kept = None
         self.unlinked = False               # from U5 on every ctl says so (§6.8)
         self.watching_until = self.watch_since = 0.0        # a Linked Mac watches until then, since then (§5.4)
+        self.asked_at = None                    # ... and asked then whether its deck is the current one (§6.11)
         self.needs = 0                      # this Mac's own count of what needs the owner, as its last state had it
         self.dropped = []                   # why notes were dropped, the newest DROPPED_KEPT
         self.budget_day, self.budget_used, self.slowed_until = None, 0, None      # §4.13
@@ -1000,10 +1001,10 @@ class LinkService:
             else:
                 said = next((one for one in self.said.get(holder, ()) if (one["provider"], one["identity"]) == who),
                             None)
+                kept = deck_module.keeps(self, holder, *who)
                 seat = {"holder": peer["name"], "in_use": said is not None and (said.get("idle_s") or 0) < 1,
-                        "kept": bool(known["keep"]), "recalled": known["recall"] is not None,
-                        "returns_at": deck_module.returns_at(self, row["provider"], row["identity"], holder, me,
-                                                             bool(known["keep"]), known["recall"])}
+                        "kept": kept, "recalled": known["recall"] is not None,
+                        "returns_at": deck_module.returns_at(self, *who, holder, me, kept, known["recall"])}
         fields = deck_module.account_fields(seat, view=name, me=name, main=name, now=now, minutes=minutes)
         if fields["place"] == "nowhere":            # one a removed Mac had says so, and what to do (§6.9, §0A A20)
             ref = protocol.account_ref(*who)
@@ -1140,6 +1141,10 @@ class LinkService:
                 row["account"] = None
         state["link"] = link
         self.decorate(state["accounts"], now, main=True)
+        # What the Main Mac says nobody has, as its sign-in ended, no Mac holds in its view, also while one here is on it.
+        nowhere = {account["id"] for account in state["accounts"] if account["place"] == "nowhere"}
+        for mac in link["macs"]:
+            mac["holds"] = [held for held in mac["holds"] if held["account"] not in nowhere]
         using = {held["account"]: mac["name"] for mac in link["macs"] for held in mac["holds"] if held["in_use"]}
         for account in state["accounts"]:
             if account["id"] in using and account["place"] in ("here", "other"):
@@ -1152,13 +1157,9 @@ class LinkService:
         return state
 
     def _main_ids(self):
-        """{this Mac's row id: the Main Mac's id} of the accounts it has from there."""
-        found = {}
-        for link in self.store.accounts():
-            row = self.engine.store.find(link["provider"], link["identity"])
-            if row is not None and link["main_id"]:
-                found[row["id"]] = link["main_id"]
-        return found
+        """{an id in this Linked Mac's own state: the Main Mac's} of the accounts of its deck (deck.state_ids), also of one
+        this Mac still has a sign-in of its own for (§7.4)."""
+        return {mine: key for key, mine in deck_module.state_ids(self.engine, self.deck).items()}
 
     def login_ends(self, row):
         """When the sign-in of an account that is frozen here ends, as the Mac that has it says; None when no Mac says so."""
@@ -1747,7 +1748,7 @@ class LinkService:
         provider = body.get("provider")
         if provider not in protocol.LINK_PROVIDERS:
             raise DeckError("Choose Claude Code or Codex.", "invalid")
-        theirs = {mine: key for key, mine in deck_module.state_ids(self.engine, self.deck).items()}
+        theirs = self._main_ids()
         request = {"provider": provider, **({"again": True} if body.get("again") is True else {})}
         if request.get("again"):            # Try Again: this Mac's own mark about the Main Mac goes first (§7.2)
             self.moves.try_again(self.store.meta("main"), provider)
@@ -2261,14 +2262,27 @@ class LinkService:
 
     def deck_is_current(self):
         """A Linked Mac: whether its deck is the newest the Main Mac sent, as a recent ctl of it says (§6.11). One that
-        asks this in vain counts as watching (§5.4), so the Main Mac answers its next ctl at once."""
+        asks this in vain asks the Main Mac: its next ctl goes at once and says that it watches (§5.4), which is
+        answered, and it waits on its carrier until it knows (`_asking`), no longer. Something here asks at every pass:
+        so at rest it is one round trip a minute, each time the last answer is no longer recent. While none comes it
+        asks again every PRESENCE_EVERY."""
         if self.role != "linked":
             return self.role == "main"
-        current = self.deck is not None and self.deck_number == self.deck_seq and self.recent(self.store.meta("main"))
-        if not current:
-            self.watching_until = max(self.watching_until, self._uptime() + protocol.WATCH_HOLD)
+        if self._deck_current():
+            return True
+        now = self._uptime()
+        if self.asked_at is None or now - self.asked_at >= protocol.PRESENCE_EVERY:
+            self.asked_at = now
             self.send_soon()
-        return current
+        return False
+
+    def _deck_current(self):
+        return self.deck is not None and self.deck_number == self.deck_seq and self.recent(self.store.meta("main"))
+
+    def _asking(self):
+        """A Linked Mac that asked whether its deck is the current one, and doesn't know yet."""
+        return self.role == "linked" and self.asked_at is not None and (
+            self._uptime() - self.asked_at < protocol.WATCH_HOLD) and not self._deck_current()
 
     def refused(self, ref):
         """The Main Mac: whether the Mac that has the account `ref` says the provider refused a look at its sign-in in
@@ -2570,7 +2584,8 @@ class LinkService:
         if self.role == "standalone":
             return True
         idle_s = idle.seconds_since_input()
-        return (self._watching() or bool(self.store.moves(open_only=True)) or self.store.meta("main") not in self.greeted
+        return (self._watching() or self._asking() or bool(self.store.moves(open_only=True))
+                or self.store.meta("main") not in self.greeted
                 or bool(self._open_requests()) or (idle_s is not None and idle_s <= protocol.ACTIVE_HOLD))
 
     def _pause(self, seconds, *, hard=False):
@@ -2760,7 +2775,7 @@ class LinkService:
         payload = {
             "pv_range": [protocol.PV_MIN, protocol.PV_MAX], "hello": self.hello, "hello_echo": self.hellos.get(mac),
             "floor": store.epoch_floor(), "echo": {slot: peer["seq_in"].get(slot, 0) for slot in ("ctl", "deck")},
-            "otk": moves.receive_key(), "presence": {"watching": self._watching(), "idle_s": _idle_s()},
+            "otk": moves.receive_key(), "presence": {"watching": self._watching() or self._asking(), "idle_s": _idle_s()},
             "kind": idle.mac_kind(), "moves": moves.offered(mac), "answers": moves.answers(mac), "holdings": []}
         if self.role == "main":
             before = self.decks.get(mac)
