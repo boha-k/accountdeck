@@ -585,8 +585,9 @@ wait_gone() {   # wait_gone SECONDS: true once nothing of this install runs any 
     done
 }
 
-end_service() {   # what still runs from this install's folder, by its command line: TERM (a clean Quit), then KILL
-    pkill -TERM -U "$(id -u)" -f -- "$SERVICE_MATCH" >/dev/null 2>&1 || true
+end_service() {   # what still runs from this install's folder, by its command line: INT (a clean Quit; after a TERM it
+                  # would start again), then KILL
+    pkill -INT -U "$(id -u)" -f -- "$SERVICE_MATCH" >/dev/null 2>&1 || true
     if wait_gone "$STOP_WAIT"; then return 0; fi
     pkill -KILL -U "$(id -u)" -f -- "$SERVICE_MATCH" >/dev/null 2>&1 || true
     wait_gone 5

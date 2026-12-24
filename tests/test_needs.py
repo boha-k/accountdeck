@@ -816,6 +816,16 @@ class NeedsTests(unittest.TestCase):
         self.assertEqual((kinds(theirs), kinds(self.join(theirs)), kinds(self.join(theirs, **offline))),
                          (["stale"], ["stale"], ["link_down"]))
 
+    def test_a_silent_main_mac_gives_no_advice_to_switch(self):
+        """Its advice is from its last deck: the account may have run out or lost its login since, and nothing can be
+        switched there now. It once named an account whose sign-in had ended meanwhile."""
+        now = {"key": "alert:7", "level": "info", "provider": "claude_cli", "account": "beta", "args": {}, "actions": []}
+        theirs = {"count": 0, "items": [{**now, "kind": "use_it"}, {**now, "kind": "suggest_switch", "key": "alert:8"}]}
+        kinds = lambda block: [item["kind"] for item in block["items"]]                       # noqa: E731
+        offline = {"connection": {"state": "offline", "heard_at": NOW - HOUR}, "remote_actions": False}
+        self.assertEqual((kinds(self.join(theirs)), kinds(self.join(theirs, **offline))),
+                         (["use_it", "suggest_switch"], ["link_down"]))
+
     def test_the_main_macs_list_while_the_link_has_trouble(self):
         theirs = self.main_macs_list()
         # No fresh word from it: none of its buttons is the way on, and whether its jobs still run, nobody knows.

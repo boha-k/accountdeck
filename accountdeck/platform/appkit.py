@@ -235,6 +235,7 @@ class MacApp:
         self.lock = threading.Lock()
         self.work = deque()
         self.stopped = self.running = False
+        self.killed = False          # run.py's: a SIGTERM ended the run loop, not a Quit
         self.tickers = []            # objects whose _tick() runs on every main-thread tick
         self.handlers = {}           # menu item tag -> callable (main thread)
         self.tags = itertools.count(1)

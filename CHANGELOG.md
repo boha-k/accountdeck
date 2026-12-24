@@ -85,9 +85,13 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
   started for a lost one: "All N saved accounts are still here (1 more, whose sign-in is on another Mac, is no
   longer listed here)".
 - `uninstall.sh` says which of the link's keychain items it leaves, and tells a Linked Mac to unlink first.
+- `launchd.log`, what macOS and the process print, is cut to its newest 256 KB at a start once it is over 4 MB.
 
 ### Fixed
 
+- **AccountDeck starts again after another program stops it.** A stop signal (SIGTERM), such as a script's `pkill`
+  that matches too much, counted as a Quit: AccountDeck stayed off until you opened it or logged in again. Now only a
+  Quit keeps it off.
 - Quiet hours that you turned off stay off after AccountDeck restarts. Before, they came back on at the next start,
   also in 2.2.0 and 2.3.0.
 

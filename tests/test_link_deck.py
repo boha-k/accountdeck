@@ -1121,6 +1121,25 @@ class TellingTests(RigTestCase):
         self.assertEqual(gap["title"], "Update AccountDeck on Main")
         self.assertIn(__version__, gap["message"])
 
+    def test_a_silent_desktop_is_told_after_an_hour_of_listening(self):
+        """§8.3: a Main Mac that is a desktop is missed after ALERT_DESKTOP_UNHEARD, once, but only by a Mac that listened
+        long enough to hear it (`there`): not by one that just woke, nor when the Main Mac is a laptop or unknown."""
+        for kind, told in (("laptop", 0), (None, 0), ("desktop", 1)):
+            with self.subTest(kind=kind):
+                rig, main, laptop, _work = self.linked()
+                laptop.link.store.note_peer(main.id, kind=kind)
+                rig.pass_time(protocol.ALERT_DESKTOP_UNHEARD + 1)
+                laptop.link._listen_anew()                              # it woke just now
+                laptop.link._tell_silence(laptop.engine.clock())
+                self.assertEqual(self.windows(laptop, "link_down"), [])
+                rig.pass_time(protocol.OFFLINE_AFTER + 1)
+                for _ in range(2):
+                    laptop.link._tell_silence(laptop.engine.clock())
+                down = self.windows(laptop, "link_down")
+                self.assertEqual(len(down), told)
+                if told:
+                    self.assertIn("Last heard 1 hour ago. Look whether it is on", down[0]["message"])
+
     def test_sign_ins_that_did_not_work_are_said_on_both_macs(self):
         """§7.2: the Main Mac's mark on a Linked Mac is its notice `unusable` there, and the deck it sends that Mac says
         it: no pick, each account's lend_block, and the same notice. Try Again on the Main Mac takes it away. On the
@@ -1689,6 +1708,38 @@ class NoteTests(RigTestCase):
         self.assertEqual((lent, higher, claimed), ((True, False, "needs_signin", True, 4321.0, True), (False, False, True),
                                                    [(False, False, "ok", False, 4321.0, False)] * 2))
         self.assertEqual([mac for mac, _key in main.link.readings], [air.id])
+
+    def test_a_lent_account_is_as_old_as_the_reading_of_the_mac_that_has_it(self):
+        """The Main Mac can't read an account it lent. On its own page and in the deck the account has the numbers of the
+        Mac that has it, as old as that Mac's reading: not the age of the Main Mac's own last one, by which it was stale
+        for good after a quarter of an hour, its limits looked refilled, and no Mac told that it ran low. A look that
+        failed there is newer than the numbers it left. Numbers older than the Main Mac's own change nothing."""
+        rig, main, laptop, _air, codex, _says = self.lent_to_the_laptop()
+        key, before = main.account(CODEX)["id"], main.engine.clock()
+        week = {"id": "seven_day", "kind": "weekly", "label": "Weekly", "used": 40.0, "known": True, "minutes": 10080,
+                "reset": before + 9 * 86400, "started": True}
+        main.engine.store.observe(key, {"checked": before, "windows": [week]}, at=before)
+        rig.pass_time(8 * 86400)
+        now = main.engine.clock()
+        usage = {"checked": now - 60, "windows": [{**week, "used": 90.0}]}
+        reading = {"main_id": key, "at": now - 60, "usage": usage, "error": None, "credential": None}
+
+        def shown(**parts):
+            main.link.readings[laptop.id, key] = {**reading, **parts}
+            main.engine.bump()
+            here = next(one for one in main.engine.snapshot()["accounts"] if one["id"] == key)
+            self.assertEqual(contract.validate_state(main.engine.snapshot()), [])
+            there = next(one for one in deck.build_deck(main.engine, main.engine.raw, laptop.id)["accounts"]
+                         if one["id"] == key)
+            self.assertEqual((there["last_good_at"], there["checked"]), (here["last_good_at"], here["checked"]))
+            return here["last_good_at"], here["checked"], here["age_tier"] == "stale", (here["error"] or {}).get("code")
+        own = main.account(CODEX)["last_good_at"]
+        self.assertEqual(shown(), (now - 60, now - 60, False, None))
+        failed = {"code": "network", "message": "No answer.", "since": now - 10}
+        self.assertEqual(shown(at=now - 5, error=failed), (now - 60, now - 5, False, "network"))
+        self.assertEqual(shown(usage={**usage, "checked": now + 900}), (now, now - 60, False, None))
+        self.assertEqual(shown(usage=None), (own, now - 60, True, None))
+        self.assertEqual(shown(usage={**usage, "checked": own - 60}), (own, now - 60, True, None))
 
     def test_remove_this_mac_forgets_what_that_mac_said_and_read_and_no_longer_answers_its_hello(self):
         """§0A A34 point 7, the service's half: Remove This Mac drops what the removed Mac said it holds (`said`), its

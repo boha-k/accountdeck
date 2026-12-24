@@ -30,6 +30,7 @@ procs (the only module that starts processes).
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,7 @@ TIMEOUT = 20.0                          # seconds for one launchctl call
 THROTTLE = 30                           # launchd waits this long before restarting after a crash
 RC_BLOCKED = 5                          # "Bootstrap failed: 5: Input/output error": switched off in Login Items
 LOG_NAME = "launchd.log"
+LOG_MAX, LOG_KEEP = 4 * 1024 * 1024, 256 * 1024     # bytes: at a start, a longer launchd.log keeps only its end
 _DISABLED = re.compile(r'"' + re.escape(LABEL) + r'"\s*=>\s*(\w+)')
 _PID = re.compile(r"^\s*pid\s*=\s*(\d+)\s*$", re.MULTILINE)
 
@@ -152,7 +154,7 @@ def agent_plist(layout: Layout) -> dict:
         "ProgramArguments": [str(layout.launcher), *ARGS],
         "AssociatedBundleIdentifiers": [BUNDLE_ID],
         "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False},      # restart after a crash, not after Quit (exit 0)
+        "KeepAlive": {"SuccessfulExit": False},      # restart after a crash or a kill, not after Quit (exit 0)
         "ThrottleInterval": THROTTLE,
         "ProcessType": "Interactive",
         "LimitLoadToSessionType": "Aqua",            # graphical logins only, never an SSH session
@@ -213,6 +215,36 @@ def repair(*, layout: Layout | None = None, launchctl=None) -> bool:
         return False
     set_enabled(True, layout=layout, launchctl=launchctl)
     return True
+
+
+def hand_over(*, launchctl=None) -> bool:
+    """Has launchd start its own copy, for one that ends and that launchd did not start (opened from Finder or
+    Spotlight). True when launchd took it: the agent is loaded and nothing of it runs."""
+    try:
+        launchctl = launchctl or Launchctl()
+        loaded, pid = _job(launchctl)
+        return loaded and pid is None and launchctl.run("kickstart", f"{launchctl.domain()}/{LABEL}")[0] == 0
+    except (DeckError, OSError) as exc:
+        _log("autostart.hand_over_failed", error_type=type(exc).__name__)
+        return False
+
+
+def trim_log(fd, *, path=None) -> None:
+    """Cuts launchd.log to its end once it is over LOG_MAX: launchd appends to it whatever the process and its children
+    print, and never cuts it. `fd` is this process's own output, which has to be that very file, open for appending."""
+    try:
+        path, info = path or Layout.installed().logs / LOG_NAME, os.fstat(fd)
+        if info.st_size <= LOG_MAX or not fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND:
+            return
+        with open(path, "rb") as log:
+            if not os.path.samestat(os.fstat(log.fileno()), info):
+                return
+            log.seek(-LOG_KEEP, os.SEEK_END)
+            end = log.read()
+        os.ftruncate(fd, 0)
+        os.write(fd, end[end.find(b"\n") + 1:])
+    except (DeckError, OSError) as exc:
+        _log("autostart.trim_failed", error_type=type(exc).__name__)
 
 
 # ---- internals ----

@@ -399,7 +399,8 @@ def _told(window, now, **args):
 def offline(main, me, heard):
     """link_offline. `heard`: how long ago the Main Mac was heard, None for never."""
     last = "" if heard is None else f"You’re looking at what it sent {ago(heard)}. "
-    return unreachable(main).removesuffix("."), f"{last}Its buttons are off until it’s back. {me} keeps working."
+    return unreachable(main).removesuffix("."), (f"{last}Check that it’s on and AccountDeck runs there. Its buttons are off "
+                                                 f"until it’s back. {me} keeps working.")
 
 
 def update_gap(mac, old, other, new):

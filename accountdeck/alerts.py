@@ -851,7 +851,8 @@ def _swap_blocked(label, main, leave, reachable, why, pays=False, **_):
 
 
 def _link_down(me, names, age, **_):
-    return f"Last heard {_span(age)} ago. {_names(names)} {'keeps' if len(names) == 1 else 'keep'} working on {me}."
+    return (f"Last heard {_span(age)} ago. Look whether it is on and AccountDeck runs there. "
+            f"{_names(names)} {'keeps' if len(names) == 1 else 'keep'} working on {me}.")
 
 
 def _ghost(app, mac, label, holder, uses, **_):

@@ -123,6 +123,7 @@ IDLE_STEP_MAX = 10.0             # a tick adds at most this to a borrowed accoun
 IDLE_SAVE_EVERY = 60.0           # ... which is saved at most this often
 LEND_LOGIN_MARGIN = 12 * 3600.0  # the Main Mac lends no account whose sign-in ends sooner (§7.2)
 ALERT_MAIN_UNHEARD = 86400.0     # a Linked Mac raises a `link` alert when the Main Mac is unheard this long...
+ALERT_DESKTOP_UNHEARD = 3600.0   # ... or this long when it is a desktop, which nobody closes and carries off, ...
 ALERT_HOLDER_UNHEARD = 3 * 86400.0   # ... the Main Mac when a Linked Mac holding an account is (§8.3)
 POLL_MS_LINKED, POLL_MS, POLL_MS_HIDDEN = 2_000, 10_000, 60_000    # the page's /api/state cadence (state.link.poll_ms)
 

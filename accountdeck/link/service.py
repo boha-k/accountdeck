@@ -944,8 +944,16 @@ class LinkService:
 
     def with_deck(self, raw, now):
         """This Mac's raw state, before enrich_state, with the accounts of the Main Mac's deck beside its own
-        (deck.merge_deck). On the Main Mac, and on one that isn't linked: `raw`."""
-        if self._shown() != "linked" or not isinstance(self.deck, dict):
+        (deck.merge_deck). On the Main Mac, with what the Linked Macs read of the accounts they have: it shows them, and
+        its alerts speak for them (alerts.link_parts). On one that isn't linked: `raw`."""
+        role = self._shown()
+        if role == "main":
+            for account in raw["accounts"]:
+                shown = self.shown_reading(account["id"]) if account["provider"] in protocol.LINK_PROVIDERS else None
+                if shown is not None:
+                    deck_module.read_there(account, shown, now)
+            return raw
+        if role != "linked" or not isinstance(self.deck, dict):
             return raw
         return deck_module.merge_deck(raw, self.deck, self, now=now)
 
@@ -2417,7 +2425,9 @@ class LinkService:
 
     def _tell_silence(self, now):
         """The alerts about a Mac that went quiet or can't speak with this one (§8.3), each once until it changes: on a
-        Linked Mac that holds an account of the deck `link_down` after ALERT_MAIN_UNHEARD; on the Main Mac `mac_quiet`
+        Linked Mac that holds an account of the deck `link_down` after ALERT_MAIN_UNHEARD, or after ALERT_DESKTOP_UNHEARD
+        when the Main Mac is a desktop and this Mac was awake and on its carrier for the last of it (`there`: after a
+        night with the lid closed the Main Mac first gets its chance to answer); on the Main Mac `mac_quiet`
         for a Linked Mac that holds an account after ALERT_HOLDER_UNHEARD (AlertEngine.tell, as it is about another
         Mac); on both `version_gap` once per pair of versions when no protocol version is common (§4.8)."""
         name, main, holds = self.name(), self.store.meta("main"), {}
@@ -2440,7 +2450,10 @@ class LinkService:
                 continue
             if self.role == "linked":
                 held = [row["label"] for row, _active, _kept in self._held_here().values()]
-                if held and now - heard >= protocol.ALERT_MAIN_UNHEARD:
+                gone = now - heard >= protocol.ALERT_MAIN_UNHEARD or (
+                    info.get("kind") == "desktop" and now - heard >= protocol.ALERT_DESKTOP_UNHEARD
+                    and self.there(main) is False)
+                if held and gone:
                     self.store.note_peer(peer["mac"], quiet_told=heard)
                     self.alert("link_down", main=peer["name"], me=name, names=held, age=now - heard)
                 continue
@@ -2460,9 +2473,10 @@ class LinkService:
         return self.readings.get((link["holder"], main_id))
 
     def shown_reading(self, main_id):
-        """The Main Mac: the newest reading of an account by the Linked Mac its link row names, or None, for the deck to
-        show its usage, error and time, also where that Mac's word doesn't count (`speaker`; §0A A42 point 3). Nothing
-        decides by it: no credential or health is taken from it, and T5 and T7 go by `reading`."""
+        """The Main Mac: the newest reading of an account by the Linked Mac its link row names, or None, for this Mac's
+        page, its alerts and the deck to have its usage, error and time, also where that Mac's word doesn't count
+        (`speaker`; §0A A42 point 3). Nothing decides by it: no credential or health is taken from it, and T5 and T7 go
+        by `reading`."""
         link = self.store.account_by_main_id(main_id)
         return None if link is None or link["holder"] is None else self.readings.get((link["holder"], main_id))
 
