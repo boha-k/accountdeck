@@ -16,14 +16,17 @@ import struct  # noqa: E402
 import subprocess  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 import unittest  # noqa: E402
 import uuid  # noqa: E402
 from pathlib import Path  # noqa: E402
+from unittest import mock  # noqa: E402
 
+import run  # noqa: E402
 from accountdeck import procs  # noqa: E402
 from accountdeck.config import Paths, SafetyViolation  # noqa: E402
-from accountdeck.platform import libproc  # noqa: E402
+from accountdeck.platform import autostart_mac, libproc  # noqa: E402
 
 SECURITY = "/usr/bin/security"
 
@@ -45,6 +48,76 @@ class ModulesImport(unittest.TestCase):
                                 env={**os.environ, "ACCOUNTDECK_SAFE_MODE": "1"}, capture_output=True, text=True,
                                 timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class StopSignals(unittest.TestCase):
+    """A SIGTERM that nobody meant for AccountDeck (a `pkill` that matched too much: on Dec 22, 2026 one kept a Main Mac
+    off for 34 hours) ends it as cleanly as a Quit and starts it again; a Quit, and install.sh's SIGINT, end it."""
+
+    def ended_by(self, number):
+        class App:
+            stopped = killed = False
+
+            def __init__(self):
+                self.gone = threading.Event()
+
+            def stop(self):
+                self.stopped = True
+                self.gone.set()
+
+            def run(self):
+                if number is None:
+                    self.stop()
+                else:
+                    os.kill(os.getpid(), number)
+                self.gone.wait(5)
+        app, server = App(), mock.Mock()
+        server.serve_forever.side_effect = lambda **_: app.gone.wait(5)
+        run.serve_app(server, app)
+        server.shutdown.assert_called_once_with()
+        return app.killed
+
+    def test_only_a_sigterm_starts_it_again(self):
+        self.assertEqual([self.ended_by(number) for number in (signal.SIGTERM, signal.SIGINT, None)], [True, False, False])
+
+    def test_who_starts_it_again(self):
+        """launchd its own copy, by the exit code; launchd too for one opened by hand, when its agent is loaded and idle;
+        else that one replaces itself, without opening the dashboard."""
+        class Launchd:
+            def __init__(self, loaded, pid=None):
+                self.loaded, self.pid, self.asked = loaded, pid, []
+
+            def domain(self):
+                return "gui/501"
+
+            def run(self, *args):
+                self.asked.append(args)
+                return (0 if self.loaded else 113), f"\tpid = {self.pid}\n" if self.pid and args[0] == "print" else ""
+
+        def again(service, launchd):
+            with mock.patch.dict(os.environ, {"XPC_SERVICE_NAME": service}), mock.patch.object(run.os, "execv") as itself, \
+                    mock.patch.object(autostart_mac, "Launchctl", return_value=launchd), \
+                    mock.patch.object(run.sys, "orig_argv", ["python3", "run.py", "--app"]):
+                code = run.start_again()
+            return code, [args[0] for args in launchd.asked], [call.args[1] for call in itself.call_args_list]
+        by_hand, itself = "application.local.accountdeck2.1.2", [["python3", "run.py", "--app", "--no-browser"]]
+        self.assertEqual(again(autostart_mac.LABEL, Launchd(True)), (128 + signal.SIGTERM, [], []))
+        self.assertEqual(again(by_hand, Launchd(True)), (0, ["print", "kickstart"], []))
+        self.assertEqual(again(by_hand, Launchd(True, pid=7)), (None, ["print"], itself))
+        self.assertEqual(again(by_hand, Launchd(False)), (None, ["print"], itself))
+
+    def test_launchd_log_keeps_its_end(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(autostart_mac, LOG_MAX=1000, LOG_KEEP=100):
+            path = Path(folder) / "launchd.log"
+            path.write_bytes(b"".join(b"line %03d\n" % number for number in range(200)))
+            with open(path, "ab") as output:
+                autostart_mac.trim_log(output.fileno(), path=path)
+                output.write(b"after\n")
+            lines = path.read_text().splitlines()
+            self.assertEqual((lines[0], lines[-2:], len(lines)), ("line 189", ["line 199", "after"], 12))
+            with open(path, "ab") as output:
+                autostart_mac.trim_log(output.fileno(), path=path)      # short enough: left as it is
+            self.assertEqual(path.read_text().splitlines(), lines)
 
 
 class LiveProcessIdentity(unittest.TestCase):

@@ -36,7 +36,8 @@ account. The link's tests, at the end of the table, make up most of it:
 | Linked Macs: install and old data | `install.sh`'s count of the saved accounts before and after an update, where a row whose sign-in another Mac has may leave (`test_install_count.py`); the installer's lock functions under `tools/upgrade_test.sh`'s wrapper (`test_install_lock_check.py`); a part of `install.sh` or `uninstall.sh` that runs alone stops by itself (`test_install_guard.py`); the old builds open a data folder with the link's tables, records and keys and see none of it (`test_data_compat.py`); the link's tables, keychain items, records and marks keep their names (the frozen-identifiers test) |
 
 `tests/test_mac_platform.py` covers process classification, the stop ladder, Keychain access on a
-temporary keychain and the platform modules' imports. These checks do not prove that real providers
+temporary keychain, the platform modules' imports, and what a stop signal does: after a SIGTERM AccountDeck starts
+again, after a Quit it stays off. These checks do not prove that real providers
 accept a switched or imported sign-in, or that the real `agy` behaves as its stand-in does; the manual
 live checks below do.
 

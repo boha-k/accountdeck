@@ -48,6 +48,7 @@ import webbrowser
 
 ROOT = Path(__file__).resolve().parent
 STARTUP_WAIT = 30.0        # a starting copy may wait on a Keychain prompt before it serves
+KILLED_EXIT = 128 + signal.SIGTERM     # after a SIGTERM, as a shell names it: launchd restarts on any exit but 0
 PORT_WAIT = 20.0           # a busy port is tried this long: it may belong to a copy that is going away
 # Loopback requests must never be routed through a system or environment proxy.
 _LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -781,13 +782,16 @@ def run_app(paths, *, port=None, open_browser=True, make_app=None) -> int:
     """App mode, what the app bundle and its LaunchAgent run. A healthy service for this data folder already
     runs: open its dashboard (unless --no-browser) and exit 0. Otherwise this process becomes the service: HTTP
     server and engine on background threads, AppKit and the menu bar on the main thread, the dashboard opened
-    once it serves. Quit (menu bar, /api/stop, SIGTERM) shuts it down in serve()'s order and exits 0. When
-    another copy holds the service lock it is still starting: wait for it, then open its dashboard. A damaged
-    database with no backup stops the start with a dialog and exits 0, so launchd does not start it over and over."""
+    once it serves. Quit (menu bar, dashboard, /api/stop, SIGINT) shuts it down in serve()'s order and exits 0. A
+    SIGTERM, which another program's `pkill` can send by mistake, does the same and then starts it again
+    (`start_again`): nobody asked for a Quit. When another copy holds the service lock it is still starting: wait for
+    it, then open its dashboard. A damaged database with no backup stops the start with a dialog and exits 0, so
+    launchd does not start it over and over."""
     from accountdeck.config import SafetyViolation, safe_mode
     from accountdeck.core import DatabaseDamaged
     if safe_mode():
         raise SafetyViolation("The app is not started in safe mode.")
+    trim_output_log()
     runtime = read_runtime(paths.data_dir)
     if not healthy(runtime):
         app = (make_app or make_mac_app)()
@@ -798,7 +802,7 @@ def run_app(paths, *, port=None, open_browser=True, make_app=None) -> int:
             tell_database_damaged(app, exc)
             return 0
         if started:
-            return 0
+            return start_again() if app.killed else 0
         deadline = time.monotonic() + STARTUP_WAIT
         runtime = read_runtime(paths.data_dir)
         while not healthy(runtime):
@@ -811,6 +815,24 @@ def run_app(paths, *, port=None, open_browser=True, make_app=None) -> int:
     return 0
 
 
+def start_again() -> int:
+    """After a SIGTERM: the exit code for launchd, which restarts its own copy on any but 0. A copy opened from Finder
+    or Spotlight has nobody to restart it: it leaves its place to launchd's, or, when AccountDeck doesn't open at login,
+    replaces itself."""
+    from accountdeck.platform.autostart_mac import LABEL, hand_over
+    if os.environ.get("XPC_SERVICE_NAME") == LABEL:
+        return KILLED_EXIT
+    if hand_over():
+        return 0
+    os.execv(sys.executable, [*sys.orig_argv, *(["--no-browser"] if "--no-browser" not in sys.orig_argv else [])])
+
+
+def trim_output_log() -> None:
+    from accountdeck.platform.autostart_mac import LABEL, trim_log
+    if os.environ.get("XPC_SERVICE_NAME") == LABEL:
+        trim_log(sys.stdout.fileno())
+
+
 def make_mac_app():
     """The AppKit application object; built here, on the main thread."""
     from accountdeck.platform.appkit import MacApp
@@ -820,14 +842,19 @@ def make_mac_app():
 def serve_app(server, app) -> None:
     """Serves HTTP on a background thread while AppKit runs on this (the main) thread. Whichever ends first
     ends the other: the run loop when the server stops (/api/stop), the server when the run loop stops (Quit in
-    the menu bar, SIGTERM, SIGINT)."""
+    the menu bar, SIGTERM, SIGINT). `app.killed`: a SIGTERM ended it, and no Quit was under way."""
+    def stopped(number, _frame):
+        if number == signal.SIGTERM and not app.stopped:
+            app.killed = True
+        app.stop()
+
     def http():
         try:
             server.serve_forever(poll_interval=0.5)
         finally:
             app.stop()
     thread = threading.Thread(target=http, name="ad2-http", daemon=True)
-    previous = {number: signal.signal(number, lambda *_: app.stop()) for number in (signal.SIGTERM, signal.SIGINT)}
+    previous = {number: signal.signal(number, stopped) for number in (signal.SIGTERM, signal.SIGINT)}
     thread.start()
     try:
         app.run()
@@ -891,12 +918,15 @@ def serve(paths, port=None, *, app=None, open_browser=False) -> bool | None:
             serve_app(server, app)
             return True
         finally:
+            killed = app is not None and app.killed
+            if killed and engine.watchdog is not None:
+                engine.watchdog.quit_exit = KILLED_EXIT     # also when a stuck thread holds up the end
             stop_menubar(menubar)
             engine.stop()
             if server is not None:
                 server.server_close()
             (data / "runtime.json").unlink(missing_ok=True)
-            diagnostics.log("shutdown")
+            diagnostics.log("shutdown", **({"reason": "signal"} if killed else {}))
     except DatabaseDamaged:
         diagnostics.log("db.unusable", lvl="error")
         raise

@@ -255,7 +255,7 @@
       stoppedWait: '{names} need you to type continue once a limit refills.',
       hide: 'Hide',
       linkDownTitle: 'Can’t reach {main}',
-      linkDownDetail: 'You’re looking at what it sent at {clock}, {age} ago. Its buttons are off until it’s back. {me} keeps working.',
+      linkDownDetail: 'You’re looking at what it sent at {clock}, {age} ago. Check that it’s on and AccountDeck runs there. Its buttons are off until it’s back. {me} keeps working.',
       tryAgain: 'Try Again',
       versionTitle: 'Update AccountDeck on {mac}',
       versionDetail: '{mac} runs {old} and {other} runs {new}. {other} shows here again after the update.',

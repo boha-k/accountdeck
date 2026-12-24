@@ -2041,6 +2041,7 @@ class Watchdog:
         self.engine, self.relaunch = engine, relaunch
         self.path = Path(engine.paths.data_dir) / WATCHDOG_FILE
         self.status, self.stuck = "watching", 0
+        self.quit_exit = 0           # the exit code of a Quit that has to be ended (run.py sets another after a SIGTERM)
         self.since = self._looked = engine.real_monotonic()      # counting starts here: start, or the last gap in time
         self._looked_wall = engine.real_time()
         self._pinned, self._quit_since, self._exit_asked = None, None, None
@@ -2232,7 +2233,7 @@ class Watchdog:
         if now - self._quit_since >= (QUIT_WAIT_BUSY if self._mutation() else QUIT_WAIT):
             self._report("watchdog.quit_stuck", {"reason": "quit"}, None)
             self._forget_runtime()
-            os._exit(0)
+            os._exit(self.quit_exit)
 
     # ---- the database's daily care ----
     def _care(self, wall):

@@ -683,6 +683,9 @@ in its list, shows on the Mac you used last. What a Linked Mac has to say about 
 one you used last, or while the Main Mac can't be reached. Its critical alerts always show there, also in quiet hours: a
 swap that can't be made, a switch that failed, and usage credits being spent as described above.
 
+A Linked Mac that has an account of the deck tells you when it can't reach the Main Mac: after an hour when that is a
+desktop, after a day when it is a laptop. Advice to switch that came with the last deck isn't shown meanwhile.
+
 Five alerts tell what another Mac did or holds: it says it has an account (this one can also come when a Mac unlinks
 itself, and then stands until you put it away on the Main Mac), it added one, it sent a sign-in of another account, it
 removed one, or it holds an account and hasn't been heard from for 3 days. They are also told on the Main
@@ -865,7 +868,8 @@ nothing else that matters, or on a paid plan.
 ## Reliability
 
 AccountDeck restarts itself if its background loop or all usage checks hang (5 and 10 minutes; 15 during
-a switch), at most 3 times an hour, and tells you. It checks its database at start and daily and keeps 7
+a switch), at most 3 times an hour, and tells you. It also starts again when another program stops it (`kill`, or a
+script's `pkill` that matches too much): only **Quit** keeps it off. It checks its database at start and daily and keeps 7
 daily backups in `backups/`. A damaged database is moved aside and restored; readings since the backup
 are lost, logins are not, as they live in the vault. With no good backup it stops and changes nothing.
 If port 53157 is busy at start it waits up to 20 s before using another one, and says so.

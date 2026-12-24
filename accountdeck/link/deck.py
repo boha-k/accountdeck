@@ -72,6 +72,20 @@ def account_fields(seat, *, view, me, main, now, minutes, reachable=True, block=
     return fields
 
 
+def read_there(account: dict, reading: dict, now: float) -> None:
+    """Puts on `account`, a raw row of the Main Mac, what the Mac that has it reads (`LinkService.shown_reading`), in
+    place. `reading.at` is its last look, also one that failed; the numbers are as old as `usage.checked`, and that is
+    the row's `last_good_at`, which its age, its refills and its alerts go by. The Main Mac's own numbers stay while
+    they are the newer ones, as just after a lend. A clock that runs ahead there makes no reading of the future here."""
+    usage, own = reading["usage"], account["last_good_at"]
+    if usage:
+        said = usage.get("checked")
+        at = min(said if isinstance(said, (int, float)) and not isinstance(said, bool) else reading["at"], now)
+        if own is None or not account["usage"] or at >= own:
+            account.update(usage=usage, last_good_at=at)
+    account.update(error=reading["error"], checked=reading["at"])
+
+
 def build_deck(engine, raw: dict, mac: str) -> dict:
     """The deck payload (without the base keys) for Linked Mac `mac`, from the Main Mac's raw state before enrich_state,
     so that the Linked Mac can enrich it with its own clock: rev, at, main, ready, the shared settings (public minus
@@ -117,7 +131,7 @@ def build_deck(engine, raw: dict, mac: str) -> dict:
             shown = link.shown_reading(account["id"]) if holder not in (None, me) else None
             reading = link.reading(account["id"]) if holder not in (None, me) else None
             if shown is not None:
-                one.update(usage=shown["usage"], error=shown["error"], checked=shown["at"])
+                read_there(one, shown, now)
             if reading is not None:
                 one.update(credential={**one["credential"], **{key: value for key, value in (
                     reading["credential"] or {}).items() if key in ("state", "expires_at", "last_outcome")}})

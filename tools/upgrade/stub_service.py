@@ -5,7 +5,7 @@ way a real service of the installed version would, without accounts, Keychain or
 
 The second argument is there for install.sh's SERVICE_MATCH (`python3[^ ]* .*<app folder>/run\\.py`): pgrep and pkill
 find this process by it, as they find the real service. It writes runtime.json in the data folder, answers
-/_health, /, /api/session, /api/state and /api/stop on a free loopback port, and goes on SIGTERM.
+/_health, /, /api/session, /api/state and /api/stop on a free loopback port, and goes on SIGTERM or SIGINT.
 
 It serves the version in <app folder>/accountdeck/__init__.py and the build in <app folder>/build.json, in the shape
 of that version: before 2.1, /_health has no `build` and no `engine.pending` (install.sh then asks /api/state behind a
@@ -195,6 +195,7 @@ def main():
         os._exit(0)
 
     signal.signal(signal.SIGTERM, finish)
+    signal.signal(signal.SIGINT, finish)        # what install.sh sends when /api/stop did not end it
     if pid_file is not None:
         pid_file.write_text("%s\n" % sys.argv[0])
     staged = data / ".runtime.json.stub"

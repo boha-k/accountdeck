@@ -33,6 +33,11 @@ runs read-only.
 A watchdog (`engine.py`, started by `run.py`) restarts the process when the tick loop or every usage
 check hangs.
 
+Only a Quit (the menu, the dashboard, `/api/stop`, or SIGINT, which `install.sh` sends when `/api/stop` doesn't answer)
+ends AccountDeck for good. After a SIGTERM it shuts down in the same order and starts again (`run.py`, `start_again`):
+launchd restarts its own copy because the exit code isn't 0, and a copy opened by hand hands over to launchd's, or
+replaces itself when AccountDeck doesn't open at login.
+
 ## The pieces
 
 ```text
