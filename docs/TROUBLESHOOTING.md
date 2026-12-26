@@ -123,6 +123,25 @@ macOS asks once, the first time AccountDeck starts, whether AccountDeck 2 may se
 - **Nothing arrives.** **Settings → Notifications → Send Test** sends one. Quiet hours hold back all but
   critical alerts, and an alert is raised once per limit cycle.
 
+## Codex is waiting to switch
+
+**Switch When Closed** waits for the sessions listed in the sheet. A terminal, editor or desktop app
+can keep using the old login until it exits. Finish your work and close the listed sessions. The wait
+expires after 30 minutes and you can cancel it at any time. If another session starts, review the
+updated list. An automatic switch also waits for the background daemon to exit on its own.
+
+For [Codex auto-switch](GUIDE.md#codex-auto-switch), check **Next for Codex** and
+**Settings → Auto-Switch → Codex**. Refresh usage if a reading is old. If you chose an account by
+hand or used Undo in the last two hours, AccountDeck keeps that choice. If the target needs a fresh
+sign-in, use **Sign In Again…**. You can always review a manual switch from the account's row.
+
+## The ChatGPT page finished but Add Account is still waiting
+
+Choose **Check Now** or, on older Codex versions, **Save Sign-In**. If the browser chose another
+workspace, check the workspace name in the account details and try a private browser window or **Use
+Device Code**. Only enter a device code on the OpenAI page for a sign-in you started.
+The sign-in page expires after 15 minutes. Start another Add to get a fresh page.
+
 ## Codex: "Codex keeps its sign-in in the macOS Keychain"
 
 AccountDeck switches Codex by exchanging `~/.codex/auth.json`, so Codex must keep its sign-in in that
@@ -266,7 +285,8 @@ An account shows **Signed out** and **Sign In Again…** when its saved login ca
 
 For a Claude Code account, choose **Sign In Again…**: a Terminal window opens, you sign in with that
 account and close the window. For a Codex account, choose **Sign In Again…**, sign in to ChatGPT as that
-account, then **Save Sign-In**. For an Antigravity account, quit every `agy`, choose **Sign In Again…** and
+account and wait for it to save. Older Codex versions show **Save Sign-In**. For an Antigravity account,
+quit every `agy`, choose **Sign In Again…** and
 sign in with Google from the Terminal window that opens. Use a private browser window if the sign-in picks
 the wrong account.
 

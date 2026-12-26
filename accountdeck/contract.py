@@ -161,12 +161,16 @@ _SETTING_RULES = {
     "cli_autoswitch": ("bool",), "cli_threshold": ("int", 50, 99),
     "cli_order": ("choice", ("soonest_reset", "most_room", "manual")), "cli_manual_order": ("ids",),
     "cli_early_switch": ("bool",),
+    "codex_autoswitch": ("bool",), "codex_threshold": ("int", 50, 99),
+    "codex_order": ("choice", ("most_room", "soonest_reset", "manual")),
+    "codex_manual_order": ("ids",), "codex_excluded": ("ids",),
     "usage_display": ("choice", ("used", "left")), "confirm_when_idle": ("bool",),
     "sort": ("choice", ("stable", "best", "resets", "attention", "name", "manual")),
     "density": ("choice", ("auto", "cards", "rows")), "pinned_model": ("text",), "use_soon": ("bool",),
     "show_other_limits": ("bool",), "cookie_route": ("bool",), "alert_low_left": ("int", 5, 25),
     "alerts_enabled": ("bool",), "quiet_hours": ("hours",), "notify_reset_minutes": ("int", 1, 180),
     "notifications": ("bool",), "tray": ("bool",), "start_on_login": ("bool",), "cwd": ("text",),
+    "menu_bar_source": ("choice", ("auto", "claude_cli", "codex")),
     "log_level": ("choice", ("debug", "info", "warning")), "refresh_paused": ("bool",), "update_check": ("bool",),
     "agy_usage_on_open": ("bool",), "claude_resets": ("bool",), "auto_reset": ("bool",),
     "link_return_minutes": ("int", 10, 240), "link_auto_borrow": ("bool",), "link_accept_new": ("bool",),
@@ -1303,6 +1307,11 @@ def _check_account(a, path, now, pinned, r):
     r.text(a["label"], f"{path}.label")
     r.text(a["email"], f"{path}.email", nullable=True)
     r.text(a["plan"], f"{path}.plan", nullable=True)
+    for key in ("workspace", "restriction"):
+        if key in a:
+            if a["provider"] != "codex":
+                r.add(f"{path}.{key}", "only Codex reports workspace details")
+            r.text(a[key], f"{path}.{key}")
     for key in ("active", "switchable", "saved", "stale", "refreshing", "recommended"):
         r.flag(a[key], f"{path}.{key}")
     if a["imported_from"] not in (None, "v1", "pc"):
@@ -1557,6 +1566,10 @@ def _check_providers(providers, accounts, complete, state, r):
             _check_claude_running(entry["running"], f"{path}.running", r)
         elif p == "codex":
             _check_codex_running(entry["running"], f"{path}.running", r)
+            if "new_login" in entry and (not entry["active"] or entry["new_login"] != entry["active"]):
+                r.add(path + ".new_login", "must name the current Codex account")
+            if "autoswitch" in entry:     # local, absent on an older build or another Mac's deck
+                _check_codex_auto(entry["autoswitch"], accounts, f"{path}.autoswitch", r)
         elif p == "antigravity":
             _check_agy(entry, path, r)
         else:
@@ -1747,6 +1760,30 @@ def _check_consumers(consumers, path, r, kinds=CODEX_CONSUMER_KINDS):
                 r.enum(c["kind"], kinds, f"{path}[{index}].kind")
                 r.num(c["started"], f"{path}[{index}].started")
                 r.text(c["parent"], f"{path}[{index}].parent", nullable=True)
+
+
+def _check_codex_auto(auto, accounts, path, r):
+    keys = ("enabled", "threshold", "order_mode", "ready", "next_up", "skipped", "hold", "reason", "due")
+    if not r.obj(auto, keys, path):
+        return
+    r.flag(auto["enabled"], path + ".enabled")
+    r.flag(auto["due"], path + ".due")
+    r.num(auto["threshold"], path + ".threshold", nullable=False, low=50, high=99)
+    r.enum(auto["order_mode"], ("most_room", "soonest_reset", "manual"), path + ".order_mode")
+    r.text(auto["hold"], path + ".hold", nullable=True)
+    r.text(auto["reason"], path + ".reason", nullable=True)
+    if r.seq(auto["ready"], path + ".ready") and r.obj(auto["skipped"], (), path + ".skipped"):
+        known = {a["id"] for a in accounts if a["provider"] == "codex" and a["saved"]}
+        ready = auto["ready"]
+        if auto["next_up"] != (ready[0] if ready else None):
+            r.add(path + ".next_up", "must be the first ready Codex account, or null")
+        for key in ready:
+            if not isinstance(key, str) or key not in known or key in auto["skipped"] or ready.count(key) != 1:
+                r.add(path + ".ready", "must contain unique, saved Codex accounts that were not skipped")
+        for key, reason in auto["skipped"].items():
+            if key not in known:
+                r.add(path + ".skipped", "must name a saved Codex account")
+            r.text(reason, path + ".skipped[]")
 
 
 def _check_codex_running(running, path, r):

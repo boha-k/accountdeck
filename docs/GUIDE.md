@@ -67,7 +67,7 @@ On the right, each app you have an account for has a table of its accounts; ⌘1
 Claude Desktop and Antigravity. A row shows the account's limits as bars, each with what is left and when it resets:
 5-hour (where the account has one), weekly and, for Claude Code, Fable 5.1 weekly, also while Claude reports none
 for it. Claude Desktop's table shows the Fable limit once Claude reports it for one of its accounts. The notch on a
-Claude Code bar marks where auto-switch moves on. Each row has **Switch** (or **Sign In Again…**) and a ⋯ menu:
+Claude Code or Codex bar marks where auto-switch moves on. Each row has **Switch** (or **Sign In Again…**) and a ⋯ menu:
 **Show Details**, **Switch**, **Leave Out of Auto-Switch**, **Use a Limit Reset…**, **Sign In Again…**,
 **Rename…**, **Copy Email Address** and **Remove…**. Click an account's name for its details. Above a table,
 **Sort by** orders its rows, **Add Account…** adds an account of that app and ⌘F filters a table of more than 12.
@@ -79,10 +79,14 @@ AccountDeck 2…**. **Update to X…** stands beside them while a newer release 
 
 ![The dashboard in light mode (demo mode, synthetic accounts)](images/dashboard-light.png)
 
-The menu bar item is a ring whose arc is the room left across the accounts auto-switch may use, the smaller of
-5-hour and weekly. macOS draws it in the menu bar's own colour: dimmed while the readings are over an hour old,
-with a dot while something needs you. Only while every Claude Code account is out is it red, with "Out until
-2:20 PM" beside it. Its menu starts with this Mac's name and what needs you, with a button for what can be done
+In **Settings → General → Menu bar ring**, choose **Codex** to see how much is left on the tightest limit of
+this Mac's current Codex workspace. Hover over the ring to see the account, limit and time to refill. **Claude
+Code** shows the smaller of the 5-hour and weekly percentages left across its pool. **Auto** (the default)
+shows Claude Code if you have Claude Code accounts, otherwise Codex. The ring dims for readings over an hour
+old. A dot means something needs you. When every Claude Code account is out, the Claude Code ring turns red
+and shows “Out until 2:20 PM” beside it.
+
+Its menu starts with this Mac's name and what needs you, with a button for what can be done
 from there, such as **Sign In Again to Epsilon…**. Then comes a line for each app: the account it uses and that
 account's tightest limit, as `Claude Code: Alpha · 30% left (weekly)`. Its submenu (**Switch Terminals To**,
 **Switch Codex To**, **Switch Claude Desktop To**, **Switch Antigravity To**) checks the account in use and
@@ -245,14 +249,31 @@ save that work yourself.
 
 ### Codex
 
-The **Codex accounts** table (⌘2) has your ChatGPT sign-ins for Codex. An account Codex is signed in to that isn't
-saved shows **Save**, which saves it. **Add Account…** above the table signs in through an isolated Codex folder,
-so the current account stays signed in (use a private browser window if the browser picks another account,
-then choose **Save Sign-In**). Adding an account does not switch to it.
+The **Codex accounts** table (⌘2) has your ChatGPT sign-ins for Codex. Choose **Save** on the account
+Codex uses now to keep it. Click an account name for the limits, credits and token activity OpenAI
+reported. A workspace allowance shows how many credits or dollars you have used and the cap, if any.
+If a workspace restriction applies, a quota reset alone may not restore access. The account details
+show the reason OpenAI gave. Two workspaces can have the same email. AccountDeck gives new ones
+distinct names, and you can rename either from its **…** menu or search by workspace name.
 
-Codex switches wait for Codex sessions (terminals, ChatGPT.app and its bundled CLI) to close; only
-`auth.json` is exchanged. A switch that waits for sessions gives up after 30 minutes (when its
-confirmation expires), with nothing changed. Codex must keep its login in a file
+**Add Account…** starts a private Codex sign-in while your sessions keep their account. Choose
+**Open Sign-In Page**, or **Use Device Code** to sign in on another device. Enter the code only on
+OpenAI's page. If the browser chooses the wrong account, use a private window. AccountDeck saves the
+workspace as soon as Codex reports success, even if you closed the sheet. Choose **Check Now** if the
+page says you are done but AccountDeck still waits, or **Save Sign-In** with an older Codex.
+The sign-in page expires after 15 minutes. Completing a sign-in saves it even if you then cancel.
+
+**Switch** checks the workspace you chose and changes only `auth.json`. If a terminal, editor or desktop
+app still uses that login, **Switch When Closed** lists the sessions and waits up to 30 minutes.
+You can cancel the wait. A new session needs another review. The next time Codex starts, it picks up
+the new workspace. **Undo** offers to switch back. If you chose a switch yourself while OpenAI was
+unreachable, the result tells you when only the local sign-in could be checked.
+
+If you sign in again to the workspace already in use on a Mac that isn't linked, **Use New Sign-In**
+can apply it without first switching away. You confirm it, Codex must be closed and OpenAI must
+recognize the sign-in. The offer goes away when the login changes or AccountDeck restarts.
+
+Codex must keep its login in a file
 (`cli_auth_credentials_store = "file"`, Codex's default); Keychain-backed setups are reported as
 unsupported. A Codex session on its own separate login (its own `CODEX_HOME` with its own `auth.json`)
 doesn't hold a switch; anything AccountDeck can't tell apart does. A saved Codex login is renewed only
@@ -262,6 +283,24 @@ recovers it. AccountDeck never asks twice with one refresh token: a renewal with
 the account **Sign In Again**; offline it is simply retried. A saved Codex account that isn't in use and whose
 usage read is refused, although its token says more than an hour is left, is renewed at once: a renewal that
 works needs no new sign-in, and a refused one asks for it.
+
+### Codex auto-switch
+
+**Next for Codex** recommends the saved account with the most room. See the other choices in order
+and the reason for each one that has to wait. To have AccountDeck make the switch, turn on the switch
+on that card or open **Settings → Auto-Switch → Codex**. It starts off. Choose a switch point
+(95 % used by default), pick most room or soonest weekly reset first, or choose **My Own Order** and
+drag accounts or use the arrows. Leave out any accounts you want to switch only by hand.
+These settings apply on this Mac and are independent of Claude Code.
+
+AccountDeck waits for every session and the Codex daemon to exit on their own. When an account-wide
+limit reaches the switch point, the next workspace needs a margin of 10 percentage points
+(at least 15 % left at the default switch point), a login good for more than a day and a reading
+from the last 15 minutes. AccountDeck
+checks it again with OpenAI before switching. Model limits alone never trigger a switch. A refill due
+within five minutes, a service incident or an uncertain reading can delay it. A manual switch or Undo
+keeps your choice for two hours. With Linked Macs, only the Main Mac can use this option, with
+accounts available on that Mac. Auto-switch never spends a Codex limit reset.
 
 ### Interrupted switches and Recover
 

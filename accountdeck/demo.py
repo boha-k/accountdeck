@@ -118,11 +118,13 @@ class DemoClaude(FakeClaude):
 class DemoCodex(FakeCodex):
     gate = None
     refused = None          # refresh token -> (message, code) of a login its scenario shows as signed out
+    activity = None
 
     def _probe(self, work, identity, refresh):
         if self.gate is not None:
             self.gate.wait()
-        return super()._probe(work, identity, refresh)
+        rates, usage = super()._probe(work, identity, refresh)
+        return rates, (self.activity or {}).get(identity, usage)
 
     def usage(self, profile, **options):
         """A login its scenario shows as signed out stays so: every read of it is refused, the one Codex uses too,
@@ -288,6 +290,9 @@ def _codex_payload(windows, account=None):
     if credit is not None:
         bucket["credits"] = {"balance": credit.get("balance"), "unlimited": credit.get("unlimited"),
                              "hasCredits": credit.get("hasCredits")}
+    allowance = next((c.get("details") for c in account["credits"] if c.get("label") == "Codex allowance"), None)
+    if allowance:
+        bucket["individualLimit"] = allowance
     raw = (account.get("_resets_raw") or {}).get("codex")
     if raw is not None:            # the scenario's own answer, credit ids included (fixtures.codex_resets_raw)
         payload["rateLimitResetCredits"] = copy.deepcopy(raw)
@@ -1456,6 +1461,8 @@ class _Builder:
                 identities[identity] = {"email": a["email"], "plan": a["plan"] or "max", "org": self._org(identity)}
         claude = DemoClaude(self.paths, scripts=claude_scripts, identities=identities, now=self.clock, ledger=self.ledger)
         codex = DemoCodex(self.paths, scripts=codex_scripts, now=self.clock, ledger=self.ledger)
+        codex.activity = {self.ids[a["id"]]: {"summary": a.get("tokens"), "workspaceName": a.get("workspace")}
+                          for a in self.accounts if a["provider"] == "codex"}
         claude.gate = codex.gate = self.gate
         return claude, codex, DemoCLI(self.paths, cli_scripts, self.clock, self.ids, ledger=self.ledger)
 
@@ -1638,7 +1645,10 @@ class _Builder:
         flags = dict(store.account(key)["flags"])
         if at is not None:
             self._history(store, key, provider, a, windows, at)
-            usage = (codex_usage if provider == "codex" else claude_usage)(_payload(provider, windows, a), now=at)
+            payload = _payload(provider, windows, a)
+            usage = (codex_usage(payload, {"summary": a.get("tokens"), "workspaceName": a.get("workspace")}, now=at)
+                     if provider == "codex"
+                     else claude_usage(payload, now=at))
             store.observe(key, usage, at=at)
         credential = a["credential"]
         if a["checked"] is not None:

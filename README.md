@@ -26,11 +26,12 @@ AccountDeck runs a small service on your Mac and shows a dashboard and a menu ba
   happen. Never automatic unless you turn on **Use a limit reset when every terminal account is out** (off by
   default): AccountDeck then uses one Claude Code reset, on one account at a time, once every terminal account
   has 3 % or less left, and tells you each time.
-- **Auto-switch.** When the account in use reaches 95 % of a limit (you can change that), the terminals
+- **Claude Code auto-switch.** When the account in use reaches 95 % of a limit (you can change that), the terminals
   move to the next account with room. When a session hits a limit anyway, they move within seconds.
   Undo is available for 10 minutes.
-- **Codex.** Saves your ChatGPT sign-ins for Codex, shows their usage, and switches Codex once its
-  sessions have finished.
+- **Codex.** See the workspace in use, its limits and the next account with room. Choose **Switch When
+  Closed** or turn on [Codex auto-switch](docs/GUIDE.md#codex-auto-switch) to have the next sign-in ready
+  after your sessions close. Running sessions keep their account.
 - **Claude Desktop.** Saves the accounts you sign in to in Claude Desktop and shows their usage. To switch,
   it quits Claude, puts the other account's sign-in in place, reopens Claude and checks which account came
   back.
@@ -152,9 +153,10 @@ that opens, and close that window to finish. If the browser signs in with the wr
 window. Add as many accounts as you use; auto-switch needs at least two.
 
 **Codex.** Sign in to Codex once. AccountDeck shows the account Codex uses as **Not saved**, and **Save**
-saves it. **Add Account…** above the Codex table starts Codex's own sign-in in a separate folder: choose
-**Open Sign-In Page**, sign in with the other ChatGPT account, then **Save Sign-In**. Your current sign-in
-stays in place. Codex must keep its sign-in in `~/.codex/auth.json`, which is its default
+saves it. **Add Account…** starts Codex's own sign-in in a separate folder. Choose **Open Sign-In Page**
+or **Use Device Code** and sign in with ChatGPT. AccountDeck saves the account when Codex reports success.
+Older versions of Codex offer **Save Sign-In**. Your current sign-in stays in place.
+Codex must keep its sign-in in `~/.codex/auth.json`, which is its default
 ([details](docs/TROUBLESHOOTING.md#codex-codex-keeps-its-sign-in-in-the-macos-keychain)).
 
 **Claude Desktop.** Sign in to Claude Desktop once. The account Claude is signed in to shows **Not

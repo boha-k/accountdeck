@@ -4,6 +4,29 @@ All notable changes to AccountDeck are listed here, newest first. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version has a heading
 `## [X.Y.Z] - YYYY-MM-DD`; the release notes on GitHub are cut from these headings.
 
+## [Unreleased]
+
+### Added
+
+- **Next for Codex** shows the account with room, the accounts after it and why others have to wait.
+  **Settings → Auto-Switch → Codex** can switch to the next account after Codex closes. It starts off
+  and has its own switch point, order and choice of accounts. **Undo** and a manual switch keep your
+  choice for two hours.
+- **Add Account…** can use a browser or a device code. When Codex reports that you signed in, AccountDeck
+  saves the workspace automatically. On a Mac that isn't linked, **Use New Sign-In** can apply a new
+  login for the current workspace after you confirm.
+- The dashboard shows the selected workspace name, credit balance and token activity when OpenAI reports
+  them. Codex has its own overview even without any Claude Code accounts. **Settings → General → Menu bar
+  ring** can show the current Codex workspace's tightest limit.
+
+### Fixed
+
+- Codex checks the selected workspace before switching. It keeps a sign-in renewed during a switch and
+  asks for another review if a new session opens while it waits. A wait shows which sessions are open
+  and when the confirmation expires.
+- AccountDeck finds Codex in more Homebrew, npm and app installs, keeps account limits alongside
+  model-specific limits, and shows the window lengths that OpenAI reports.
+
 ## [2.4.0] - 2026-12-15
 
 ### Added

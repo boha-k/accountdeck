@@ -61,7 +61,8 @@
       const value = limit && AD.model.shown(limit.left, ctx);
       const unit = ctx.display === 'used' ? AD.copy.hero.used : AD.copy.hero.left;
       return el('div', { class: ['swap__side', name, !account && 'swap__side--none'], key: label },
-        el('div', 'swap__who', el('span', 'swap__label', label), el('span', 'swap__name', account ? mask(account.label) : AD.copy.card.notInUse)),
+        el('div', 'swap__who', el('span', 'swap__label', label), el('span', 'swap__name', account ? mask(account.label) : AD.copy.card.notInUse),
+          account && account.workspace ? el('span', 'swap__label swap__workspace', mask(account.workspace)) : null),
         limit ? el('div', 'swap__left num', el('span', 'swap__number', `${value}% ${unit}`), el('span', 'swap__limit', limit.label)) : null,
         account ? meter(value || 0, { tone: limit ? AD.model.tone(limit.left) : 'unknown', className: 'swap__bar', label: limit ? AD.t(AD.copy.windows.gauge, { window: limit.name }) : null }) : null);
     };

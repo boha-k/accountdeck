@@ -56,6 +56,23 @@ def default_label(email, provider):
     return local or ("Claude account" if provider == "claude" else "Codex account")
 
 
+def codex_label(info, rows):
+    """ChatGPT workspaces can share an email. Give each new one a distinct name
+    without exposing a workspace id or changing names the user already knows."""
+    taken = {row["label"].casefold() for row in rows if row["provider"] == "codex"}
+    base = default_label(info.get("email"), "codex")[:80]
+    if base.casefold() not in taken:
+        return base
+    plan = info.get("plan")
+    suffix = plan.capitalize() if isinstance(plan, str) and plan and plan != "unknown" else "Workspace"
+    stem = f"{base[:52]} · {suffix[:20]}"
+    candidate, number = stem, 2
+    while candidate.casefold() in taken:
+        candidate = f"{stem} {number}"
+        number += 1
+    return candidate
+
+
 def restorable(provider, profile) -> bool:
     """Whether a saved profile can be switched to: Claude needs its cookie database too."""
     return provider == "codex" or bool((profile or {}).get("cookies"))
@@ -166,6 +183,8 @@ class AccountService:
             self.store.event("frozen", f"Did not save {existing['label']}: its sign-in belongs to another computer.")
             raise FrozenAccountError(existing)
         if existing is None:
+            if not label and provider == "codex":
+                label = codex_label(info, self.store.accounts())
             key = self.store.save_account(provider, info["identity"], label or default_label(info.get("email"), provider),
                                           info.get("email", ""), info.get("plan", ""), info.get("org", ""), owner=owner)
             try:

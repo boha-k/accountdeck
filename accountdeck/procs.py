@@ -69,7 +69,9 @@ STOPPABLE_CONSUMER_KINDS = frozenset({"codex_tui", "codex_app_server_child"})
 # Desktop and never signalled.
 CLAUDE_NAMES = frozenset({"claude", "claude helper", "claude helper (gpu)", "claude helper (renderer)",
                           "claude helper (plugin)"})
-CODEX_NAMES = frozenset({"codex"})
+# Older standalone releases and Homebrew links can still resolve to the archive's
+# platform-specific file name. A terminal using it holds the same sign-in.
+CODEX_NAMES = frozenset({"codex", "codex-aarch64-apple-darwin", "codex-x86_64-apple-darwin"})
 CODEX_APP_NAMES = frozenset({"chatgpt"})
 CODEX_APP_BUNDLE_IDS = frozenset({"com.openai.codex"})
 NOT_CLAUDE_NAMES = frozenset({"chrome-native-host", "cowork-svc", "shipit"})
@@ -83,14 +85,14 @@ PROTECTED_NAMES = frozenset({"chrome-native-host", "cowork-svc", "chatgpt", "shi
 # counts it. A Mac runs many other scripts, which are in no snapshot.
 SCRIPT_RUNTIMES = frozenset({"node", "bun", "deno"})
 CLAUDE_SCRIPT = re.compile(r"(?:^|/)(?:claude-code|claude-agent-sdk)/(?:.+/)?cli\.m?js$|(?:^|/)claude$")
-CMDLINE_NAMES = frozenset({"codex", "chatgpt"})            # the only rows whose argv is read, and kept, whole
+CMDLINE_NAMES = CODEX_NAMES | CODEX_APP_NAMES              # the only rows whose argv is read, and kept, whole
 INSPECTED_NAMES = CLAUDE_NAMES | CODEX_NAMES | CODEX_APP_NAMES | NOT_CLAUDE_NAMES | AGY_NAMES
 # Claude Desktop's bundled Claude Code: ~/Library/Application Support/Claude/claude-code/<version>/claude.
 CODE_CHILD_PATH = re.compile(r"/claude/claude-code/[^/]+/claude$", re.IGNORECASE)
 # The native installer's Claude Code runs as ~/.local/share/claude/versions/<version>, so its executable is
 # named by the version: such a row is "claude".
 NATIVE_CLAUDE_PATH = re.compile(r"/\.local/share/claude/versions/[^/]+$")
-CODEX_APP_PATH = re.compile(r"(?:^|/)ChatGPT\.app/Contents/", re.IGNORECASE)   # if its plist is unreadable
+CODEX_APP_PATH = re.compile(r"(?:^|/)(?:ChatGPT|Codex)\.app/Contents/", re.IGNORECASE)   # if its plist is unreadable
 
 MAX_DESKTOP_ROWS = 40
 API_KEY_NAMES = ("OPENAI_API_KEY", "CODEX_API_KEY")

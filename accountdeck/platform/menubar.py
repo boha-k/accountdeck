@@ -3,7 +3,8 @@
 What it shows, from the engine's cached snapshots (pure functions: states and now in, words and pixels out). On a Linked
 Mac there are two of them: its own state and the Main Mac's view (`engine.snapshot(rev, main=True)`).
 
-- The icon: a ring whose arc is the room left across the accounts auto-switch may use, the smaller of 5-hour and weekly
+- The icon: a ring showing this Mac's current Codex workspace when chosen or when it has only Codex accounts.
+  Otherwise its arc is the room left across the Claude Code accounts auto-switch may use, the smaller of 5-hour and weekly
   (`providers.claude_cli.pool`; on a Linked Mac the Main Mac's, so it says the same on every Mac). A template image,
   so macOS draws it in the menu bar's own colour; at 45 % while the readings are over an hour old or the Main Mac can't
   be reached; with a dot at its top right while something needs the owner on any linked Mac (`needs.count`,
@@ -182,8 +183,8 @@ WORDS = {
     "sheet.switchCodex": "Switch Codex to {label}?",
     "sheet.switchCodexOn": "Switch Codex on {mac} to {label}?",
     "sheet.codexHow": "Codex reads its sign-in when it starts. A running session keeps the old account until it ends.",
-    "sheet.codexWhen": "Switch When It Finishes",
-    "sheet.codexWhenOn": "Switch on {mac} When It Finishes",
+    "sheet.codexWhen": "Switch When Closed",
+    "sheet.codexWhenOn": "Switch on {mac} When Closed",
     "sheet.switchAgy": "Switch Antigravity to {label}?",
     "sheet.switchAgyOn": "Switch Antigravity on {mac} to {label}?",
     "sheet.agyHow": "agy is running. The switch waits until it ends; AccountDeck never stops agy.",
@@ -396,6 +397,13 @@ def _ring_view(state, main):
     return main if _role(state) == "linked" and main is not None else state
 
 
+def _codex_ring(state, main):
+    """Codex follows this Mac's workspace. The Claude Code pool belongs to the Main Mac."""
+    source = ((state or {}).get("settings") or {}).get("menu_bar_source", "auto")
+    return source == "codex" or (source == "auto" and not _rows(_ring_view(state, main), "claude_cli")
+                                 and bool(_rows(state, "codex")))
+
+
 def _needing(state) -> int:
     """How many things need the owner on any linked Mac: the server's counts, never counted here (P9 §7), as the window
     counts them in every view, its picker (`asks` in macs.js) and the line under the name: this Mac's, and each other
@@ -411,11 +419,11 @@ def _needing(state) -> int:
     return count if _num(count) and count > 0 else 0
 
 
-def _old(state, view, now):
+def _old(state, view, now, *, codex=False):
     """How long ago what the ring shows was read, once that is over an hour (also while the Main Mac can't be
     reached); else None."""
     link = _link(state)
-    if _role(state) == "linked":
+    if _role(state) == "linked" and not codex:
         connection = link.get("connection") or {}
         if connection.get("state") == "offline":
             heard = connection.get("heard_at")
@@ -423,7 +431,7 @@ def _old(state, view, now):
         deck = (link.get("deck") or {}).get("at")
         if _num(deck) and now - deck > STALE_AFTER:
             return now - deck
-    account = active_account(view)
+    account = active_account(state, "codex") if codex else active_account(view)
     read = (account or {}).get("last_good_at")
     return now - read if _num(read) and now - read > STALE_AFTER else None
 
@@ -432,7 +440,7 @@ def _old(state, view, now):
 
 def _left(window, account, now):
     """What is left of `window` at `now`, in per cent, or None when it isn't known (model.js fromWindow)."""
-    if window.get("blocked") == "locked":
+    if window.get("blocked") == "locked" or (account.get("provider") == "codex" and window.get("blocked")):
         return 0.0
     if not window.get("started", True):
         return 100.0
@@ -476,7 +484,11 @@ def limits(account, now) -> list:
     found = []
     for window in [*(account.get("windows") or ()), *(w for w in account.get("other_windows") or () if w.get("gates"))]:
         if isinstance(window, dict):
-            found.append(Limit(_name(window), _left(window, account, now), window.get("reset") if _num(window.get("reset"))
+            codex = account.get("provider") == "codex"
+            if codex and window.get("kind") not in ("session", "weekly"):
+                continue
+            name = _inside(window["label"]) if codex and window.get("label") else _name(window)
+            found.append(Limit(name, _left(window, account, now), window.get("reset") if _num(window.get("reset"))
                                else None, window.get("severity") or "unknown", window.get("blocked") == "locked"))
     return found
 
@@ -522,10 +534,18 @@ def line_ring(limit) -> Ring:
 # ---- the status item ----
 
 def ring_for(state, now, main=None) -> Ring:
-    """The room across the accounts auto-switch may use (DESIGN §6.1): red and full while every one is out, dimmed while
-    the readings are over an hour old, with the dot while something needs the owner."""
+    """The Claude Code pool or the active Codex workspace. Dim when over an hour old,
+    with a dot while something needs the owner, whatever the ring shows."""
     view = _ring_view(state, main)
     dot = _needing(state) > 0
+    if _codex_ring(state, main):
+        account = active_account(state, "codex")
+        limit = tightest(account, now) if account else None
+        if limit is None or limit.left is None:
+            return Ring("muted", 0, dot, dashed=True)
+        ring = line_ring(limit)
+        old = _old(state, view, now, codex=True)
+        return Ring("muted" if old is not None else ring.tone, STEPS if limit.left <= OUT else ring.steps, dot)
     if _item(view, "all_out") is not None:
         return Ring("alarm", STEPS, dot)
     room = _room(_pool(view))
@@ -537,7 +557,7 @@ def ring_for(state, now, main=None) -> Ring:
 
 def title_runs(state, now, main=None) -> tuple[tuple[str, str], ...]:
     """The text beside the ring: "Out until 14:20" while every Claude Code account is out, else nothing."""
-    out = _item(_ring_view(state, main), "all_out")
+    out = None if _codex_ring(state, main) else _item(_ring_view(state, main), "all_out")
     at = ((out or {}).get("args") or {}).get("at")
     return ((t("bar.out", clock=clock(at, now)), "value"),) if out is not None and _num(at) else ()
 
@@ -549,8 +569,20 @@ def title_text(state, now, main=None) -> str:
 def tooltip(state, now, main=None) -> str:
     """How many things need the owner, the account in use and the room (DESIGN §6.1)."""
     view = _ring_view(state, main)
+    codex = _codex_ring(state, main)
     out = _item(view, "all_out")
-    if out is not None:
+    if codex:
+        active = active_account(state, "codex")
+        if active:
+            words = f"Codex · {_entry_words(active, now, _display(state))}"
+            limit = tightest(active, now)
+            if limit and limit.left is not None and limit.left > OUT and not active.get("restriction"):
+                words += f" ({limit.name})"
+                if limit.reset and limit.reset > now:
+                    words += f" · resets in {countdown_text(limit.reset - now)}"
+        else:
+            words = t("bar.none", app=WORDS["app.codex"])
+    elif out is not None:
         args = out.get("args") or {}
         words = t("bar.tipOut", label=args.get("label") or "", clock=clock(args["at"], now)) if _num(args.get("at")) \
             else t("bar.tipOut", label="", clock="").split(".")[0] + "."
@@ -560,7 +592,7 @@ def tooltip(state, now, main=None) -> str:
     if needing:
         words = f"{t('bar.tipNeedsOne') if needing == 1 else t('bar.tipNeeds', n=needing)}. {words}" if words else \
             (t("bar.tipNeedsOne") if needing == 1 else t("bar.tipNeeds", n=needing))
-    old = _old(state, view, now)
+    old = _old(state, view, now, codex=codex)
     if old is not None and words:
         words += "\n" + t("toolbar.updated", age=f"{age(old)} ago")
     return words or APP_NAME
@@ -895,9 +927,11 @@ def _signed_out(account) -> bool:
     return account.get("state") == "needs_signin"
 
 
-def _next_up(view):
+def _next_up(view, provider="claude_cli"):
     """The account auto-switch would go to next: the first of `next_up` that nothing skips."""
-    autoswitch = ((((view or {}).get("providers") or {}).get("claude_cli") or {}).get("autoswitch") or {})
+    autoswitch = ((((view or {}).get("providers") or {}).get(provider) or {}).get("autoswitch") or {})
+    if provider == "codex":
+        return autoswitch.get("next_up") if autoswitch.get("enabled") else None
     return next((one.get("id") for one in autoswitch.get("next_up") or () if isinstance(one, dict) and not one.get("skip")),
                 None)
 
@@ -906,6 +940,8 @@ def _entry_words(account, now, display, *, next_up=None, why=None) -> str:
     """"Beta · 90% left · next up"; with `why`, why its line is off in place of its number: "Kappa · held by MacBook
     Air"."""
     label = _label(account)
+    if account.get("provider") == "codex" and account.get("workspace"):
+        label += f" · {account['workspace']}"
     if why:
         return f"{label} · {why}"
     if _signed_out(account):
@@ -915,12 +951,14 @@ def _entry_words(account, now, display, *, next_up=None, why=None) -> str:
     limit = tightest(account, now)
     if limit is None or limit.left is None:
         return label
+    if account.get("restriction"):
+        return f"{label} · {account['restriction']}"
     if limit.left <= OUT:
         if limit.reset is not None and limit.reset > now:
             return t("bar.accountOut", label=label, when=f"in {countdown_text(limit.reset - now)}")
         return WORDS["bar.accountOut"].split(", back")[0].replace("{label}", label)
     text = t("bar.account", label=label, value=_number(limit.left, display), unit=_unit(display))
-    if account.get("provider") == "claude_cli" and account.get("id") == next_up:
+    if account.get("provider") in ("claude_cli", "codex") and account.get("id") == next_up:
         text += f" · {WORDS['bar.next']}"
     if account.get("excluded"):
         text += f" · {WORDS['bar.leftOut']}"
@@ -1017,7 +1055,7 @@ def _entries(section, state, provider, rows, active, now, targets) -> list:
             t("bar.updateFirst", mac=behind) if behind and (borrowing or not remote_ok) else None) or (
             None if remote_ok else _plain(connection.get("text")) or None)
         covers = None if whole else _covering(state, provider, rows, borrowing)
-        next_up = _next_up(view)
+        next_up = _next_up(view, provider)
         lines = []
         for account in rows:
             if account.get("active"):
@@ -1045,6 +1083,9 @@ def _entries(section, state, provider, rows, active, now, targets) -> list:
                            t("bar.switchTo", what=_what(provider)))
         entries = [MenuItem(header, header=True, enabled=False)]
         for account, command, why in lines:
+            if provider == "codex" and not section.remote and not borrowing and account["id"] in (
+                    (view.get("settings") or {}).get("codex_excluded") or ()):
+                account = {**account, "excluded": True}
             text = _entry_words(account, now, display, next_up=next_up, why=why)
             entries.append(MenuItem(text, checked=True) if account.get("active") else
                            MenuItem(text, command, enabled=bool(command)))
@@ -1157,7 +1198,8 @@ def _outs(plan, view, now) -> list:
     elif provider == "antigravity":
         found = _agy_outs(row, now)
     else:
-        found = [(one.name, one.reset) for one in limits(row, now) if one.left is not None and one.left <= OUT and not one.locked]
+        found = [(one.name, None if row.get("restriction") else one.reset) for one in limits(row, now)
+                 if one.left is not None and one.left <= OUT and not one.locked]
     return [max(found, key=lambda one: math.inf if one[1] is None else one[1])] if found else []
 
 
@@ -1224,7 +1266,11 @@ def switch_prompt(plan, note: str | None = None, *, mac: str | None = None, view
         consumers = running.get("codex_consumers") or []
         how.append(WORDS["sheet.codexHow"] if consumers else t("plan.codexNext", **words))
         if consumers:
-            runs += [_consumers_line(consumers), WORDS["bar.endInWindow"]]
+            runs.append(_consumers_line(consumers))
+            if plan.get("tip"):
+                runs.append(plan["tip"])
+            if any(row.get("kind") in ("tui", "app_server_child") for row in consumers):
+                runs.append(WORDS["bar.endInWindow"])
     else:
         consumers = running.get("agy_consumers") or []
         how.append(WORDS["sheet.agyHow"] if consumers else t("plan.agyNext", **words))

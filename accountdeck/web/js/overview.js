@@ -30,8 +30,8 @@
   const terminals = (ctx) => AD.model.accounts(TERMINALS, ctx.state);
   const many = (n, one, more) => (n === 1 ? one : t(more, { n }));
 
-  /** Whether the overview stands on the page: the Mac you look at has Claude Code accounts of its own to speak of. */
-  const shows = (ctx) => !!ctx.state && !ctx.device && terminals(ctx).length > 0;
+  const codex = (ctx) => AD.model.accounts('codex', ctx.state);
+  const shows = (ctx) => !!ctx.state && !ctx.device && (terminals(ctx).length > 0 || codex(ctx).length > 0);
 
   /** An account's name; a click brings its row into view. */
   function nameLink(label, id) {
@@ -180,41 +180,87 @@
       el('p', 'figure-line', el('span', { class: 'figure', dataset: { tone: AD.model.tone(binding.left) || null } }, `${AD.model.shown(binding.left, ctx)}%`),
         el('span', 'figure__unit', AD.accounts.unitOf(ctx))),
       el('p', 'figure-caption', t(O.limitCaption, { window: binding.name }),
-        left > 0 ? ` · ${t(binding.state === 'out' ? O.backIn : O.resetsIn, { countdown: AD.countdown(left) })}` : null));
+        left > 0 ? ` · ${t(binding.state === 'out' && !binding.restricted ? O.backIn : O.resetsIn, { countdown: AD.countdown(left) })}` : null));
   }
 
-  function inUseCard(ctx) {
+  function inUseCard(ctx, app = TERMINALS) {
     const [O, H] = [AD.copy.overview, AD.copy.hero];
-    const heading = ctx.away ? t(O.inUseOn, { mac: ctx.mac.name }) : O.inUse;
-    const account = AD.model.inUse(TERMINALS, ctx.state);
+    const isCodex = app === 'codex';
+    const key = isCodex ? 'codex' : 'inuse';
+    const heading = ctx.away ? t(isCodex ? O.codexInUseOn : O.inUseOn, { mac: ctx.mac.name }) : isCodex ? O.codexInUse : O.inUse;
+    const account = AD.model.inUse(app, ctx.state);
     if (!account) {
       // In a Linked Mac's own view: the server's pick of an account that can come here, or its reason that none can.
-      const link = ctx.own && AD.macs ? AD.macs.nothing(TERMINALS, ctx) : null;
-      return card('inuse', heading, el('div', 'figure-block', el('p', 'ov-title', ctx.own ? O.nobodyHere : ctx.away ? O.nobodyThere : O.nobody),
-        link || (ctx.own ? null : el('p', 'ov-line', O.nobodyLine))));
+      const link = ctx.own && AD.macs ? AD.macs.nothing(app, ctx) : null;
+      return card(key, heading, el('div', 'figure-block', el('p', 'ov-title', ctx.own ? O.nobodyHere : ctx.away ? O.nobodyThere : O.nobody),
+        link || (ctx.own ? null : el('p', 'ov-line', isCodex ? O.codexNone : O.nobodyLine))));
     }
     const signedOut = AD.model.signedOut(account, ctx);
     const down = !ctx.loading && (signedOut || account.health === 'on_hold');
     const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : null;
-    const meta = [plan, account.email ? mask(account.email) : null].filter(Boolean).join(' · ');
+    const meta = [account.workspace ? mask(account.workspace) : null, plan, account.email ? mask(account.email) : null].filter(Boolean).join(' · ');
     const chip = AD.accounts.chip(account, ctx);
     const who = el('div', 'who', avatar(account.label, { size: 'large', active: !down, muted: down }),
       el('div', 'who__text', el('p', 'who__name', nameLink(account.label, account.id)), meta ? el('p', { class: 'who__meta', title: meta }, meta) : null,
-        creditLine(account), chip ? el('p', 'who__chip', chip) : null));
+        isCodex ? null : creditLine(account), chip ? el('p', 'who__chip', chip) : null));
     const found = AD.model.limits(account, ctx);
     const limits = [...found.columns.filter((limit) => limit.state !== 'none'), found.fable, ...found.extras].filter(Boolean);
     // Nothing works with it: words where the number was. The Sign-ins due card has the button; a Linked Mac's own view
     // has none for the Main Mac's sign-in, so there the card says where to sign in.
     const why = !signedOut ? mask((account.error || {}).message) : AD.accounts.borrowed(account, ctx) && account.place !== 'here' ? t(H.signedOutThere, { main: ctx.main }) : null;
-    const foot = ctx.linked && AD.macs ? AD.macs.foot(account, ctx) : null;      // it goes back, it was asked for
-    return card('inuse', heading, [
+    const foot = !isCodex && ctx.linked && AD.macs ? AD.macs.foot(account, ctx) : null;
+    return card(key, heading, [
       who,
+      isCodex && account.restriction && !down ? el('p', 'ov-line tone-warn', account.restriction) : null,
       down ? el('div', 'figure-block', el('p', 'ov-title', signedOut ? H.signedOut : AD.copy.row.onHold), why ? el('p', 'ov-line', why) : null)
-        : [figure(account, ctx), el('div', 'limits', limits.map((limit) => AD.accounts.limit(limit, account, ctx, { compact: true })))],
+        : [figure(account, ctx), el('div', 'limits', (isCodex ? limits.slice(0, 2) : limits).map((limit) => AD.accounts.limit(limit, account, ctx, { compact: true })))],
       foot,
       account.saved === false ? el('div', 'card__foot', el('span', null, AD.copy.row.notSaved),
         el('span', 'card__actions', button(AD.copy.row.save, () => AD.accounts.save(account), { kind: 'small', key: 'save', disabled: ctx.off }))) : null,
-    ], { aside: headline(account, ctx) });
+    ], { aside: isCodex ? codexStatus(ctx) : headline(account, ctx) });
+  }
+
+  function codexStatus(ctx) {
+    const O = AD.copy.overview;
+    const running = ctx.state.providers.codex.running;
+    const n = running.consumers.length;
+    const status = running.daemon === null ? O.codexUnknown : n ? many(n, O.codexRunning, O.codexRunningMany)
+      : running.daemon ? O.codexDaemon : O.codexClosed;
+    return el('span', 'ov-codex__status', icon('terminal', { small: true }), status);
+  }
+
+  function codexNext(ctx) {
+    const O = AD.copy.overview;
+    const auto = ctx.state.providers.codex.autoswitch;
+    if (!auto || ctx.own || ctx.away) return null;
+    const rows = codex(ctx);
+    const pick = rows.find((one) => one.id === auto.next_up);
+    const limit = pick && AD.model.limits(pick, ctx).binding;
+    const alone = rows.every((one) => one.active);
+    const at = ctx.display === 'used' ? auto.threshold : 100 - auto.threshold;
+    const unit = AD.accounts.unitOf(ctx);
+    const then = auto.ready.slice(1, 1 + QUEUE_SHOWN).map((id) => rows.find((row) => row.id === id)).filter(Boolean)
+      .map((row) => {
+        const tight = AD.model.limits(row, ctx).binding;
+        const room = tight ? t(O.codexPick, { n: AD.model.shown(tight.left, ctx), unit, limit: tight.name }) : null;
+        return { ...row, detail: room };
+      });
+    const waits = rows.filter((row) => !row.active && auto.skipped[row.id]).slice(0, QUEUE_SHOWN)
+      .map((row) => ({ ...row, skip: auto.skipped[row.id] }));
+    const tools = el('div', 'card__tools',
+      button('', () => AD.app.run('settings', 'codex'), { kind: 'icon', icon: 'gear', label: O.codexSettings, title: O.codexSettings, key: 'codex-settings', disabled: ctx.connection !== 'ok' }),
+      AD.parts.toggle(O.codexToggle, auto.enabled, (on) => AD.api.settings({ codex_autoswitch: on }),
+        { disabled: ctx.off || ctx.readOnly || ctx.connection !== 'ok' }));
+    return card('codex-next', O.codexNext, [
+      pick ? el('div', 'ov-next', avatar(pick.label), el('div', 'who__text',
+        el('p', 'who__name', nameLink(pick.label, pick.id)), limit ? el('p', 'who__meta', t(O.codexPick, { n: AD.model.shown(limit.left, ctx), unit, limit: limit.name })) : null),
+        AD.accounts.act(pick, ctx, { primary: true }))
+        : el('p', 'ov-line', ctx.loading ? AD.copy.loading.reading : alone ? O.codexAlone : O.codexUnavailable),
+      !alone && pick ? el('p', 'ov-line', auto.enabled ? t(O.codexOn, { at, unit }) : O.codexOff) : null,
+      auto.enabled && pick && auto.hold ? hold(auto, ctx) : null,
+      !ctx.loading && then.length ? queueList('codex-then', O.then, then, true) : null,
+      !ctx.loading && waits.length ? queueList('codex-waits', O.waitingList, waits, false) : null,
+    ], { aside: tools });
   }
 
   // ---- Auto-switch ------------------------------------------------------------------------------------------
@@ -255,7 +301,7 @@
   }
 
   function queueRow(row) {
-    const why = row.skip ? mask(row.skip) : isNumber(row.room) ? t(AD.copy.overview.room, { n: Math.round(row.room) }) : '';
+    const why = row.detail || (row.skip ? mask(row.skip) : isNumber(row.room) ? t(AD.copy.overview.room, { n: Math.round(row.room) }) : '');
     return el('li', { class: 'queue__row', key: row.id }, nameLink(row.label, row.id), el('span', { class: 'queue__why', title: why }, why));
   }
 
@@ -375,8 +421,11 @@
 
   function draw(ctx) {
     if (!shows(ctx)) return null;
-    if (ctx.own) return [inUseCard(ctx)];
-    return [totalCard(ctx), dueCard(ctx), inUseCard(ctx), autoCard(ctx), resetCard(ctx), fableCard(ctx)];
+    const cli = terminals(ctx).length > 0;
+    const openai = codex(ctx).length ? [inUseCard(ctx, 'codex'), codexNext(ctx)] : [];
+    if (!cli) return openai;
+    if (ctx.own) return [inUseCard(ctx), ...openai];
+    return [totalCard(ctx), dueCard(ctx), inUseCard(ctx), autoCard(ctx), ...openai, resetCard(ctx), fableCard(ctx)];
   }
 
   AD.app.view('overview', { name: 'the overview', draw });

@@ -46,7 +46,7 @@
     const soon = when(limit.reset, ctx);
     if (!soon) return '';
     if (inRow) return soon;
-    if (place === 'card') return t(limit.state === 'out' ? H.back : H.resets, { when: soon });
+    if (place === 'card') return t(limit.state === 'out' && !limit.restricted ? H.back : H.resets, { when: soon });
     const clock = AD.clock(limit.reset);
     return t(D.resetWhen, { when: soon === clock ? clock : `${clock} (${soon})` });
   }
@@ -86,7 +86,7 @@
     if (limit.state === 'unknown') return { text: W.notReported };
     const left = limit.reset === null ? 0 : ctx.until(limit.reset);
     if (left <= 0 || !/^(live|out)$/.test(limit.state)) return null;
-    const out = limit.state === 'out';
+    const out = limit.state === 'out' && !limit.restricted;
     return { text: t(out ? W.backIn : W.resetsIn, { countdown: AD.countdown(left) }), tone: out ? 'bad' : left <= 3600 ? 'soon' : null, title: t(W.resetsAt, { clock: AD.clock(limit.reset) }) };
   }
 
@@ -106,7 +106,9 @@
     const tone = !known ? 'unknown' : out ? 'bad' : AD.model.tone(item.left);
     const said = noteOf(item, ctx, AD.model.held(account));
     const note = said ? el(compact ? 'span' : 'p', { class: 'limit__note', title: said.title, dataset: { tone: said.tone } }, said.icon ? icon(said.icon, { small: true }) : null, said.text) : null;
-    const auto = account.provider === 'claude_cli' && GATING.has(item.kind) ? ((ctx.state.providers || {}).claude_cli || {}).autoswitch : null;
+    const watches = account.provider === 'claude_cli' ? GATING.has(item.kind)
+      : account.provider === 'codex' && !ctx.own && !ctx.away && ['session', 'weekly'].includes(item.kind) && !codexExcluded(account, ctx);
+    const auto = watches ? ((ctx.state.providers || {})[account.provider] || {}).autoswitch : null;
     const notch = auto && auto.enabled && typeof auto.threshold === 'number' ? (ctx.display === 'used' ? auto.threshold : 100 - auto.threshold) : null;
     const aside = item.elsewhere ? el('p', { class: 'limit__aside', title: W.elsewhereTip }, icon('lock', { small: true }), W.elsewhere)
       : item.kind === 'session' && account.temporary_limit ? el('p', { class: 'limit__aside', title: W.temporaryTip }, icon('info', { small: true }), W.temporary) : null;
@@ -250,6 +252,10 @@
     const name = label(account);
     if (ctx.readOnly) return null;
     if (account.saved === false) return button(R.save, () => save(account), { disabled: ctx.off });
+    if (account.active && account.provider === 'codex' && ctx.state.providers.codex.new_login === account.id) {
+      return button(R.useNewLogin, () => AD.app.run('switch', { provider: 'codex', id: account.id }),
+        { kind: 'primary', disabled: ctx.off || !!ctx.running });
+    }
     const signedOut = AD.model.signedOut(account, ctx);
     if (signedOut || (obstacle(account, ctx) || {}).signIn) {
       // The Main Mac's sign-in is renewed where the deck is kept, and the picker marks that Mac; one that is this Mac's own
@@ -280,6 +286,15 @@
   const copyEmail = (account) => navigator.clipboard.writeText(account.email)
     .then(() => AD.toast(t(AD.copy.toast.copied, { what: maskEmail(account.email) }), 'good'));
 
+  const codexExcluded = (account, ctx) => !ctx.away && !ctx.own && (ctx.mine.settings.codex_excluded || []).includes(account.id);
+
+  function includeCodex(id, include) {
+    const ids = new Set(AD.app.context.mine.settings.codex_excluded || []);
+    if (include) ids.delete(id);
+    else ids.add(id);
+    return AD.api.settings({ codex_excluded: [...ids] });
+  }
+
   /** What the menu and the detail both offer, as menu lines: Rename…, Leave Out of Auto-Switch, Remove…; null for what this
    * account doesn't have. */
   function deckActions(account, ctx) {
@@ -287,8 +302,9 @@
     const { provider, id } = account;
     return {
       rename: { text: M.rename, disabled: ctx.off, run: () => AD.app.run('rename', { provider, id }) },
-      leaveOut: provider !== 'claude_cli' ? null
-        : { text: account.excluded ? M.letUse : M.leaveOut, disabled: ctx.off, run: () => ctx.action('cli-exclude', { id, excluded: !account.excluded }) },
+      leaveOut: provider === 'codex' && !ctx.away && !ctx.own
+        ? { text: codexExcluded(account, ctx) ? M.letUse : M.leaveOut, disabled: ctx.off, run: () => includeCodex(id, codexExcluded(account, ctx)) }
+        : provider === 'claude_cli' ? { text: account.excluded ? M.letUse : M.leaveOut, disabled: ctx.off, run: () => ctx.action('cli-exclude', { id, excluded: !account.excluded }) } : null,
       remove: {
         text: account.active ? M.removeInUse : account.place === 'other' ? M.removeLent : M.remove, destructive: true,
         disabled: ctx.off || !!account.active || LENT.has(account.place), run: () => AD.app.run('remove', { provider, id }),
@@ -341,6 +357,6 @@
 
   AD.accounts = {
     label, when, day, timing, spoken, limit, valueOf, noteOf, unitOf, borrowed, onlyThere, obstacle, covering, importing,
-    isOpen, open, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more,
+    isOpen, open, nameButton, resetsOf, chip, act, save, deckActions, linkEntries, more, codexExcluded, includeCodex,
   };
 })();

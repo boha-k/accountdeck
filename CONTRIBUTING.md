@@ -61,7 +61,8 @@ Pull requests also run `tools/upgrade_test.sh` (old versions installed and updat
 `tools/mac_package_test.sh` (the release package installs and `get.sh` installs it). Both install under a
 temporary prefix, never over your own AccountDeck; the comment at the top of each says how to run it.
 
-Demo scenarios include `typical`, `terminal`, `ultra`, `mixed`, `runway`, `resets-soon`, `outage`, `fifty`,
+Demo scenarios include `typical`, `terminal`, `ultra`, `mixed`, `codex` (a nearly full account and two eligible
+workspaces for switching or Undo), `runway`, `resets-soon`, `outage`, `fifty`,
 `first-run`, `update-available` (the update prompt, with a stand-in for GitHub), `antigravity` (a running `agy`,
 an unsaved sign-in and one needing a new sign-in), `antigravity-recover` (a switch waiting for Recover) and
 the `link-*` scenarios, each Mac's view of a link (`link-main`, `link-linked`, `link-merge`, `link-copied` and

@@ -301,18 +301,74 @@ def report_status(memory, now):
     return {"down": down, "accounts": count, "kinds": sorted(kinds)}
 
 
+def _token_summary(answer):
+    """Only the numeric activity counters of account/usage/read belong in the dashboard."""
+    summary = answer.get("summary") if isinstance(answer, dict) else None
+    if not isinstance(summary, dict):
+        return None
+    fields = ("lifetimeTokens", "peakDailyTokens", "currentStreakDays", "longestStreakDays",
+              "longestRunningTurnSec", "totalTokens")
+    return {key: summary[key] for key in fields if type(summary.get(key)) is int and 0 <= summary[key] <= 2**53 - 1} or None
+
+
+CODEX_RESTRICTIONS = {
+    "workspace_owner_credits_depleted": "The workspace is out of credits",
+    "workspace_member_credits_depleted": "Your workspace credits are used up",
+    "workspace_owner_usage_limit_reached": "The workspace reached its usage limit",
+    "workspace_member_usage_limit_reached": "You reached your workspace usage limit",
+    "spend_control": "The workspace spending limit was reached",
+    "not_allowed": "OpenAI has paused included usage",
+}
+
+
+def codex_restriction(usage):
+    """Why an ordinary Codex window is blocked independently of its percentage."""
+    for window in usage.get("windows") or ():
+        if isinstance(window, dict) and window.get("kind") in ("session", "weekly"):
+            code = _text(window.get("blocked"))
+            if code and code != "rate_limit_reached":
+                return CODEX_RESTRICTIONS.get(code, "OpenAI has restricted usage")
+    if usage.get("permission_unknown"):
+        return "OpenAI hasn’t confirmed access"
+    return None
+
+
+def _credit_amount(value):
+    return value if isinstance(value, str) and re.fullmatch(r"-?[0-9]{1,16}(?:\.[0-9]{1,12})?", value) else number(value)
+
+
+def _allowance(individual):
+    """Only the amount, unit and refill belong in a reading. Never copy arbitrary
+    provider fields. An unlimited cap's remaining percentage is a placeholder."""
+    if not isinstance(individual, dict):
+        return None
+    unit = individual.get("unit", "credit")
+    used = _credit_amount(individual.get("used"))
+    limit = "unlimited" if individual.get("limit") == "unlimited" else _credit_amount(individual.get("limit"))
+    if unit not in ("credit", "usd") or used is None or limit is None:
+        return None
+    return {"unit": unit, "limit": limit, "used": used, "resetsAt": timestamp(individual.get("resetsAt"))}
+
+
 def codex_usage(data, tokens=None, *, now=None):
     windows, raw, credits = [], [], []
-    buckets = data.get("rateLimitsByLimitId") if isinstance(data.get("rateLimitsByLimitId"), dict) else {}
-    default = data.get("rateLimits") if isinstance(data.get("rateLimits"), dict) else None
-    if not buckets and default is not None:
-        buckets = {default.get("limitId") or "codex": default}
-    main = default.get("limitId") if default is not None else None
-    if main not in buckets:
-        main = "codex" if "codex" in buckets else None
+    # A helper can give the ordinary limits in the single-bucket view and only model
+    # limits in the map. Keep both, preferring the map where the two overlap.
+    by_id = data.get("rateLimitsByLimitId")
+    buckets = dict(by_id) if isinstance(by_id, dict) else {}
+    default = data.get("rateLimits")
+    if isinstance(default, dict):
+        default_id = _text(default.get("limitId")) or "codex"
+        named = buckets.get(default_id)
+        buckets[default_id] = {**default, **named} if isinstance(named, dict) else default
     for key, bucket in buckets.items():
         if not isinstance(bucket, dict):
             continue
+        # Without a Codex bucket, app-server copies its first snapshot into rateLimits.
+        # That can be a model quota. Only codex (including a legacy unnamed bucket)
+        # describes the whole account.
+        ordinary = (key == "codex" and bucket.get("limitId") in (None, "codex")
+                    and not _text(bucket.get("normalModelSlug")))
         group = _text(bucket.get("limitName")) or key
         name = _text(bucket.get("limitName")) or ("Codex" if key == "codex" else title(key))
         own = []
@@ -326,9 +382,8 @@ def codex_usage(data, tokens=None, *, now=None):
             wid = f"{key}:{slot}"      # v1 ids, so history and alert latches carry over
             raw.append({"key": wid, "used": used, "reset": reset})
             span, short = _span_label(minutes, slot), _span_short(minutes, slot)
-            if key == main:
-                # The default bucket always gates: primary → session, secondary → weekly,
-                # unless the reported duration says otherwise.
+            if ordinary:
+                # Primary → session, secondary → weekly, unless the duration says otherwise.
                 weekly = minutes == WEEKLY_MINUTES or (minutes != SESSION_MINUTES and slot == "secondary")
                 kind, label, model = ("weekly" if weekly else "session"), span, None
             else:
@@ -336,10 +391,14 @@ def codex_usage(data, tokens=None, *, now=None):
                 label, short = f"{name} {span[0].lower()}{span[1:]}", f"{name} {short}"
                 model = name if kind == "model" else None
             own.append(_window(wid, kind, label, short, model, minutes, used, reset,
-                               group=group, scope=None if key == main else group))
+                               group=group, scope=None if ordinary else group))
         reached = _text(bucket.get("rateLimitReachedType"))
+        if reached and reached not in CODEX_RESTRICTIONS and reached != "rate_limit_reached":
+            reached = "restricted"
         # ordinaryUsageAllowed=false is authoritative for the default bucket even without a reached type.
-        blocked = reached or ("not_allowed" if key == main and data.get("ordinaryUsageAllowed") is False else None)
+        blocked = "spend_control" if bucket.get("spendControlReached") is True else reached
+        if ordinary and not blocked and data.get("ordinaryUsageAllowed") is False:
+            blocked = "not_allowed"
         if blocked:
             full = [w for w in own if w["used"] is not None and w["used"] >= 100]
             for window in full or own:
@@ -347,24 +406,31 @@ def codex_usage(data, tokens=None, *, now=None):
         windows.extend(own)
         credit = bucket.get("credits")
         if isinstance(credit, dict):
-            credits.append({"label": f"{name} credits", "balance": credit.get("balance"),
-                            "unlimited": credit.get("unlimited"), "hasCredits": credit.get("hasCredits")})
-        individual = bucket.get("individualLimit")
-        if isinstance(individual, dict):
-            # Extra allowances are preserved as details, never flattened into a false percentage.
-            credits.append({"label": f"{name} allowance", "details": scalars(individual)})
+            balance = _credit_amount(credit.get("balance"))
+            unlimited, has = credit.get("unlimited"), credit.get("hasCredits")
+            if balance is not None or isinstance(unlimited, bool) or isinstance(has, bool):
+                credits.append({"label": f"{name} credits", "balance": balance,
+                                "unlimited": unlimited if isinstance(unlimited, bool) else None,
+                                "hasCredits": has if isinstance(has, bool) else None})
+        if allowance := _allowance(bucket.get("individualLimit")):
+            credits.append({"label": f"{name} allowance", "details": allowance})
     resets = data.get("rateLimitResetCredits")
-    if resets is not None:
-        credits.append({"label": "Limit reset credits", "details": _without_ids(scalars(resets)) if isinstance(resets, dict)
-                        else resets})
+    if isinstance(resets, dict) and number(resets.get("availableCount")) is not None:
+        credits.append({"label": "Limit reset credits", "details": {"availableCount": resets["availableCount"]}})
     # What a use needs of each credit (its id above all) goes to the service on the side (`take_codex_resets`), never
     # into the reading: a reading reaches the state, the history and the database's snapshots.
     _answer.codex_resets = codex_reset_credits(resets)
     allowed = data.get("ordinaryUsageAllowed")
+    details = tokens if isinstance(tokens, dict) else {}
+    workspace = _plain(details.get("workspaceName"))
+    plan = plan_text(details.get("planType"))
     return {"checked": time.time() if now is None else now, "windows": _shown(windows), "raw_windows": raw,
             "credits": credits, "reset_credits": reset_credits(resets),
             "ordinaryUsageAllowed": allowed if isinstance(allowed, bool) else None,
-            "tokens": scalars((tokens or {}).get("summary") or {}) or None}
+            **({"permission_unknown": True} if "ordinaryUsageAllowed" in data and not isinstance(allowed, bool) else {}),
+            "tokens": _token_summary(tokens),
+            **({"workspace": workspace[:80]} if workspace else {}),
+            **({"plan": plan} if plan and plan != "unknown" else {})}
 
 
 def reset_credits(resets):
@@ -372,7 +438,8 @@ def reset_credits(resets):
     Credits counted by ``availableCount`` but not listed become one row without an expiry."""
     if not isinstance(resets, dict):
         return []
-    listed = [c for c in resets.get("credits") or [] if available_credit(c)]
+    entries = resets.get("credits")
+    listed = [c for c in entries if available_credit(c)] if isinstance(entries, list) else []
     groups = {}
     for credit in listed:
         key = reset_group(credit)
@@ -422,14 +489,6 @@ def take_codex_resets():
     parsed none since, or that answer carried none."""
     found, _answer.codex_resets = getattr(_answer, "codex_resets", None), None
     return found
-
-
-def _without_ids(details):
-    """Codex's reset credits as the "Limit reset credits" details row shows them: without the credits' ids."""
-    if isinstance(details, dict) and isinstance(details.get("credits"), list):
-        details["credits"] = [{key: value for key, value in credit.items() if key != "id"} if isinstance(credit, dict)
-                              else credit for credit in details["credits"]]
-    return details
 
 
 def claude_reset_block(block):

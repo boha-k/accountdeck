@@ -64,6 +64,47 @@
     return el('span', { title: D.extraHelp }, text);
   }
 
+  function allowance(details, ctx) {
+    const D = AD.copy.detail;
+    const { used, limit, unit = 'credit', resetsAt } = details || {};
+    const numeric = (n) => (typeof n === 'number' || (typeof n === 'string' && n.trim())) && Number.isFinite(Number(n));
+    if (!['credit', 'usd'].includes(unit) || !numeric(used) || !(limit === 'unlimited' || numeric(limit))) return null;
+    const amount = (n) => Number(n).toLocaleString(undefined, unit === 'usd'
+      ? { style: 'currency', currency: 'USD', maximumFractionDigits: 4 } : { maximumFractionDigits: 4 });
+    const words = limit === 'unlimited' ? t(D.noCap, { used: amount(used) }) : t(D.allowance, { used: amount(used), limit: amount(limit) });
+    const reset = Number.isFinite(resetsAt) && ctx.until(resetsAt) > 0 ? t(D.refill, { when: AD.date(resetsAt) }) : null;
+    return [words, reset].filter(Boolean).join(' · ');
+  }
+
+  function codexFacts(account, ctx) {
+    if (account.provider !== 'codex') return [];
+    const D = AD.copy.detail;
+    const facts = [];
+    for (const row of account.credits || []) {
+      const cap = allowance(row.details, ctx);
+      if (cap) {
+        facts.push([row.details.unit === 'usd' ? row.label : t(D.inCredits, { label: row.label }), cap]);
+        continue;
+      }
+      const balance = typeof row.balance === 'number' || (typeof row.balance === 'string' && row.balance.trim())
+        ? Number(row.balance) : null;
+      const amount = row.unlimited === true ? D.unlimited : Number.isFinite(balance)
+        ? balance.toLocaleString(undefined, { maximumFractionDigits: 4 })
+        : row.hasCredits === true ? D.hasCredits : row.hasCredits === false ? D.noCredits : null;
+      if (amount) facts.push([row.label, amount]);
+    }
+    const usage = account.tokens || {};
+    const tokens = Number.isSafeInteger(usage.lifetimeTokens) ? 'lifetimeTokens' : 'totalTokens';
+    for (const key of [tokens, 'peakDailyTokens', 'currentStreakDays', 'longestStreakDays', 'longestRunningTurnSec']) {
+      const value = usage[key];
+      if (!Number.isSafeInteger(value) || value < 0) continue;
+      const text = key.endsWith('Days') ? (value === 1 ? D.day : t(D.days, { n: value }))
+        : key.endsWith('Sec') ? AD.countdown(value) : value.toLocaleString();
+      facts.push([D[key], text]);
+    }
+    return facts;
+  }
+
   // How old its numbers are, and why they are not newer.
   function checked(account, ctx) {
     const D = AD.copy.detail;
@@ -82,10 +123,13 @@
     const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : null;
     const rows = [
       [D.email, account.email ? el('span', 'selectable', maskEmail(account.email)) : null],
+      [D.workspace, account.workspace ? maskEmail(account.workspace) : null],
+      [D.restriction, account.restriction],
       [D.plan, plan],
       [D.signedIn, signedInUntil(account, ctx)],
       [D.where, keptOn(account, ctx)],
       [D.extra, extraUsage(account)],
+      ...codexFacts(account, ctx),
       [D.checked, checked(account, ctx)],
     ];
     return el('dl', 'facts', rows.filter(([, value]) => value).map(([name, value]) => [el('dt', null, name), el('dd', null, value)]));

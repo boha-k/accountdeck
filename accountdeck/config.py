@@ -97,7 +97,7 @@ class Paths:
     claude_projects: Path
     claude_user_config: Path
     codex_home: Path
-    codex_exe: Path | None             # None live: found at run time (PATH, ~/.local/bin, ChatGPT.app)
+    codex_exe: Path | None             # None live: found at run time (facts_mac.codex_exe)
     # Antigravity (`agy`): its sign-in is a login-keychain item, not a file; AccountDeck reads this folder only
     # to see whether agy fell back to a token file (`agy_file_stores`) and never writes under it.
     gemini_home: Path                  # ~/.gemini
@@ -320,6 +320,13 @@ SETTINGS_SCHEMA = {
     "cli_order": Setting("choice", "soonest_reset", ("soonest_reset", "most_room", "manual")),
     "cli_manual_order": Setting("ids", []),
     "cli_early_switch": Setting("bool", True),
+    # This Mac only. Codex reads its login at startup, so an automatic switch waits for every
+    # consumer and the daemon to exit on their own. It never borrows an account.
+    "codex_autoswitch": Setting("bool", False),
+    "codex_threshold": Setting("int", 95, low=50, high=99),
+    "codex_order": Setting("choice", "most_room", ("most_room", "soonest_reset", "manual")),
+    "codex_manual_order": Setting("ids", []),
+    "codex_excluded": Setting("ids", []),
     "usage_display": Setting("choice", "left", ("used", "left")),
     "confirm_when_idle": Setting("bool", True),
     "sort": Setting("choice", "stable", ("stable", "best", "resets", "attention", "name", "manual")),
@@ -336,6 +343,7 @@ SETTINGS_SCHEMA = {
     # The menu bar item (platform/statusbar_mac.py). The app always shows it at start (it holds Quit);
     # turning this off hides it for the rest of the run. The key predates the Mac port ("tray").
     "tray": Setting("bool", True),
+    "menu_bar_source": Setting("choice", "auto", ("auto", "claude_cli", "codex")),
     "start_on_login": Setting("bool", False),
     "cwd": Setting("path", ""),                      # "" = the user's home folder
     "log_level": Setting("choice", "info", LOG_LEVELS),
@@ -373,9 +381,10 @@ SETTINGS_SCHEMA = {
 # quiet hours and appearance, and what only makes sense per Mac (log level, folder, the update check, Claude Desktop's
 # cookie route, Antigravity, auto-borrow, and whether the Main Mac asks before it uses an account another Mac added,
 # which no request from afar may change). Every other public setting is shared: the Main Mac keeps it.
-LOCAL_SETTINGS = frozenset({"tray", "start_on_login", "notifications", "quiet_hours", "density", "usage_display",
+LOCAL_SETTINGS = frozenset({"tray", "menu_bar_source", "start_on_login", "notifications", "quiet_hours", "density", "usage_display",
                             "sort", "log_level", "cwd", "update_check", "agy_usage_on_open", "cookie_route",
-                            "link_auto_borrow", "link_accept_new"})
+                            "link_auto_borrow", "link_accept_new", "codex_autoswitch", "codex_threshold",
+                            "codex_order", "codex_manual_order", "codex_excluded"})
 # Stored settings of earlier builds (Windows and AccountDeck 1 era: taskbar_widget, taskbar_widget_gap,
 # claude_aumid, v1_retired_at, first_run_done) stay in the database untouched; Settings ignores any key
 # the schema does not know, so an old data folder loads unchanged and a downgrade still finds them.

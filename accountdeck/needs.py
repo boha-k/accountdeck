@@ -297,7 +297,7 @@ def _report(view):
     elif kind == "switch" and provider != "claude_cli":
         confirmed, back = report.get("verified") != "unconfirmed", _dict(report.get("undo"))
         back_to, back_app = _text(back.get("account")), _app(back.get("provider")) or provider
-        if confirmed:
+        if confirmed or provider == "codex":
             button = _button("undo", "sheet", "switch", provider=back_app, id=back_to) if back_to else None
         else:       # only Claude Desktop's sign-in is looked at again after the switch
             button = _button("check_again", "action", "verify") if provider == "claude" else None
@@ -325,6 +325,8 @@ def _job(view):
             now = _button("switch_now", "sheet", "interrupt", op=op, provider=provider, id=account)
         sessions = [{"name": _text(s.get("name")), "status": _text(s.get("status"))}
                     for s in _rows(pending.get("waiting_on"))]
+        if provider == "codex" and phase == "waiting_idle":
+            step = text
         yield _item("switching", {"label": label, "phase": phase, "text": step or text, "sessions": sessions},
                     actions=[cancel, now], **about)
     elif kind and kind != "switch" and not young:

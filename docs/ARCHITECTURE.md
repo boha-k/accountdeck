@@ -75,6 +75,7 @@ replaces itself when AccountDeck doesn't open at login.
 | Antigravity | `agy_accounts.py`, `providers/antigravity.py` | the fourth app, kept apart from the providers ([below](#antigravity)): its saved accounts, usage on request, Add, Sign In Again, Rename, Remove and Recover; `agy`'s Keychain item, its usage answer and where `agy` is installed |
 | Switching | `switching.py`, `operations.py`, `switch_cli.py`, `cli_locks.py`, `switch_claude.py`, `stop_ladder.py`, `claude_verify.py`, `switch_codex.py`, `switch_antigravity.py` | plan, consent and dispatch shared by all apps; the operation runner; one flow per app |
 | Terminal auto-switch | `cli_policy.py`, `cli_auto.py`, `cli_watch.py` | the decision (pure), acting on it, and reading Claude Code's transcripts for limit errors (read-only) |
+| Codex auto-switch | `codex_auto.py`, `switch_codex.py` | orders the available workspaces, decides when a closed Codex can switch, and checks the decision again in the ordinary switch operation |
 | Limit resets | `resets.py`, `reset_auto.py` | what each account holds, Claude's resets read and the one operation that uses a reset; when a reset is used automatically (off by default, [below](#limit-resets)) |
 | Storage | `core.py`, `config.py` | user-facing errors, atomic writes, the encrypted vault with its generation ring, the SQLite store (schema 2, Antigravity's own table, integrity check, daily backups, restore), write-ahead file transactions, the owner lock; paths, settings and safe mode |
 | Processes | `procs.py`, `platform/libproc.py`, `platform/procs_mac.py`, `activity.py` | process rows, classification and consent, and AccountDeck's own runs of `agy`, each ended at its time limit; read-only libSystem facts; the one place a signal is sent to a program AccountDeck did not start, and the Terminal windows it opens; which of Claude Desktop's Code sessions are working |
@@ -124,12 +125,32 @@ None of this reaches Antigravity, whose usage is read only when the user asks ([
    - **Claude Desktop** (`switch_claude.py`): one stop attempt through `stop_ladder.py` (signals go through
      `procs`, which re-verifies each process against the consent), the sign-in files swapped inside a
      `FileTransaction`, Claude reopened, and `claude_verify.py` checks which account came back.
-   - **Codex** (`switch_codex.py`): waits for Codex sessions to close, then exchanges `~/.codex/auth.json`.
+   - **Codex** (`switch_codex.py`) waits for the agreed sessions to close. On an unlinked Mac usage
+     checks continue until the wait ends. The operation then holds account locks, saves the outgoing login
+     and checks the target with a private app-server. After the encrypted backup it checks the process set
+     and both logins again, exchanges only `~/.codex/auth.json` and reads the result back. A rejected login
+     or a different workspace stops the switch. A manual switch can finish locally when OpenAI is offline.
    - **Antigravity** (`switch_antigravity.py`): waits until no `agy` runs, keeps the outgoing sign-in, writes
      its own record of the switch and puts the target's sign-in in `agy`'s Keychain item, then reads it back
      and checks the account. It never starts, stops or signals `agy`.
 5. A failure rolls back without undoing a later change the app made itself; an interrupted switch is
    settled at start (terminals) or offered as **Recover**.
+
+## Codex sign-in and auto-switch
+
+An Add uses a separate `CODEX_HOME`. The helper reader keeps only the login id and a success flag from
+`account/login/completed`. The tick submits a save when the id matches and the file is complete. An
+early manual check leaves the helper running. Save and Cancel plans belong to one Add. A new login for
+the active account on a standalone Mac can replace the old one only after confirmation. Both file
+digests stay in memory and the offer expires on a change to either login.
+
+`codex_auto.evaluate` orders recent, usable accounts using the same ordering rules as Claude Code.
+The setting and exclusions are local. The tick can submit a switch on a standalone or Main Mac only,
+with no session or daemon using this login. It never stops a process. The operation checks the exact
+choice again under the account locks, after a fresh read with the refresh token blank, and immediately
+before the write. It never renews a login or uses a limit reset. A manual choice, including Undo, holds
+for two hours. The local setting `codex_switch_history` records the account, time and whether the choice
+was manual. No new table or vault format is needed.
 
 ## Antigravity
 
