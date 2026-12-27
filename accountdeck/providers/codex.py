@@ -7,7 +7,7 @@ refresh token the official client holds; refresh mode is reserved for accounts A
 
 Only the file store, ~/.codex/auth.json, is swapped (docs/mac/PLAN.md §1.8, §8). Config leaves
 `codex_exe` unset live, so the CLI is found at run time (facts_mac.codex_exe: PATH, the ~/.local/bin
-launcher resolved to its package binary, the package, then the CLI inside ChatGPT.app). A config.toml
+launcher resolved to its package binary, the package, Homebrew and the bundled CLIs). A config.toml
 that keeps the sign-in in the Keychain ("keyring" or "auto") fails closed with a message saying how to
 switch instead.
 
@@ -28,6 +28,7 @@ can tell an offline Mac, for which nothing was sent.
 from __future__ import annotations
 
 import base64
+from collections import deque
 import contextlib
 from dataclasses import dataclass, replace
 import datetime as dt
@@ -160,7 +161,8 @@ def freshness(profile, now=None):
 
 def fingerprint(profile):
     """sha256[:8] of a profile's refresh token, safe to log across a rotation; None when blank."""
-    token = ((profile or {}).get("tokens") or {}).get("refresh_token") if isinstance(profile, dict) else None
+    tokens = profile.get("tokens") if isinstance(profile, dict) else None
+    token = tokens.get("refresh_token") if isinstance(tokens, dict) else None
     return hashlib.sha256(token.encode()).hexdigest()[:8] if isinstance(token, str) and token else None
 
 
@@ -185,29 +187,73 @@ def classify_rpc_error(error):
     error = error if isinstance(error, dict) else {}
     code, data = error.get("code"), error.get("data")
     info = data.get("codexErrorInfo") if isinstance(data, dict) else None
+    http = None
     if isinstance(info, dict):
-        info = next(iter(info), None)
+        info, fields = next(iter(info.items()), (None, None))
+        if isinstance(fields, dict) and type(fields.get("httpStatusCode")) is int:
+            http = fields["httpStatusCode"]
     info = info if isinstance(info, str) else None
     text = (str(error.get("message", "")) + " " + json.dumps(data, default=str)[:2000]).lower()
     retry = None
     if any(name in text for name in REFRESH_REJECTED):
         kind = "refresh_rejected"
-    elif info == "unauthorized":
+    # An HTTP refusal can arrive inside httpConnectionFailed. Treating that as
+    # offline would let a refused login through a manual switch.
+    elif info == "unauthorized" or http == 401:
         kind = "unauthorized"
-    elif info == "httpConnectionFailed":
-        kind = "network"
+    elif http == 429:
+        kind, retry = "rate_limited", RATE_LIMIT_MARGIN
+    elif http is not None and 400 <= http < 500:
+        kind = "codex"
     elif info is None and code == -32603 and "401" in text:
         kind = "needs_attention"
-    elif info is None and any(hint in text for hint in ("401", "unauthorized", "refresh token", "not logged",
-                                                        "authentication")):
+    elif info in (None, "httpConnectionFailed") and any(hint in text for hint in (
+            "401", "unauthorized", "refresh token", "not logged", "authentication")):
         kind = "unauthorized"
-    elif "429" in text or "rate limit" in text:
+    elif "403" in text or "forbidden" in text:
+        kind = "codex"
+    elif info == "rateLimitExceeded" or "429" in text or "rate limit" in text:
         kind, retry = "rate_limited", RATE_LIMIT_MARGIN
+    elif info == "httpConnectionFailed":
+        kind = "network"
     else:
         kind = "codex"
     detail = info or (str(code) if isinstance(code, int) else None)
     klass = {"network": "network", "rate_limited": "429", "codex": "other"}.get(kind, "4xx")
-    return ProviderError(kind, retry_after=retry, detail=detail, meta={"class": klass, "rpc_code": code})
+    return ProviderError(kind, http=http, retry_after=retry, detail=detail, meta={"class": klass, "rpc_code": code})
+
+
+def _check_workspace(profile, identity):
+    """Check the login before using it. identity_key must keep naming the account the record
+    declares: the link needs it to report a foreign login under the right account (§6.3)."""
+    auth = jwt_claims(profile["tokens"].get("access_token")).get(AUTH_CLAIMS)
+    if isinstance(auth, dict) and auth.get("chatgpt_account_id") not in (None, identity):
+        raise ProviderError("identity", message="The sign-in names two different ChatGPT workspaces. Sign in again.",
+                            meta={"unstarted": True})
+
+
+def _check_account(answer, identity):
+    """Check the selected workspace id when supplied. An email or a display name alone
+    cannot tell two workspaces of the same user apart."""
+    if not isinstance(answer, dict) or "account" not in answer:
+        raise ProviderError("codex", message="Codex did not return account information. Try again.")
+    account = answer["account"]
+    if account is None:
+        raise ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
+    if not isinstance(account, dict) or account.get("type") != "chatgpt":
+        raise ProviderError("identity", message="This is not a Codex subscription login.")
+    routing = answer.get("workspaceRouting")
+    if routing is not None and (not isinstance(routing, dict) or routing.get("chatgptAccountId") != identity):
+        raise ProviderError("identity", message="Codex selected a different ChatGPT workspace.")
+    return account
+
+
+def _check_rates(rates, identity):
+    if not isinstance(rates, dict):
+        raise ProviderError("codex", message="Codex answered something AccountDeck cannot read.")
+    if rates.get("accountId") not in (None, identity):
+        raise ProviderError("identity", message="Codex returned a different account.")
+    return rates
 
 
 class RPC:
@@ -221,7 +267,9 @@ class RPC:
         self.grace, self.monotonic, self.sleep = grace, monotonic, sleep
         self.seq = 0
         self.messages = queue.Queue()
-        self.notifications = []
+        # A login completes asynchronously, sometimes before the start reply. Keep only its
+        # correlation id and outcome. In particular, do not keep provider error text.
+        self.logins = deque(maxlen=4)
         try:
             self.process = procs.spawn_helper(list(command) + ["app-server", "--stdio"], cwd=str(home),
                                               env={"CODEX_HOME": str(home)}, stdin=PIPE, stdout=PIPE,
@@ -247,9 +295,18 @@ class RPC:
         try:
             for line in self.process.stdout:
                 try:
-                    self.messages.put(json.loads(line))
+                    message = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(message, dict):
+                    continue
+                if "method" in message and "id" not in message:
+                    params = message.get("params")
+                    if (message["method"] == "account/login/completed" and isinstance(params, dict)
+                            and isinstance(params.get("loginId"), str) and type(params.get("success")) is bool):
+                        self.logins.append((params["loginId"], params["success"]))
+                    continue
+                self.messages.put(message)
         except (OSError, ValueError):
             pass
         finally:
@@ -284,10 +341,12 @@ class RPC:
             if "method" in message and "id" in message:
                 # This monitor never approves anything the helper asks for.
                 self.send({"id": message["id"], "error": {"code": -32601, "message": "This monitor does not approve actions."}})
-            else:
-                self.notifications.append(message)
         raise ProviderError("network", detail="timeout", meta={"class": "timeout"},
                             message="Codex took too long to respond. Your last reading is kept.")
+
+    def login_result(self, login_id):
+        """True or False for this sign-in alone, None while it is still waiting."""
+        return dict(self.logins.copy()).get(login_id)
 
     def close(self):
         process = self.process
@@ -370,6 +429,8 @@ class Codex:
         ident = tokens.get("account_id") or auth.get("chatgpt_account_id")
         if not ident or not isinstance(ident, str):
             raise DeckError("Codex subscription identity is missing. Sign in with ChatGPT.", "login_needed")
+        if str(profile.get("auth_mode", "")).lower() in ("apikey", "api_key"):
+            raise DeckError("This Codex login uses an API key. Sign in with ChatGPT.", "login_needed")
         return {"identity": ident, "email": claim.get("email") or access.get("email", ""),
                 "plan": auth.get("chatgpt_plan_type", "unknown"), "org": ""}
 
@@ -394,7 +455,7 @@ class Codex:
             result = read_json(self.codex_home / "auth.json")
         except (OSError, ValueError):
             raise DeckError("Sign in to Codex CLI first, or add a new account here.", "login_needed") from None
-        self.identity(result)
+        _check_workspace(result, self.identity(result)["identity"])
         return result
 
     def active_identity(self):
@@ -424,6 +485,10 @@ class Codex:
                 return ActiveIdentity("unknown", reason="api_key")
             ident = identity_key(auth)
             if ident is not None:
+                try:
+                    _check_workspace(auth, ident)
+                except DeckError:
+                    return ActiveIdentity("unknown", reason="partial")
                 return ActiveIdentity("ok", ident)
             reason = "partial"
         return ActiveIdentity("unknown", reason=reason)
@@ -465,10 +530,14 @@ class Codex:
                             "read_only")
         if refresh and persist is None:
             raise ValueError("refresh mode needs persist")
-        if refresh:
-            self._may_renew(profile, identity, left)
         now = self.clock()
         tokens = token_state(profile, now)
+        try:
+            _check_workspace(profile, identity)
+        except ProviderError as exc:
+            return self._failed(exc, refresh, tokens, profile, now)
+        if refresh:
+            self._may_renew(profile, identity, left)
         self.workspace.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="probe-", dir=self.workspace))
         keep = False
@@ -478,7 +547,12 @@ class Codex:
                 prepare(work)
             try:
                 rates, used = self._probe(work, identity, refresh)
-                reading = Reading(usage=codex_usage(rates, used, now=now), source="helper",
+                usage = codex_usage(_check_rates(rates, identity), used, now=now)
+                # A reset count alone says nothing about the workspace's current limits.
+                if not any(w["known"] or w["blocked"] for w in usage["windows"]) and not any(
+                        c.get("balance") is not None or c.get("unlimited") or c.get("hasCredits") for c in usage["credits"]):
+                    raise ProviderError("codex", message="Codex returned no usage limits. Your last reading is kept.")
+                reading = Reading(usage=usage, source="helper",
                                   outcomes=(("helper", "ok", "2xx"),), checked=now, meta={"mode": mode})
             except ProviderError as exc:
                 reading = self._failed(exc, refresh, tokens, profile, now)
@@ -576,29 +650,25 @@ class Codex:
             facts_mac.remove_work_directory(path, self.workspace)
 
     def _probe(self, work, identity, refresh):
-        """(account/rateLimits/read result, account/usage/read result or None) from a helper in `work`."""
+        """Rate limits, plus the selected workspace's display fields and optional token activity."""
         if self.procs is None:
             raise RuntimeError("Codex probes need a process controller.")
         grace = self.timings.helper_refresh_grace if refresh else self.timings.helper_readonly_grace
         with RPC(self.command(), work, procs=self.procs, grace=grace, monotonic=self.monotonic,
                  sleep=self.sleep) as rpc:
             try:
-                found = (rpc.call("account/read", {"refreshToken": refresh}) or {}).get("account")
+                answer = rpc.call("account/read", {"refreshToken": refresh})
             except ProviderError as exc:        # the one request that can spend the token, refused unread?
                 exc.meta["unsent"] = exc.meta.get("rpc_code") in REFUSED_UNREAD
                 raise
-            if found is None:        # Codex dropped a sign-in it could not renew (see the module docstring)
-                raise ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
-            if not isinstance(found, dict) or found.get("type") != "chatgpt":
-                raise ProviderError("identity", message="This is not a Codex subscription login.")
-            rates = rpc.call("account/rateLimits/read")
-            if rates.get("accountId") and rates["accountId"] != identity:
-                raise ProviderError("identity", message="Codex returned a different account. No switch was made.")
+            account = _check_account(answer, identity)
+            rates = _check_rates(rpc.call("account/rateLimits/read"), identity)
             try:
                 used = rpc.call("account/usage/read", timeout=12)
             except ProviderError:
                 used = None
-            return rates, used
+            return rates, {"workspaceName": account.get("workspaceName"), "planType": account.get("planType"),
+                           "summary": used.get("summary") if isinstance(used, dict) else None}
 
     # ---- limit resets (resets.py) ----
     @contextlib.contextmanager
@@ -608,16 +678,13 @@ class Codex:
         identity checks. Yields a ResetSession; the helper and its folder go when the block ends. ProviderError
         before the yield means nothing was asked of the account."""
         identity = self.identity(profile)["identity"]
+        _check_workspace(profile, identity)
         self.workspace.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix="probe-", dir=self.workspace))
         try:
             self.setup_home(work, profile, refresh=False)
             with self._reset_rpc(work) as rpc:
-                found = (rpc.call("account/read", {"refreshToken": False}) or {}).get("account")
-                if found is None:
-                    raise ProviderError("unauthorized", detail="no_account", meta={"class": "4xx"})
-                if not isinstance(found, dict) or found.get("type") != "chatgpt":
-                    raise ProviderError("identity", message="This is not a Codex subscription login.")
+                _check_account(rpc.call("account/read", {"refreshToken": False}), identity)
                 diagnostics.log("codex.reset_session", account=diagnostics.account_ref(account or identity))
                 yield ResetSession(rpc, identity)
         finally:
@@ -659,6 +726,7 @@ class Codex:
         try:
             latest = read_json(path)
             latest_identity = self.identity(latest)["identity"]
+            _check_workspace(latest, latest_identity)
             if fingerprint(latest) is None:
                 raise DeckError("The renewed Codex sign-in is incomplete.", "vault")
         except FileNotFoundError:
@@ -692,7 +760,10 @@ class Codex:
         """Writes a saved auth.json through `tx`. Waiting for consumers, the daemon and verification
         are the engine's steps (§5.5); this refuses non-file stores and incomplete profiles."""
         self.validate_store()
-        self.identity(profile)
+        _check_workspace(profile, self.identity(profile)["identity"])
+        access = profile["tokens"].get("access_token")
+        if not fingerprint(profile) or not isinstance(access, str) or not access.strip():
+            raise DeckError("The saved Codex sign-in is incomplete. Sign in again.", "reauth_required")
         tx.write(self.codex_home / "auth.json", json_bytes(profile))
 
     def sessions(self):
@@ -727,12 +798,7 @@ class ResetSession:
 
     def rates(self):
         """`account/rateLimits/read`, with the probe's check that it is this account's."""
-        rates = self.rpc.call("account/rateLimits/read")
-        if not isinstance(rates, dict):
-            raise ProviderError("codex", message="Codex answered something AccountDeck cannot read.")
-        if rates.get("accountId") and rates["accountId"] != self.identity:
-            raise ProviderError("identity", message="Codex returned a different account.")
-        return rates
+        return _check_rates(self.rpc.call("account/rateLimits/read"), self.identity)
 
     def consume(self, key, credit_id):
         """Uses one credit: `account/rateLimitResetCredit/consume {"idempotencyKey", "creditId"}`. Returns "used",

@@ -45,6 +45,9 @@
       row(S().numbers, null, segments(S().numbers, 'numbers', [['left', S().left], ['used', S().used]], ctx.display, (display) => set({ usage_display: display }))),
       row(S().hideEmails, S().hideEmailsHint, toggle(S().hideEmails, AD.dom.hideEmails(), AD.dom.setHideEmails)),
       features.menu_bar ? onOff(ctx, 'tray', S().menuBar, S().menuBarHint) : null,
+      features.menu_bar && ctx.mine.settings.tray ? row(S().menuBarSource, S().menuBarSourceHint,
+        segments(S().menuBarSource, 'ring', [['auto', S().auto], ['claude_cli', AD.copy.app.claude_cli], ['codex', AD.copy.app.codex]],
+          ctx.mine.settings.menu_bar_source || 'auto', (source) => set({ menu_bar_source: source }))) : null,
       features.start_on_login ? onOff(ctx, 'start_on_login', S().login, S().loginHint) : null,
     ], onOff(ctx, 'confirm_when_idle', S().confirmIdle, S().confirmIdleHint, { shared: true }));
   }
@@ -76,7 +79,54 @@
     theirs = null;
   }
 
+  let autoApp = null;
+
   function autoswitch(ctx) {
+    const selected = autoApp || (!AD.model.accounts(TERMINALS, ctx.mine).length && AD.model.accounts('codex', ctx.mine).length ? 'codex' : TERMINALS);
+    const pick = (id) => {
+      leave();
+      autoApp = id;
+      AD.sheet.say(null);
+      AD.sheet.redraw();
+    };
+    return [
+      el('div', null, segments(S().autoApp, 'auto-app', [[TERMINALS, AD.copy.app.claude_cli], ['codex', AD.copy.app.codex]], selected, pick)),
+      selected === 'codex' ? codexSettings(ctx) : terminalSettings(ctx),
+    ];
+  }
+
+  function codexSettings(ctx) {
+    if (ctx.me.role === 'linked') return el('p', 'form__note', S().codexLinked);
+    const prefs = ctx.mine.settings;
+    const auto = ctx.mine.providers.codex.autoswitch || {};
+    const accounts = AD.model.accounts('codex', ctx.mine).filter((one) => one.saved && !one.remote);
+    const options = ORDERS.map((id, i) => [id, S().orders[i]]);
+    const ids = accounts.map((one) => one.id);
+    const initial = [...new Set([...(auto.ready || []).filter((id) => ids.includes(id)), ...ids])];
+    const choose = (next) => set({ codex_order: next,
+      ...(next === 'manual' && !prefs.codex_manual_order.length ? { codex_manual_order: initial } : null) });
+    const status = (one) => (auto.skipped || {})[one.id] || (one.active ? S().codexCurrent
+      : one.id === auto.next_up ? S().codexNext : S().codexReady);
+    const ownOrder = prefs.codex_order === 'manual';
+    const choices = ownOrder ? list(ctx, ctx.mine, accounts.map((one) => ({ id: one.id, skip: status(one) })), 'codex')
+      : accounts.map((one) => row(one.label, status(one), includeCodex(one, prefs), { key: one.id }));
+    return [
+      group(ours(ctx), [
+        onOff(ctx, 'codex_autoswitch', S().codexOn, S().codexHint),
+        switchPoint(ctx, ctx.mine, 'codex_threshold'),
+        row(S().codexOrder, null, popup(S().codexOrder, options, prefs.codex_order, choose)),
+      ], { key: 'codex-settings', note: auto.enabled && auto.hold ? auto.hold : null }),
+      group(S().codexPool, accounts.length ? choices : row(AD.copy.overview.codexAlone, null, null),
+        { key: 'codex-accounts', note: S().codexPoolHint }),
+    ];
+  }
+
+  function includeCodex(one, prefs) {
+    const label = t(S().codexInclude, { label: mask(one.label) });
+    return toggle(label, !prefs.codex_excluded.includes(one.id), (on) => AD.accounts.includeCodex(one.id, on));
+  }
+
+  function terminalSettings(ctx) {
     const prefs = ctx.mine.settings;
     const state = deck(ctx);
     const app = (state && state.providers[TERMINALS]) || {};
@@ -100,31 +150,33 @@
   // The point where terminals move on is stored as what is used, 50 to 99%, and shown as Show usage as says: 5% left is
   // 95% used. Clicks on its arrows are sent together, once they stop.
   const STEPS_MS = 450;
-  let point = null;                            // the one chosen but not sent yet
-  let timer = null;
+  const points = {};                          // the values chosen but not sent yet, by app
+  const timers = {};
 
   const other = (number, ctx) => (ctx.display === 'used' ? number : 100 - number);       // used ↔ what stands here, both ways
   const inWords = (used, ctx) => t(ctx.display === 'used' ? S().thresholdUsedValue : S().thresholdValue, { at: other(used, ctx) });
 
-  function switchPoint(ctx, state) {
-    const label = ctx.display === 'used' ? S().thresholdUsed : S().threshold;
-    const used = point === null ? ctx.mine.settings.cli_threshold : point;
-    const five = state && AD.model.accounts(TERMINALS, state).some((account) => {
+  function switchPoint(ctx, state, key = 'cli_threshold') {
+    const codex = key === 'codex_threshold';
+    const label = codex ? S().codexPoint : ctx.display === 'used' ? S().thresholdUsed : S().threshold;
+    const used = points[key] ?? ctx.mine.settings[key];
+    const disabled = !codex && ctx.linkDown;
+    const five = !codex && state && AD.model.accounts(TERMINALS, state).some((account) => {
       const [session] = AD.model.limits(account, ctx).columns;
       return !/^(none|unknown)$/.test(session.state);
     });
-    const choose = (number) => { point = Math.max(50, Math.min(99, other(number, ctx))); };
+    const choose = (number) => { points[key] = Math.max(50, Math.min(99, other(number, ctx))); };
     const step = (by) => {
-      choose(other(point === null ? used : point, ctx) + by);
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => AD.dom.busy(document.getElementById('switch-point'), sendPoint()), STEPS_MS);
+      choose(other(points[key] ?? used, ctx) + by);
+      window.clearTimeout(timers[key]);
+      timers[key] = window.setTimeout(() => AD.dom.busy(document.getElementById('switch-point'), sendPoint(key)), STEPS_MS);
       AD.sheet.redraw();
     };
     const type = (event) => {
       const number = /\d+/.exec(event.target.value);
       if (number) choose(Number(number[0]));
-      event.target.value = inWords(point === null ? used : point, ctx);
-      return sendPoint();
+      event.target.value = inWords(points[key] ?? used, ctx);
+      return sendPoint(key);
     };
     const keys = (event) => {
       const by = { ArrowUp: 1, ArrowDown: -1 }[event.key];
@@ -132,21 +184,21 @@
       event.preventDefault();
       return by ? step(by) : type(event);
     };
-    return row(label, five ? S().thresholdHint : S().thresholdHintWeekly, el('div', 'stepper',
-      el('input', { class: 'stepper__value', id: 'switch-point', value: inWords(used, ctx), disabled: ctx.linkDown, 'aria-label': label, autocomplete: 'off', inputmode: 'numeric', on: { change: type, keydown: keys } }),
+    return row(label, codex ? S().codexPointHint : five ? S().thresholdHint : S().thresholdHintWeekly, el('div', 'stepper',
+      el('input', { class: 'stepper__value', id: 'switch-point', value: inWords(used, ctx), disabled, 'aria-label': label, autocomplete: 'off', inputmode: 'numeric', on: { change: type, keydown: keys } }),
       el('div', 'stepper__buttons',
-        button('', () => step(-1), { kind: 'icon', icon: 'chevron-down', label: S().less, disabled: ctx.linkDown }),
-        button('', () => step(1), { kind: 'icon', icon: 'chevron-up', label: S().more, disabled: ctx.linkDown }))), { key: 'point' });
+        button('', () => step(-1), { kind: 'icon', icon: 'chevron-down', label: S().less, disabled }),
+        button('', () => step(1), { kind: 'icon', icon: 'chevron-up', label: S().more, disabled }))), { key });
   }
 
-  function sendPoint() {
-    window.clearTimeout(timer);
-    const chosen = point;
-    if (chosen === null || chosen === AD.app.context.mine.settings.cli_threshold) {
-      point = null;
+  function sendPoint(key) {
+    window.clearTimeout(timers[key]);
+    const chosen = points[key];
+    delete points[key];
+    if (chosen === undefined || chosen === AD.app.context.mine.settings[key]) {
       return Promise.resolve();
     }
-    return set({ cli_threshold: chosen }).finally(() => { if (point === chosen) point = null; });
+    return set({ [key]: chosen });
   }
 
   const ORDERS = ['most_room', 'soonest_reset', 'manual'];
@@ -168,17 +220,20 @@
 
   /** The order as it is now, and what puts each account there or keeps auto-switch from it. My Own Order is changed here:
    * its rows are dragged, or moved with their arrows. */
-  function list(ctx, state, items) {
+  function list(ctx, state, items, provider = TERMINALS) {
     if (!items.length) return row(S().orderEmpty, null, null);
-    const { cli_order: mode, cli_manual_order: saved } = ctx.mine.settings;
-    const own = mode === 'manual' && !ctx.linkDown;
-    const accounts = new Map(AD.model.accounts(TERMINALS, state).map((account) => [account.id, account]));
+    const codex = provider === 'codex';
+    const orderKey = codex ? 'codex_order' : 'cli_order';
+    const idsKey = codex ? 'codex_manual_order' : 'cli_manual_order';
+    const { [orderKey]: mode, [idsKey]: saved } = ctx.mine.settings;
+    const own = mode === 'manual' && (codex || !ctx.linkDown);
+    const accounts = new Map(AD.model.accounts(provider, state).map((account) => [account.id, account]));
     const byId = new Map(items.map((item) => [item.id, item]));
     const known = (ids) => [...ids.filter((id) => byId.has(id)), ...items.map((item) => item.id).filter((id) => !ids.includes(id))];
     const ids = known(held ? held.ids : mode === 'manual' ? saved : []);
     const labelOf = (id) => mask((accounts.get(id) || byId.get(id)).label);
     const keep = async (next, id) => {
-      await set({ cli_manual_order: next, cli_order: 'manual' });
+      await set({ [idsKey]: next, [orderKey]: 'manual' });
       aloud(t(S().orderMoved, { label: labelOf(id), n: next.indexOf(id) + 1 }));
     };
     return el('ol', { class: ['order', own && 'order--own'], role: 'list', dataset: { held: held ? '' : null }, on: own ? grips(ids, keep) : {} }, ids.map((id, i) => {
@@ -188,7 +243,8 @@
       return el('li', { class: 'order__row', key: id, dataset: { held: held && held.id === id ? '' : null } },
         el('span', 'order__rank', i + 1), el('span', 'name', label),
         el('div', 'stepper', el('span', 'order__why num', reason(byId.get(id), accounts.get(id), mode, ctx)),
-          own ? el('div', 'stepper__buttons', to(-1, 'chevron-up', S().moveUp), to(1, 'chevron-down', S().moveDown)) : null));
+          own ? el('div', 'stepper__buttons', to(-1, 'chevron-up', S().moveUp), to(1, 'chevron-down', S().moveDown)) : null,
+          codex ? includeCodex(accounts.get(id), ctx.mine.settings) : null));
     }));
   }
 
@@ -223,7 +279,7 @@
     };
     return {
       pointerdown: (event) => {
-        const grabbed = event.button === 0 && !event.target.closest('button') && event.target.closest('.order__row');
+        const grabbed = event.button === 0 && !event.target.closest('button, input') && event.target.closest('.order__row');
         if (!grabbed || event.currentTarget.hasAttribute('aria-busy')) return;        // the last move is still on its way
         event.currentTarget.setPointerCapture(event.pointerId);
         held = { id: grabbed.dataset.key, start: ids, ids };
@@ -361,13 +417,17 @@
 
   // What a pane has under way when it is left: a switch point not sent yet, a row held, the Main Mac's state.
   function leave() {
-    if (point !== null) AD.dom.busy(null, sendPoint());
+    for (const key of Object.keys(points)) AD.dom.busy(null, sendPoint(key));
     held = null;
     leaveDeck();
   }
 
   /** Open Settings, at one of its panes, or at the one it was left at. */
   function open(id = pane) {
+    if (id === 'codex' || id === 'autoswitch') {
+      autoApp = id === 'codex' ? 'codex' : TERMINALS;
+      id = 'autoswitch';
+    }
     pane = panes().includes(id) ? id : 'general';
     AD.sheet.open((ctx, said) => ({
       view: 'settings', here: true, className: 'settings', label: S().title, onClose: leave,

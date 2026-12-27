@@ -170,6 +170,26 @@ class S1Tests(ScenarioTestCase):
                 self.assertEqual(rig.where(work)["on"], ["Main"])
                 rig.nothing_lost()
 
+    def test_s1_codex_auto_switch_waits_for_the_laptop_to_return_the_sign_in(self):
+        """The Main Mac needs Work, but only the Laptop can use it. Only after it
+        comes back may an automatic switch put Work into the Main Mac's Codex."""
+        rig, main, laptop, work = self.two_macs("codex")
+        home = main.account(HOME, "codex")
+        rig.authority.usage[home["identity"]] = {"rateLimits": {"limitId": "codex", "primary": {
+            "usedPercent": 98, "windowDurationMins": 300, "resetsAt": rig.clock() + 7200}}}
+        lend_and_take(rig, laptop, work)
+        self.assertEqual(main.engine._refresh(home["id"], read_only=True), "ok")
+        main.engine.update_settings({"codex_autoswitch": True})
+        self.assertFalse(laptop.engine.prefs.get("codex_autoswitch"))
+        settle(rig)
+        self.assertEqual((main.live("codex"), laptop.live("codex")), (home["identity"], work.identity))
+        self.assertEqual(rig.where(work)["on"], ["Laptop"])
+        give_back(rig, laptop, work)
+        self.assertEqual(main.engine._refresh(main.account(work)["id"], read_only=True), "ok")
+        settle(rig)
+        self.assertEqual((main.live("codex"), rig.where(work)["on"]), (work.identity, ["Main"]))
+        rig.nothing_lost()
+
     def test_s1_an_account_that_is_kept_says_so_on_both_macs(self):
         """§6.4, found in the first live run: Keep It Here is pressed on the Laptop and only its own link row has it. The
         Main Mac, and the Laptop's view of it, said "Goes back 30 min after the last session there" of an account that

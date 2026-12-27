@@ -40,6 +40,7 @@ SCENARIOS = {
     "resets-soon": "Four windows inside the 15 min / 1 h / 6 h / 24 h buckets; hero at 12m 30s; Back-in and Use-it chips",
     "refilled": "A confirmed refill 4 min old; hero kind refilled",
     "not-started": "Every 5-hour window not started; weekly windows live",
+    "codex": "Codex only, near the switch point with two ready accounts and one waiting for sign-in",
     "codex-blocked": "Codex blocked and ordinaryUsageAllowed=false, reset credits, every Codex account exhausted",
     "needs-signin": "One account reauth_required, one expired (last known 3 h), one web_only",
     "blocked-cloudflare": "error.code=blocked on two inactive accounts, state unchanged, last-known readings",
@@ -118,6 +119,8 @@ PLANS = {
 }
 DEFAULT_SETTINGS = {
     "cli_autoswitch": True, "cli_threshold": 95, "cli_order": "soonest_reset", "cli_manual_order": [], "cli_early_switch": True,
+    "codex_autoswitch": False, "codex_threshold": 95, "codex_order": "most_room",
+    "codex_manual_order": [], "codex_excluded": [],
     "usage_display": "left", "confirm_when_idle": True, "sort": "stable", "density": "auto", "pinned_model": "",
     "use_soon": False, "show_other_limits": False, "cookie_route": True, "alert_low_left": 15, "alerts_enabled": True,
     "quiet_hours": [22, 8], "notify_reset_minutes": 15, "notifications": True, "tray": True, "start_on_login": False,
@@ -252,6 +255,8 @@ def _account(spec, now, pinned, tz, order):
         "raw_windows": raw_windows, "credits": spec.get("credits", []), "tokens": spec.get("tokens"),
         "trend": _trend(raws, now, at),
     }
+    if provider == "codex" and spec.get("workspace"):
+        account["workspace"] = spec["workspace"]
     limit_resets = _limit_resets(spec, now) if at is not None or provider != "codex" else None
     if limit_resets is not None:
         if limit_resets["rows"]:
@@ -575,6 +580,23 @@ def _scenario(name, now):
             _codex("acc_6", "Codex main", [_w("five_hour", 0), _w("seven_day", 20, 432000)], active=True, checked=-60,
                    credential={"state": "live", "expires_in": 518400}),
         ]
+    elif name == "codex":
+        spec.update(claude_running=_claude_running(now, [], desktop=False, foreign=0),
+                    codex_running=_codex_running(now, consumers=False), events=[], accounts=[
+            _codex("acc_1", "Personal", [_w("five_hour", 96, 5400), _w("seven_day", 68, 158400)],
+                   active=True, checked=-30, plan="plus", credential={"state": "live", "expires_in": 520000},
+                   credits=[{"label": "Codex credits", "balance": "32.50", "unlimited": False, "hasCredits": True},
+                            {"label": "Codex allowance", "details": {"unit": "credit", "used": "17.50", "limit": "50",
+                                                                     "resetsAt": now + 86400}}],
+                   tokens={"lifetimeTokens": 1842060, "peakDailyTokens": 97200, "currentStreakDays": 6,
+                           "longestStreakDays": 19, "longestRunningTurnSec": 516}),
+            _codex("acc_2", "Studio", [_w("five_hour", 8, 13900), _w("seven_day", 21, 427200)],
+                   checked=-90, plan="pro", workspace="Design Studio", credential={"state": "fresh", "expires_in": 520000}),
+            _codex("acc_3", "Research", [_w("five_hour", 46, 9000), _w("seven_day", 58, 43200)],
+                   checked=-150, plan="team", workspace="Research Lab", credential={"state": "fresh", "expires_in": 520000}),
+            _codex("acc_4", "Archive", checked=-480, plan="plus", credential={"state": "reauth_required", "last_outcome": "4xx"},
+                   error={"code": "reauth_required", "message": "Sign in with ChatGPT again.", "since": -480}),
+        ])
     elif name == "codex-blocked":
         spec["accounts"] = [
             _claude("acc_1", "Alpha", [_w("five_hour", 12, 12000), _w("seven_day", 30, 300000)], active=True, checked=-100,

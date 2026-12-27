@@ -24,7 +24,7 @@
   function outs(ctx, plan, row) {
     if (row && row !== plan.target) {
       const { binding } = AD.model.limits(row, ctx);
-      return binding && binding.state === 'out' ? [{ window: limitName(binding.name || binding.label), reset: binding.reset }] : [];
+      return binding && binding.state === 'out' ? [{ window: limitName(binding.name || binding.label), reset: binding.restricted ? null : binding.reset }] : [];
     }
     const found = (plan.target.windows || []).filter(isOut);
     const last = found.reduce((one, item) => (one && (one.reset === null || (item.reset !== null && one.reset >= item.reset)) ? one : item), null);
@@ -51,6 +51,9 @@
   function head(ctx, plan, asked) {
     const [before, after] = pair(ctx, plan, asked);
     const label = after ? mask(after.label) : '';
+    if (asked.provider === 'codex' && ctx.state.providers.codex.new_login === asked.id) {
+      return { title: t(AD.copy.sheet.codexReplace, { label }), top: AD.parts.subject(label, after && after.email), replace: true };
+    }
     return {
       title: t(AD.copy.sheet[TITLES[asked.provider][ctx.linked ? 1 : 0]], { mac: ctx.mac.name, label }),
       top: swap(ctx, asked.provider, before, after),
@@ -77,9 +80,10 @@
     return (plan, ctx) => {
       const [S, W] = [AD.copy.sheet, AD.copy.plan];
       const { provider } = asked;
-      const { title, top } = head(ctx, plan, asked);
+      const { title, top, replace } = head(ctx, plan, asked);
       const vars = { mac: ctx.mac.name, label: mask(plan.target.label), old: plan.current ? mask(plan.current.label) : '' };
       const when = IDLE[provider] && IDLE[provider][ctx.linked ? 1 : 0];
+      if (replace) return { title, top, how: [S.codexReplaceHow], verbs: { ok: S.codexReplaceOk, idle: S.codexWhen } };
       const agy = provider === 'antigravity';
       // In the page's own words, so that they say the limit and the time as the numbers above them do; for every app.
       const out = outs(ctx, plan, pair(ctx, plan, asked)[1]);
@@ -105,7 +109,7 @@
     const pending = ctx.state.pending;
     const waited = op && pending && pending.id === op && pending.plan;
     return AD.plans.open({
-      view: 'switch', ask: { provider, id }, action: 'switch', send: { id }, details: provider === 'claude',
+      view: 'switch', ask: { provider, id }, action: 'switch', send: { id }, details: ['claude', 'codex'].includes(provider),
       sheet: words({ provider, id }), asking: (now) => head(now, null, { provider, id }),
       // "Ask before switching when Claude is idle" is off, and Claude is idle.
       straight: (plan) => provider === 'claude' && plan.confirmation_required === false,

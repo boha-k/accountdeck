@@ -1232,8 +1232,9 @@ class Store:
 class FileTransaction:
     """Encrypted write-ahead backup; rollback only bytes still owned by this transaction."""
 
-    def __init__(self, vault, roots, key=None):
+    def __init__(self, vault, roots, key=None, *, before_write=None):
         self.vault = vault
+        self.before_write = before_write
         self.roots = [Path(p).resolve() for p in roots]
         self.key = key or "transaction-" + uuid.uuid4().hex
         self.doc = {"status": "prepared", "at": time.time(), "changes": []}
@@ -1258,6 +1259,14 @@ class FileTransaction:
                   "after": digest(data) if data is not None else None}
         self.doc["changes"].append(change)
         self.save()
+        if self.before_write is not None:
+            try:
+                self.before_write(path, before)
+            except BaseException:
+                # The application still owns this file. A rollback must never touch a write we
+                # did not even start, including when the app just wrote the same bytes we meant to.
+                self.doc["changes"].pop()
+                raise
         if data is None:
             path.unlink(missing_ok=True)
         else:

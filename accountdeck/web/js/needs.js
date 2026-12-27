@@ -170,6 +170,9 @@
     switching: (item) => {
       const { label, phase, sessions = [], text } = item.args;
       if (item.provider === 'claude' && phase === 'waiting_idle') return [say(N.waitingTitle, { label }), say(N.waitingDetail, { session: (sessions[0] || {}).name })];
+      if (item.provider === 'codex' && phase === 'waiting_idle' && sessions.length) {
+        return [say(N.codexWaiting, { label }), [text, together(sessions.map((one) => one.name))].join(' ')];
+      }
       const step = item.provider === 'claude' ? N.runningSteps[phase] : null;
       return [say(N.runningTitle, { app: app(item), label }), (step && say(step, { label })) || text];
     },

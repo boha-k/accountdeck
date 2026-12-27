@@ -67,7 +67,7 @@
       el('input', { class: 'field field--search', type: 'search', value: typed(app, ctx), placeholder: text, 'aria-label': text, autocomplete: 'off', spellcheck: 'false', on: { input: change, search: change } }));
   }
 
-  const matches = (account, text) => `${account.label} ${account.email || ''}`.toLowerCase().includes(text.trim().toLowerCase());
+  const matches = (account, text) => `${account.label} ${account.email || ''} ${account.workspace || ''}`.toLowerCase().includes(text.trim().toLowerCase());
 
   // ---- What stands over a table ---------------------------------------------------------------------------------------
 
@@ -160,7 +160,8 @@
       const due = ((ctx.state.providers[TERMINALS] || {}).signin_due || []).find((row) => row.id === account.id && row.state === 'soon' && row.ends_at);
       if (due) add(t(S.loginEnds, { clock: AD.clock(due.ends_at) }), ctx.until(due.ends_at) <= 86400 ? 'warn' : 'quiet', 'clock', S.loginTip);
     }
-    if (!signedOut && account.health !== 'on_hold' && binding) {
+    if (!signedOut && account.restriction) add(account.restriction, 'warn', 'alert', account.restriction);
+    else if (!signedOut && account.health !== 'on_hold' && binding) {
       const said = (account.headline || {}).kind === 'out' ? account.headline.text : null;
       if (binding.state === 'locked') add(R.lockedBy, 'bad', 'lock');
       else if (binding.left <= AD.model.OUT) add(said || AD.copy.card.out, 'bad', 'alert');
@@ -179,7 +180,7 @@
       account.id === marks.best ? badge('accent', S.best) : null,
       account.id === marks.leader ? badge('fable', S.fable, { icon: 'crown' }) : null,
       account.saved === false ? badge('warn', S.notSaved) : null,
-      account.excluded && !AD.accounts.borrowed(account, ctx) ? badge('', S.leftOut) : null,
+      (account.excluded || (account.provider === 'codex' && AD.accounts.codexExcluded(account, ctx))) && !AD.accounts.borrowed(account, ctx) ? badge('', S.leftOut) : null,
       credit && credit.enabled ? badge('', S.credits, { icon: 'card', title: AD.copy.overview.creditsTip }) : null,
     ];
   }
@@ -215,7 +216,7 @@
     const under = ctx.loading ? [] : status(account, ctx, binding);
     const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : null;
     const read = account.provider === AGY && (account.usage || {}).at ? t(AD.copy.section.agyRead, { age: AD.age(ctx.now / 1000 - account.usage.at) }) : null;
-    const sub = [plan, account.email ? maskEmail(account.email) : null].filter(Boolean).join(' · ');
+    const sub = [account.workspace ? maskEmail(account.workspace) : null, plan, account.email ? maskEmail(account.email) : null].filter(Boolean).join(' · ');
     const { node, shown } = cells(account, ctx, found, marks);
     // A borrowed account that is in use here goes back by its row too: for Codex the row is the one place.
     const back = ctx.own && account.active && (account.link_actions || []).includes('give_back')
@@ -236,11 +237,18 @@
 
   // ---- A table --------------------------------------------------------------------------------------------------------------
 
-  function head(session, fable) {
+  function head(session, fable, app, all) {
     const [S, W] = [AD.copy.section, AD.copy.windows];
     const name = (text, mark) => el('span', null, mark ? el('span', { class: 'fable-mark' }) : null, text);
+    // A 15-minute primary window and a daily secondary window are both valid in Codex.
+    const heading = (kind, fallback, mixed) => {
+      if (app !== 'codex') return fallback;
+      const labels = new Set(all.flatMap((a) => (a.windows || []).filter((w) => w.kind === kind && !w.model).map((w) => w.label)));
+      return labels.size === 1 ? [...labels][0] : mixed;
+    };
     return el('div', { class: 'table__head', 'aria-hidden': 'true' }, el('span', null, S.account),
-      el('div', 'table__limits', session ? name(W.five) : null, name(W.week), fable ? name(W.model, true) : null), el('span'));
+      el('div', 'table__limits', session ? name(heading('session', W.five, W.primary)) : null,
+        name(heading('weekly', W.week, W.secondary)), fable ? name(W.model, true) : null), el('span'));
   }
 
   function section(app, ctx) {
@@ -260,7 +268,9 @@
     const ranked = AD.model.ranked(fits, order, ctx);
     const rows = order === 'manual' ? ranked : [...ranked.filter((account) => account.active), ...ranked.filter((account) => !account.active)];
     const auto = app === TERMINALS && !ctx.own && !ctx.loading ? (ctx.state.providers[TERMINALS] || {}).autoswitch : null;
-    const next = auto && auto.enabled ? ((auto.next_up || []).find((one) => !one.skip && !(inUse && one.id === inUse.id)) || {}).id || null : null;
+    const codex = app === 'codex' && !ctx.own && !ctx.away && !ctx.loading ? ctx.state.providers.codex.autoswitch : null;
+    const next = codex && codex.enabled ? codex.next_up
+      : auto && auto.enabled ? ((auto.next_up || []).find((one) => !one.skip && !(inUse && one.id === inUse.id)) || {}).id || null : null;
     const best = auto && !auto.enabled ? ((AD.overview.bestPick(ctx) || {}).account || {}).id || null : null;
     const leader = app === TERMINALS && !ctx.loading ? AD.model.fableLeader(AD.model.fableBoard(ctx)) : null;
     const marks = { next, best, leader, session, fable };
@@ -276,7 +286,7 @@
           all.length > 1 ? sortButton(app, choices, order) : null, ctx.readOnly ? null : addButton(app, ctx))),
       said ? el('div', 'group-notes', AD.frame.need({ key: 'note', level: said.level, icon: said.icon, title: said.text })) : null,
       el('div', { class: 'table', style: { '--limit-columns': String(columns) } },
-        app === AGY ? null : head(session, fable),
+        app === AGY ? null : head(session, fable, app, all),
         rows.length ? el('ul', { class: 'rows', role: 'list', 'aria-labelledby': titled }, rows.map((account) => row(account, ctx, marks)))
           : el('p', 'empty-line', t(L.noMatch, { text: text.trim() }))),
       app === AGY ? el('div', 'foot-notes', el('p', 'foot-note', icon('info', { small: true }), el('span', null, S.agyHow))) : null);

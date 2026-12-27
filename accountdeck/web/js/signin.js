@@ -1,7 +1,7 @@
 /* AccountDeck 2 — signing in: a new account, one again, or a week's sign-ins one after the other, for all four apps; Save,
  * for the sign-in an app uses that AccountDeck doesn't keep yet; and ending a sign-in that is open.
  * Each app signs in its own way. Claude Code and agy do it in a Terminal window, and AccountDeck saves what arrives by
- * itself. Codex shows a page in the browser and Claude Desktop its own screen; those two are saved with a button. All of it
+ * itself. Codex reports completion from the browser or device-code page. Claude Desktop has a Save button. All of it
  * happens on the Mac you sit at, whatever Mac is on the page; a Linked Mac hands what it gets to the Main Mac.
  * Closing the sheet leaves an open sign-in open: it stands in Needs you then, and this sheet comes back to it. */
 (function () {
@@ -11,7 +11,7 @@
   const { subject, steps, callout, waiting, quiet, aloud, account, named, off, offHere } = AD.parts;
   const t = (...args) => AD.t(...args);
 
-  const BY_HAND = new Set(['codex', 'claude']);             // saved with a button; the state has these in `login`
+  const PAGE = new Set(['codex', 'claude']);                 // the state has these in `login`
   const WINDOW = /^(signing_in|waiting_exit|restoring)$/;   // the phases of a Terminal window that is still there
 
   const S = () => AD.copy.sheet;
@@ -43,9 +43,10 @@
   /** An app's sign-in as it stands on the Mac you sit at: {open, phase, email, ends, message, url, code}. `open`: it waits
    * for somebody to sign in, or for its window to close. */
   function standing(provider, mine) {
-    if (BY_HAND.has(provider)) {
+    if (PAGE.has(provider)) {
       const { url = null, user_code: code = null, ...login } = mine.login || {};
-      return login.provider === provider ? { open: true, url: /^https:/.test(url) ? url : null, code } : { open: false };
+      return login.provider === provider ? { open: true, url: /^https:/.test(url) ? url : null, code,
+        automatic: login.automatic, ends: login.expires } : { open: false };
     }
     const { phase = 'idle', email, expires, message } = ((mine.providers || {})[provider] || {}).enrollment || {};
     return { open: WINDOW.test(phase), phase, email, ends: expires, message };
@@ -122,7 +123,8 @@
     flow.shown = false;
     kept[flow.provider] = isOpen(flow) && !flow.end ? flow : null;
     // Codex's page is got as soon as the sheet opens. Nobody went there, so there is nothing to keep open.
-    if (flow.provider === 'codex' && flow.ours && !flow.visited && !flow.work && isOpen(flow)) stop(flow).catch(() => {});
+    if (flow.provider === 'codex' && flow.ours && !flow.visited && !flow.work && isOpen(flow)
+        && !standing('codex', AD.app.context.mine).code) stop(flow).catch(() => {});
   }
 
   /** On to the next account: true, or false when there is none. */
@@ -137,7 +139,7 @@
 
   /** A sign-in is saved: the one of `email`. `right` says whether it is the account that was asked for, where that is
    * known; else the email does. `text` says it for a new account. */
-  function arrived(flow, { email = null, right = null, text }) {
+  function arrived(flow, { email = null, right = null, text, savedId = null }) {
     const item = current(flow);
     flow.begun = false;
     if (!item) {
@@ -148,16 +150,35 @@
       aloud(mask(t(W().renewed, { label: item.label })));
       advance(flow);
     } else {
-      const other = flow.queue.find((one) => one !== item && same(email, one.email));
+      // One email can belong to several ChatGPT workspaces. Only a local id proves
+      // that a different Codex account in the queue has just been renewed.
+      const other = flow.queue.find((one) => one !== item && (flow.provider === 'codex' ? savedId === one.id : same(email, one.email)));
       if (other) flow.results[other.id] = 'renewed';                // somebody else of the queue: that one is done as well
       flow.note = t(email && !same(email, item.email) ? W().wrong : W().wrongSome, { got: email, who: item.who, label: item.label });
     }
   }
 
-  // The two Terminal windows save without a button, so the sheet goes on when the state says how theirs ended.
+  // A browser sign-in can finish while this sheet is in the background.
   function settle(flow, mine) {
     const now = standing(flow.provider, mine);
-    if (BY_HAND.has(flow.provider) || !flow.begun || flow.work || now.open) return;
+    if (flow.provider === 'claude' || !flow.begun || flow.work || now.open) return;
+    if (flow.provider === 'codex') {
+      if (mine.pending && mine.pending.provider === 'codex') return;
+      const report = mine.report || {};
+      flow.begun = false;
+      if (report.provider === 'codex' && ['finish-login', 'cancel-login'].includes(report.kind)) {
+        if (report.outcome === 'failed') flow.note = (report.error || {}).message || report.summary;
+        else if (report.kind === 'finish-login' || report.account) {
+          codexSaved(flow, report);
+          // Prepare the next page after this render, as with Save Sign-In. Never
+          // open another helper for a sheet the user closed or asked to stop.
+          if (!flow.end && !flow.note && report.kind === 'finish-login') queueMicrotask(() => {
+            if (flow.shown && !flow.work && !flow.asks && !flow.stopping && !isOpen(flow)) begin(flow, startCodex);
+          });
+        } else flow.end = [];
+      } else flow.note = W().codexEnded;
+      return;
+    }
     const agy = flow.provider === 'antigravity';
     if (now.phase === 'saved' || (now.phase === 'failed' && now.email)) {                   // failed: as somebody else than asked
       const before = flow.known.find((one) => same(one.email, now.email));
@@ -200,20 +221,34 @@
 
     codex: (flow, ctx, now, item) => {
       const [how, hint] = [item ? t(W().codexAs, { who: item.who }) : W().codex, W().privateWindow];
-      if (flow.work) return { how, hint, wait: flow.work === 'saving' ? W().saving : W().codexGetting };
-      if (!now.open) return { how, hint, actions: [openPage(flow, startCodex)] };
-      const toPage = !!now.url && !flow.visited;                     // first the page, then Save
+      const saving = (ctx.mine.pending || {}).kind === 'finish-login' && ctx.mine.pending.provider === 'codex';
+      if (flow.work || saving) return { how, wait: saving || flow.work === 'saving' ? W().saving : W().codexGetting };
+      const alternate = { text: now.code ? W().codexBrowser : W().codexDevice, run: () => begin(flow, () => changeMethod(flow, !now.code)) };
+      if (!now.open) return { how, hint, actions: [alternate, openPage(flow, startCodex)] };
       const visit = () => {
-        window.open(now.url, '_blank', 'noopener');
+        window.open(now.url, '_blank', 'noopener,noreferrer');
         flow.visited = true;
         AD.sheet.redraw();
         return false;
       };
       const blue = { kind: 'primary', default: true };
+      const page = { text: S().openSignIn, run: visit };
+      if (now.automatic) {
+        const left = now.ends && ctx.until(now.ends);
+        return {
+          how: [how, W().codexAuto].join(' '), hint: now.code ? W().codexCodeHint : hint, code: now.code,
+          wait: flow.visited || now.code ? [S().renewWaiting, left > 0 ? t(W().left, { countdown: AD.countdown(left) }) : null].filter(Boolean).join(' ') : null,
+          // A missed notification must never strand an already completed login.
+          check: flow.visited || now.code ? () => begin(flow, saveCodex, 'saving') : null,
+          actions: [alternate, { ...page, ...blue }],
+        };
+      }
+      const toPage = now.url && !flow.visited;                         // an older helper without login notifications
       return {
-        how, hint, code: now.code, wait: flow.visited ? S().renewWaiting : null,
-        actions: [{ text: S().openSignIn, disabled: !now.url, run: visit, ...(toPage ? blue : {}) },
-          { text: W().saveSignIn, run: () => begin(flow, saveCodex, 'saving'), ...(toPage ? {} : blue) }],
+        how: now.url ? [how, W().codexManual].join(' ') : ctx.mine.mode === 'demo' ? W().codexDemo : W().codexRetry,
+        hint: now.url ? hint : null, code: now.code,
+        actions: [now.url && { ...page, ...(toPage ? blue : {}) },
+          { text: W().saveSignIn, run: () => begin(flow, saveCodex, 'saving'), ...(toPage ? {} : blue) }].filter(Boolean),
       };
     },
 
@@ -242,7 +277,7 @@
     if (flow.asks) return question(flow, () => { flow.asks = false; AD.sheet.redraw(); return false; });
 
     const now = standing(provider, ctx.mine);
-    const { how, warn, wait, hint, code, actions = [] } = APPS[provider](flow, ctx, now, item);
+    const { how, warn, wait, hint, code, check, actions = [] } = APPS[provider](flow, ctx, now, item);
     // On a Linked Mac a new sign-in goes to the Main Mac, but for an account this Mac holds, whose record it replaces here
     // (SPEC §6.5).
     const here = !!item && (asHere(flow, item, ctx.mine) || {}).place === 'here';
@@ -266,6 +301,7 @@
         text ? el('p', null, mask(text)) : null,
         code ? [el('p', null, W().codexCode), el('div', 'invite', el('span', 'invite__text selectable', code), button(W().copyCode, () => copy(code), { icon: 'copy' }))] : null,
         wait ? waiting(wait) : null,
+        check ? button(W().codexCheck, check, { kind: 'small' }) : null,
         steps(rest.map((one) => ({ icon: 'clock', text: one.out ? t(AD.copy.card.signedOut, one) : one.ends ? t(W().endsThen, { label: one.label, when: AD.date(one.ends, { weekday: true }) }) : one.label }))),
         many && !flow.note ? null : quiet(hint),                     // in a row of them only after one went wrong
       ],
@@ -284,7 +320,7 @@
   // The window or page that is open serves the next account too.
   function skip(flow) {
     flow.results[current(flow).id] = 'skipped';
-    if (advance(flow) && !flow.begun && BY_HAND.has(flow.provider)) {
+    if (advance(flow) && !flow.begun && PAGE.has(flow.provider)) {
       if (flow.provider === 'claude') return askDesktop(flow).then(() => false);
       begin(flow, startCodex);
     }
@@ -298,7 +334,7 @@
     redraw(flow);
     try {
       const went = await step(flow);
-      flow.begun = went !== false && (!BY_HAND.has(flow.provider) || isOpen(flow));
+      flow.begun = went !== false && (!PAGE.has(flow.provider) || isOpen(flow));
     } catch (error) {
       flow.begun = isOpen(flow);
       flow.note = error.message;
@@ -311,9 +347,22 @@
 
   // ---- Codex ------------------------------------------------------------------------------------------
 
-  async function startCodex() {
+  async function startCodex(flow, method = flow.method || 'browser') {
+    flow.method = method;
     const { plan_id: id } = await plan({ provider: 'codex', purpose: 'add' });
-    await finished(await act('add', { provider: 'codex', plan_id: id, consent: 'now', method: 'browser' }));
+    await finished(await act('add', { provider: 'codex', plan_id: id, consent: 'now', method }));
+  }
+
+  async function changeMethod(flow, device) {
+    if (isOpen(flow)) {
+      const report = await stop(flow);
+      if (report && (report.account || report.summary === 'Codex account saved.')) {
+        codexSaved(flow, report);
+        return;
+      }
+    }
+    flow.visited = false;
+    await startCodex(flow, device ? 'device_code' : 'browser');
   }
 
   // Whose sign-in it was, the report says: the account's id on the Mac you sit at, null for one that its list doesn't have
@@ -321,18 +370,25 @@
   async function saveCodex(flow) {
     const { plan_id: id } = await plan({ provider: 'codex', purpose: 'finish-login' });
     const report = await finished(await act('finish-login', { provider: 'codex', plan_id: id, consent: 'now' }));
+    if (!report) refuse(W().codexEnded);
+    codexSaved(flow, report);
+    if (!flow.end && !flow.note) {
+      flow.work = 'starting';
+      redraw(flow);
+      await startCodex(flow);
+    }
+  }
+
+  function codexSaved(flow, report) {
     const ctx = AD.app.context;
     const rows = AD.model.accounts('codex', ctx.state);
     const added = rows.find((one) => !flow.known.some((old) => old.id === one.id));
-    const whose = (report && account('codex', report.account, ctx.mine)) || added;
+    const whose = account('codex', report.account, ctx.mine) || added;
     const asked = current(flow) && asHere(flow, current(flow), ctx.mine);
-    const theirs = report && placed(report.summary, ctx.mine) ? report.summary : null;
+    const theirs = placed(report.summary, ctx.mine) ? report.summary : null;
     flow.known = rows;
-    arrived(flow, { email: whose && whose.email, right: report && !!asked && report.account === asked.id, text: theirs || (added ? t(W().saved, { email: added.email || added.label }) : W().savedSome) });
-    if (flow.end || flow.note) return;
-    flow.work = 'starting';
-    redraw(flow);
-    await startCodex();
+    arrived(flow, { email: whose && whose.email, savedId: report.account, right: !!asked && report.account === asked.id,
+      text: theirs || (whose ? t(W().saved, { email: whose.email || whose.label }) : W().savedSome) });
   }
 
   // ---- Antigravity --------------------------------------------------------------------------------------

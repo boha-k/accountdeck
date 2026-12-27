@@ -20,6 +20,7 @@ from . import rules
 from .contract import (ACCOUNT_PROVIDERS, CREDENTIAL_STATES, ERROR_CODES, PROVIDER_FAILURES, STATUS_LEVELS,
                        WINDOW_KINDS)
 from .rules import PRIMARY_KINDS, REFILL_KEEP, age_text, countdown_text
+from .usage import codex_restriction
 
 REFILL_DROP = 25.0            # a used figure this much lower at the next reading means the window refilled
 HYSTERESIS_POINTS = 10.0      # a challenger must beat the previous pick by this much headroom ...
@@ -323,6 +324,13 @@ def build_account(acct, *, now, pinned="", tz=None):
         "tokens": usage.get("tokens") if known and isinstance(usage.get("tokens"), dict) else None,
         "trend": _trend_points(acct, usage, at, now),
     }
+    if known and acct["provider"] == "codex":
+        # The helper's current subscription can be newer than the one in the saved login.
+        account["plan"] = _text(usage.get("plan")) or account["plan"]
+        if workspace := _text(usage.get("workspace")):
+            account["workspace"] = workspace
+        if restriction := codex_restriction(usage):
+            account["restriction"] = restriction
     # Limit resets: the engine's rows and block (resets.py); without them, the reading's rows, which nothing can use.
     resets = acct.get("limit_resets") if isinstance(acct.get("limit_resets"), dict) else None
     reset_credits = copy.deepcopy(resets["rows"]) if resets is not None else _reset_credits(usage) if known else []

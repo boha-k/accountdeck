@@ -23,8 +23,9 @@ DATA_FOLDER_FILES = (("Cookies",), ("Cookies-journal",), ("Network", "Cookies"),
                      ("config.json",), ("Local State",))
 DATA_FOLDER_KIND = "Application Support"
 CLAUDE_APP = "Claude.app"
-CODEX_APP = "ChatGPT.app"                                   # the Codex app on macOS (PLAN §8)
-CODEX_IN_APP = ("Contents", "Resources", "codex-cli", "bin", "codex")
+CODEX_BUNDLED = (("Codex.app", "Contents", "Resources", "codex"),
+                 ("ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex"))
+CODEX_HOMEBREW = (Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex"))
 CODEX_PACKAGE = (".local", "share", "openai-codex", "current", "bin", "codex")
 CODEX_LAUNCHER = (".local", "bin", "codex")
 MAX_LAUNCHER_BYTES = 64 << 10
@@ -109,15 +110,15 @@ def data_folder_files(paths) -> list[Path]:
 def codex_exe(paths) -> Path:
     """The Codex CLI binary. `paths.codex_exe` when it exists (synthetic paths); live, in this order: `codex`
     on PATH, ~/.local/bin/codex (launchd's PATH does not include it), the standalone package's current
-    binary, then the CLI bundled in ChatGPT.app. A shell-script launcher (the standalone installer's
-    ~/.local/bin/codex `exec`s the package binary) is resolved to the binary it starts, so the path matches
-    the running Codex processes. Only a native (Mach-O) binary is ever returned."""
+    binary, Homebrew, then a CLI bundled in Codex.app or ChatGPT.app. Resolve a standalone or npm
+    launcher to the native binary it starts. No launcher script is executed."""
     if paths.codex_exe is not None and Path(paths.codex_exe).is_file():
         return Path(paths.codex_exe)
     if paths.mode == "live":
         home = Path(paths.home)
-        candidates = [shutil.which("codex"), home.joinpath(*CODEX_LAUNCHER), home.joinpath(*CODEX_PACKAGE)]
-        candidates += [Path(folder) / CODEX_APP / Path(*CODEX_IN_APP) for folder in config.mac_applications(home)]
+        candidates = [shutil.which("codex"), home.joinpath(*CODEX_LAUNCHER), home.joinpath(*CODEX_PACKAGE),
+                      *CODEX_HOMEBREW]
+        candidates += [Path(folder).joinpath(*parts) for folder in config.mac_applications(home) for parts in CODEX_BUNDLED]
         for candidate in candidates:
             found = _codex_binary(Path(candidate), home) if candidate else None
             if found is not None:
@@ -127,10 +128,10 @@ def codex_exe(paths) -> Path:
 
 def _codex_binary(path: Path, home: Path) -> Path | None:
     """`path` itself when it is a native binary, the binary it starts when it is a launcher script, else None."""
-    if _is_native(path):
+    if _is_native(path) and os.access(path, os.X_OK):
         return path.resolve()
     for target in _launcher_targets(path, home):
-        if _is_native(target):
+        if _is_native(target) and os.access(target, os.X_OK):
             return target.resolve()
     return None
 
@@ -157,6 +158,15 @@ def _launcher_targets(script: Path, home: Path) -> list[Path]:
     if not text.startswith("#!"):
         return []
     found = []
+    # npm links bin/codex.js into PATH. Its platform package can be nested, hoisted
+    # alongside @openai/codex, or included in the main package of an older install.
+    real = script.resolve()
+    if real.parts[-4:] == ("@openai", "codex", "bin", "codex.js"):
+        package = real.parent.parent
+        for root in (package / "node_modules" / "@openai" / "codex-darwin-arm64",
+                     package.parent / "codex-darwin-arm64", package):
+            for folder in ("bin", "codex"):
+                found.append(root / "vendor" / "aarch64-apple-darwin" / folder / "codex")
     for match in LAUNCHER_PATH.finditer(text):
         value = match.group()
         for prefix in ("${HOME}", "$HOME", "~"):

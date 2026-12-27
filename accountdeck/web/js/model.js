@@ -46,9 +46,10 @@
     const left = isNumber(win.left) ? percent(win.left) : isNumber(win.used) ? 100 - percent(win.used) : null;
     const is = (state, value, at = null) => limit({
       id: win.id, kind: win.kind, label, name: label, reset, state, left: value, at, elsewhere: win.blocked === 'locked_elsewhere',
-      fable: isFable(win), flagged: !!win.binding, gates: !!win.gates,
+      fable: isFable(win), flagged: !!win.binding, gates: !!win.gates, restricted: !!account.restriction,
     });
     if (win.blocked === 'locked') return is('locked', 0);
+    if (win.blocked && account.provider === 'codex' && !win.started) return is('out', 0);
     if (!win.started) return is('not_started', 100);
     if (reset !== null && ctx.until(reset) <= 0 && read < reset) return is(now - read > HOUR ? 'expected' : 'resetting', null);
     if (win.severity === 'out') return is('out', 0);
@@ -81,8 +82,8 @@
     const find = (kind) => windows.find((win) => win.kind === kind && !win.model);
     const [five, week] = [find('session'), find('weekly')];
     const columns = [
-      five ? fromWindow(five, account, ctx, W.five) : limit({ id: 'session', kind: 'session', label: W.five, name: W.five, state: week ? 'none' : 'unknown' }),
-      week ? fromWindow(week, account, ctx, W.week) : limit({ id: 'weekly', kind: 'weekly', label: W.week, name: W.week }),
+      five ? fromWindow(five, account, ctx, account.provider === 'codex' ? five.label : W.five) : limit({ id: 'session', kind: 'session', label: W.five, name: W.five, state: week ? 'none' : 'unknown' }),
+      week ? fromWindow(week, account, ctx, account.provider === 'codex' ? week.label : W.week) : limit({ id: 'weekly', kind: 'weekly', label: W.week, name: W.week }),
     ];
     const more = (list) => list.map((win) => fromWindow(win, account, ctx));
     const binding = more([...windows.filter((win) => win !== five && win !== week), ...others.filter((win) => win.gates)]);
@@ -132,7 +133,10 @@
    * for, or null. */
   function limits(account, ctx) {
     const found = account.provider === 'antigravity' ? groupsOf(account, ctx) : windowsOf(account, ctx);
-    return { ...found, binding: ctx.loading || signedOut(account, ctx) ? null : tightest([...found.columns, ...found.others]) };
+    // The Codex picker compares account limits. A separate model pool can be empty
+    // without stopping a session using another model.
+    const binding = account.provider === 'codex' ? found.columns : [...found.columns, ...found.others];
+    return { ...found, binding: ctx.loading || signedOut(account, ctx) ? null : tightest(binding) };
   }
 
   /** What is left as the number on screen: left or used, as the setting says. The two always add up to 100. */

@@ -37,7 +37,9 @@
     if (plan.provider === 'claude') return (found.sessions || []).map((one) => ({ pid: one.pid, name: `“${one.name}”`, status: one.status }));
     const codex = plan.provider === 'codex' && plan.purpose === 'switch' ? found.codex_consumers || [] : [];
     const agy = plan.provider === 'antigravity' && plan.purpose !== 'capture' ? found.agy_consumers || [] : [];
-    return [...codex, ...agy].map((one) => ({ pid: one.pid, name: words().kinds[one.kind] || words().kinds.other, status: 'busy', started: one.started }));
+    return [...codex, ...agy].map((one) => ({
+      ...one, name: words().kinds[one.kind] || words().kinds.other, status: 'busy',
+    }));
   }
 
   /** The sessions a switch right now would interrupt: those at work, or whose state nobody knows. */
@@ -47,9 +49,11 @@
     const S = sheetWords();
     const state = { busy: S.working, idle: S.idle };
     return running(plan).map((one) => ({
-      key: String(one.pid), name: one.name, busy: plan.provider === 'claude' && one.status !== 'idle',
+      key: String(one.pid), name: plan.provider === 'codex' ? `${one.name} (PID ${one.pid})` : one.name,
+      busy: plan.provider === 'claude' && one.status !== 'idle',
       state: plan.provider !== 'claude' ? (one.started ? t(words().since, { clock: AD.clock(one.started) }) : null) : state[one.status] || words().unknown,
-      action: plan.provider === 'codex' ? button(S.codexEnd, () => stage(flow, { name: 'end', pid: one.pid }), { kind: 'destructive' }) : null,
+      action: plan.provider === 'codex' && ['tui', 'app_server_child'].includes(one.kind)
+        ? button(S.codexEnd, () => stage(flow, { name: 'end', pid: one.pid }), { kind: 'destructive' }) : null,
     }));
   }
 
@@ -134,10 +138,12 @@
     };
   }
 
-  // What the job leaves alone and what goes with the account; only Claude Desktop closes, so only its sheet has it.
+  // What the job leaves alone and what goes with the account.
   function stays(flow, plan) {
-    if (plan.provider !== 'claude' || !flow.details) return [];
+    if (!flow.details) return [];
     const S = sheetWords();
+    if (plan.provider === 'codex') return [[S.stays, plan.preserved], [S.changes, plan.account_bound]];
+    if (plan.provider !== 'claude') return [];
     const foreign = plan.warnings.filter((one) => one.code === 'foreign').map((one) => one.message);
     return [[S.stays, [...plan.preserved, ...foreign]], [S.changes, plan.account_bound], [words().closing, plan.stop_tier === 'managed' ? words().closingForced : '']];
   }

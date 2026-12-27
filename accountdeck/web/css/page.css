@@ -567,6 +567,15 @@ kbd {
 /* Auto-switch: the pick, what takes over after it (numbered), then the accounts passed over, each with its reason. */
 .ov-next { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ov-next .who__name { font-size: var(--text-name); }
+.ov-codex-next .who__text { flex: 1 1 0; }
+.ov-codex-next .ov-next > .btn { flex: none; }
+.ov-codex__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--label-2);
+  font-size: var(--text-small);
+}
 .queue { display: grid; counter-reset: q; }
 
 .queue__row {

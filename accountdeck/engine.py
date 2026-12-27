@@ -28,8 +28,8 @@ import threading
 import time
 import tomllib
 
-from . import (__version__, activity, alerts, cli_auto, contract, diagnostics, intel, move_import, needs, reset_auto,
-               switch_claude, switch_cli, switching, updates)
+from . import (__version__, activity, alerts, cli_auto, codex_auto, contract, diagnostics, intel, move_import, needs, reset_auto,
+               switch_claude, switch_cli, switch_codex, switching, updates)
 from . import BUILD, doctor
 from .accounts import AccountService, default_label, restorable
 from .agy_accounts import AgyService
@@ -214,6 +214,7 @@ class Engine:
         self._counts = {}
         self.notices, self._notice_ids = [], itertools.count(1)
         self.plans, self.login, self.holds = {}, None, set()
+        self.codex_new_login = None     # switch_codex.NewLogin for the account already in use
         self.active_identity = {name: None for name in self.providers}
         self._left, self._undo = {}, None    # provider -> (the account last signed out of, when); the last switch's
         self.identity_known = {name: False for name in self.providers}
@@ -492,6 +493,10 @@ class Engine:
                     elif name == "codex":
                         found = adapter.active_identity()
                         known, identity = found.status != "unknown", found.identity if found.status == "ok" else None
+                        offer = self.codex_new_login
+                        if offer and (not known or self.link.role != "standalone" or not offer.current(adapter)):
+                            self.codex_new_login = None
+                            changed = True
                     else:
                         known, identity = True, adapter.active_identity()
                 except DeckError as exc:
@@ -609,7 +614,7 @@ class Engine:
                                       exhausted=exhausted, resets=resets, read_only=read_only, level=levels[name]))
         return targets
 
-    def _refresh(self, key):
+    def _refresh(self, key, *, read_only=False):
         """One read on an `ad2-refresh` worker. The terminal auto-switch policy is not evaluated here:
         it runs on the tick thread only (one writer of `cli_history`, and a policy error can never
         turn a good reading into a failed one); the next tick, at most 5 s later, sees this reading."""
@@ -624,7 +629,7 @@ class Engine:
             elif row and row["provider"] == "claude_cli":
                 result = self.cli.read(key)
             else:
-                result = self.accounts.read(key, active_identity=dict(self.active_identity), read_only=self.read_only)
+                result = self.accounts.read(key, active_identity=dict(self.active_identity), read_only=read_only or self.read_only)
             return result
         finally:
             self._record_read(provider, result)
@@ -705,6 +710,7 @@ class Engine:
             phase("sense", self.sense_active, only="claude_cli" if self.runner.busy else None)
             # A stuck enrollment must not stop every account's reads.
             phase("enrollment", self.cli.poll_enrollment, event="cli.enrollment_failed")
+            phase("codex_enrollment", switch_codex.poll_enrollment, self, event="codex.enrollment_failed")
             phase("agy_enrollment", self.agy.poll_enrollment, event="agy.enrollment_failed")
         if started:
             phase("link", lambda: self.link.tick(now, self._observe()))  # its sessions and who is signed in are known now
@@ -720,6 +726,7 @@ class Engine:
         if started:
             phase("autoreset", reset_auto.tick, self)
             phase("autoswitch", cli_auto.tick, self)
+            phase("codex_autoswitch", codex_auto.tick, self)
         phase("tidy", self._tidy, now)
         if started:
             phase("convert", self._convert_deferred, now)
@@ -921,6 +928,9 @@ class Engine:
                 report = activity.report(self.paths, self.procs, now=self.clock(), idle_hold_s=self.timings.idle_hold,
                                          state=self._idle_state, kinds=kinds)
                 consumers = self.procs.codex_consumers(rows=rows)
+                # Read each daemon's home once per observation. All surfaces and both
+                # switch checks should agree on which daemons use the shared login.
+                kinds["codex_daemon"] = [d for d in kinds["codex_daemon"] if not self.procs.codex_elsewhere(d)]
                 agy = self.procs.agy_consumers(rows=rows)
                 ancestors = {row.pid for row in self.procs.ancestors_of_self()}
             except DeckError as exc:
@@ -1091,6 +1101,11 @@ class Engine:
         raw["health"], raw["build"] = self._doctor_report, BUILD
         raw["update"] = self.updates.view()
         deck = copy.deepcopy(raw) if self.link.role == "main" else None
+        # Local decisions only. A Linked Mac never runs the Main Mac's switch policy.
+        providers["codex"]["autoswitch"] = codex_auto.state(self, rows, identities, machine)
+        offer = self.codex_new_login
+        if offer and providers["codex"]["active"] == offer.account:
+            providers["codex"]["new_login"] = offer.account
         raw["link"] = self.link.state(now)
         raw["banners"] += self.link.banners(now)
         state, picks = intel.enrich_state(self.link.with_deck(raw, now), now=now, settings=settings,
@@ -1160,8 +1175,10 @@ class Engine:
                     "foreign_claude": report.foreign, "registry_version": report.registry_version}
         consumers = [{"pid": row.pid, "kind": CONSUMER_KINDS[row.kind], "parent": machine.names.get(row.parent),
                       "started": unix_time(row.ctime)} for row in machine.consumers if row.kind in CONSUMER_KINDS]
-        return {"consumers": consumers, "daemon": bool(kinds["codex_daemon"]), "desktop": bool(kinds["codex_desktop"]),
-                "checked": now}
+        known = machine.fingerprint != ("unavailable",)
+        daemon = bool(kinds["codex_daemon"])
+        return {"consumers": consumers, "daemon": daemon if known else None,
+                "desktop": any(row.kind == "codex_desktop" for row in machine.consumers) if known else None, "checked": now}
 
     def _agy_block(self, machine, pending, now):
         """`providers.antigravity`: the keys every app has, then AgyService's own. No status page is read for it
@@ -1667,12 +1684,21 @@ class Engine:
         self.recovery = self._scan_recovery()
         now = self.clock()
         if report is not None:
+            codex_auto.finished(self, op, report, now)
             # First: how a switch left for Recover ended is known before its alert says so.
             self._record_outcome(op, report, now, switch_cli.auto_recover(self, ending=True))
         for name in ([op.provider] if op.provider else list(self.providers)):
             active = self.store.find(name, self.active_identity.get(name))
-            if active is not None and report is not None and op.kind != "remove":
-                self.scheduler.request(active["id"], now)
+            if active is None or report is None or op.kind == "remove":
+                continue
+            # Only a standalone Mac can reuse the check of the saved target. Linked
+            # Macs need a reading of the *live* sign-in after the switch: its expiry
+            # and any refusal tell the link whether to accept a later delivery.
+            if (name == "codex" and op.kind == "switch" and getattr(op, "target_checked", False)
+                    and report["outcome"] == "success" and active["id"] == op.account
+                    and self.link.role == "standalone" and not self.link.copied):
+                continue
+            self.scheduler.request(active["id"], now)
         self.bump()
 
     def _record_outcome(self, op, report, now, settled=None):
@@ -1705,7 +1731,7 @@ class Engine:
             if self.prefs.get("alerts_enabled") and (interrupted or not repeat) and changed and not quiet:
                 waits = bool(environment) and auto_kind not in ("manual", "repair") and not (interrupted or settled)
                 reason = None
-                if op.provider == "claude_cli" and getattr(op, "reason", "") and verified == "verified":
+                if op.provider in ("claude_cli", "codex") and getattr(op, "reason", "") and verified == "verified":
                     reason = op.reason + told
                 elif interrupted:
                     reason = self.recovery_words()[1]
